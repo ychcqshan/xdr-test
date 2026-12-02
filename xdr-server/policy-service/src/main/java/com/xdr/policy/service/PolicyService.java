@@ -82,12 +82,17 @@ public class PolicyService {
                 .eq(com.xdr.policy.model.ResponseCommand::getStatus, "PENDING"));
     }
 
-    public void updateCommandStatus(String commandId, String status, String error) {
+    public void updateCommandStatus(String commandId, String agentId, String status, String error) {
         com.xdr.policy.model.ResponseCommand command = responseCommandMapper.selectById(commandId);
-        if (command != null) {
-            command.setStatus(status);
-            command.setErrorMessage(error);
-            responseCommandMapper.updateById(command);
+        if (command == null) {
+            throw new com.xdr.common.exception.BusinessException("指令不存在");
         }
+        if (agentId != null && !agentId.isBlank()
+                && command.getAgentId() != null && !agentId.equals(command.getAgentId())) {
+            throw new com.xdr.common.exception.BusinessException(403, "无权更新该指令");
+        }
+        command.setStatus(status);
+        command.setErrorMessage(error);
+        responseCommandMapper.updateById(command);
     }
 }

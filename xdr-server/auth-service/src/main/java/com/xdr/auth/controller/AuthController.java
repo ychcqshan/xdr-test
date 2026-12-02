@@ -1,6 +1,7 @@
 package com.xdr.auth.controller;
 
 import com.xdr.auth.dto.AgentRegisterRequest;
+import com.xdr.auth.dto.AgentRegisterResponse;
 import com.xdr.auth.dto.LoginRequest;
 import com.xdr.auth.dto.LoginResponse;
 import com.xdr.auth.service.AuthService;
@@ -45,7 +46,7 @@ public class AuthController {
 
     /** S-AUTH-004: Agent注册 */
     @PostMapping("/agent/register")
-    public ApiResponse<Map<String, String>> registerAgent(@RequestBody AgentRegisterRequest request) {
+    public ApiResponse<AgentRegisterResponse> registerAgent(@RequestBody AgentRegisterRequest request) {
         return ApiResponse.ok(authService.registerAgent(request));
     }
 

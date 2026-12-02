@@ -54,8 +54,9 @@ public class PolicyController {
     public ApiResponse<Void> updateCommandStatus(
             @PathVariable String commandId,
             @RequestParam String status,
-            @RequestParam(required = false) String error) {
-        policyService.updateCommandStatus(commandId, status, error);
+            @RequestParam(required = false) String error,
+            @RequestHeader(value = "X-Agent-Id", required = false) String gatewayAgentId) {
+        policyService.updateCommandStatus(commandId, gatewayAgentId, status, error);
         return ApiResponse.ok();
     }
 }

@@ -23,7 +23,7 @@ mybatis-plus:
       logic-not-delete-value: 0
 
 jwt:
-  secret: Y3lYZHJQbGF0Zm9ybVNlY3JldEtleUZvckpXVFRva2VuR2VuZXJhdGlvbjIwMjY=
+  secret: ${JWT_SECRET:Y3lYZHJQbGF0Zm9ybVNlY3JldEtleUZvckpXVFRva2VuR2VuZXJhdGlvbjIwMjY=}
 
 logging:
   level:

@@ -10,18 +10,25 @@ import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
+import org.springframework.util.AntPathMatcher;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
-import org.springframework.util.AntPathMatcher;
 
 import javax.crypto.SecretKey;
 import java.util.List;
 
 @Component
 public class JwtAuthFilter implements GlobalFilter, Ordered {
+
+    private static final String CLAIM_TOKEN_TYPE = "tokenType";
+    private static final String TOKEN_TYPE_USER = "USER";
+    private static final String TOKEN_TYPE_AGENT = "AGENT";
+    private static final String TOKEN_TYPE_REFRESH = "REFRESH";
+    private static final String HEADER_AGENT_ID = "X-Agent-Id";
 
     @Value("${jwt.secret}")
     private String secret;
@@ -39,18 +46,23 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         String path = exchange.getRequest().getURI().getPath();
+        HttpMethod method = exchange.getRequest().getMethod();
 
-        // 白名单放行
+        // CORS 预检请求不携带 Authorization，必须直接放行
+        if (HttpMethod.OPTIONS.equals(method)) {
+            return chain.filter(exchange);
+        }
+
+        // 白名单放行：仅登录、刷新与 Agent 首次注册
         for (String exclude : excludePaths) {
-            if (antPathMatcher.match(exclude, path)) {
+            if (antPathMatcher.match(exclude.trim(), path)) {
                 return chain.filter(exchange);
             }
         }
 
         String authHeader = exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-            exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-            return exchange.getResponse().setComplete();
+            return unauthorized(exchange);
         }
 
         String token = authHeader.substring(7);
@@ -59,8 +71,7 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
         return redisTemplate.hasKey("token:blacklist:" + token)
                 .flatMap(blacklisted -> {
                     if (Boolean.TRUE.equals(blacklisted)) {
-                        exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-                        return exchange.getResponse().setComplete();
+                        return unauthorized(exchange);
                     }
 
                     try {
@@ -71,19 +82,112 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
                                 .parseSignedClaims(token)
                                 .getPayload();
 
-                        // 将用户信息传递到下游服务
+                        String tokenType = resolveTokenType(claims);
+                        if (tokenType == null) {
+                            return unauthorized(exchange);
+                        }
+                        if (TOKEN_TYPE_REFRESH.equals(tokenType)) {
+                            // RefreshToken 只能用于 /auth/refresh，不能访问业务接口
+                            return unauthorized(exchange);
+                        }
+
+                        boolean agentToken = TOKEN_TYPE_AGENT.equals(tokenType);
+                        boolean agentOnlyPath = isAgentOnlyPath(method, path);
+                        if (agentToken != agentOnlyPath) {
+                            return forbidden(exchange);
+                        }
+
+                        String subject = claims.getSubject();
+                        if (subject == null || subject.isBlank()) {
+                            return unauthorized(exchange);
+                        }
+                        if (agentToken) {
+                            if (!subject.startsWith("AGENT-") || !agentIdMatchesPath(path, subject)) {
+                                return forbidden(exchange);
+                            }
+                        }
+
                         ServerHttpRequest request = exchange.getRequest().mutate()
-                                .header("X-User-Id", claims.get("userId", String.class))
-                                .header("X-User-Name", claims.getSubject())
-                                .header("X-User-Role", claims.get("role", String.class))
+                                .headers(headers -> {
+                                    // 先清除客户端可能伪造的身份头，再写入网关注入的可信值
+                                    headers.remove("X-User-Id");
+                                    headers.remove("X-User-Name");
+                                    headers.remove("X-User-Role");
+                                    headers.remove(HEADER_AGENT_ID);
+
+                                    if (agentToken) {
+                                        headers.set(HEADER_AGENT_ID, subject);
+                                    } else {
+                                        setIfPresent(headers, "X-User-Id", claims.get("userId", String.class));
+                                        setIfPresent(headers, "X-User-Name", subject);
+                                        setIfPresent(headers, "X-User-Role", claims.get("role", String.class));
+                                    }
+                                })
                                 .build();
 
                         return chain.filter(exchange.mutate().request(request).build());
                     } catch (Exception e) {
-                        exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-                        return exchange.getResponse().setComplete();
+                        return unauthorized(exchange);
                     }
                 });
+    }
+
+    private String resolveTokenType(Claims claims) {
+        String tokenType = claims.get(CLAIM_TOKEN_TYPE, String.class);
+        if (tokenType != null) {
+            return tokenType;
+        }
+        // 兼容旧版用户 access token；RefreshToken 没有 role，不能被当作 access token 使用
+        return claims.get("role", String.class) != null ? TOKEN_TYPE_USER : null;
+    }
+
+    private boolean isAgentOnlyPath(HttpMethod method, String path) {
+        if (method == null) {
+            return false;
+        }
+        String m = method.name();
+        if ("POST".equals(m)) {
+            return antPathMatcher.match("/api/v1/heartbeat", path)
+                    || antPathMatcher.match("/api/v1/events", path)
+                    || antPathMatcher.match("/api/v1/assets/*/asset-user", path);
+        }
+        if ("GET".equals(m)) {
+            return antPathMatcher.match("/api/v1/policies/commands/pending/*", path);
+        }
+        if ("PUT".equals(m)) {
+            return antPathMatcher.match("/api/v1/policies/commands/*/status", path);
+        }
+        return false;
+    }
+
+    /**
+     * 对路径中携带 agentId 的接口做归属校验，防止 Agent 用自身令牌操作其他 Agent 的数据。
+     */
+    private boolean agentIdMatchesPath(String path, String agentId) {
+        if (antPathMatcher.match("/api/v1/policies/commands/pending/*", path)) {
+            return agentId.equals(path.substring(path.lastIndexOf('/') + 1));
+        }
+        if (antPathMatcher.match("/api/v1/assets/*/asset-user", path)) {
+            String[] segments = path.split("/");
+            return segments.length >= 6 && agentId.equals(segments[4]);
+        }
+        return true;
+    }
+
+    private void setIfPresent(HttpHeaders headers, String name, String value) {
+        if (value != null && !value.isBlank()) {
+            headers.set(name, value);
+        }
+    }
+
+    private Mono<Void> unauthorized(ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
+        return exchange.getResponse().setComplete();
+    }
+
+    private Mono<Void> forbidden(ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.FORBIDDEN);
+        return exchange.getResponse().setComplete();
     }
 
     @Override

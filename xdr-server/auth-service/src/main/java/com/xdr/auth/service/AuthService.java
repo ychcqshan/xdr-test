@@ -2,6 +2,7 @@ package com.xdr.auth.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.xdr.auth.dto.AgentRegisterRequest;
+import com.xdr.auth.dto.AgentRegisterResponse;
 import com.xdr.auth.dto.LoginRequest;
 import com.xdr.auth.dto.LoginResponse;
 import com.xdr.auth.mapper.UserInfoMapper;
@@ -49,15 +50,10 @@ public class AuthService {
                         .eq(UserInfo::getStatus, 1));
 
         if (user == null) {
-            System.err.println("LOGIN DEBUG: user is null!");
             throw new UnauthorizedException("用户名或密码错误");
         }
-        System.err.println("LOGIN DEBUG: Found user: " + user.getLoginName());
-        System.err.println("LOGIN DEBUG: DB Password: " + user.getPassword());
-        System.err.println("LOGIN DEBUG: Req Password: " + request.getPassword());
-        boolean matches = passwordEncoder.matches(request.getPassword(), user.getPassword());
-        System.err.println("LOGIN DEBUG: Matches=" + matches);
 
+        boolean matches = passwordEncoder.matches(request.getPassword(), user.getPassword());
         if (!matches) {
             throw new UnauthorizedException("用户名或密码错误");
         }
@@ -122,20 +118,24 @@ public class AuthService {
     /**
      * Agent注册 - S-AUTH-004
      */
-    public Map<String, String> registerAgent(AgentRegisterRequest request) {
-        String agentId = "AGENT-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
+    public AgentRegisterResponse registerAgent(AgentRegisterRequest request) {
+        String agentId = request.getAgentId();
+        if (agentId == null || !agentId.matches("AGENT-[A-Z0-9]{8,32}")) {
+            agentId = "AGENT-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
+        }
 
         Map<String, Object> claims = new HashMap<>();
-        claims.put("type", "agent");
         claims.put("hostname", request.getHostname());
         claims.put("osType", request.getOsType());
+        claims.put("cpuArch", request.getCpuArch());
+        claims.put("agentVersion", request.getAgentVersion());
 
-        String agentToken = getJwtUtil().generateToken(agentId, claims);
-
-        Map<String, String> result = new HashMap<>();
-        result.put("agentId", agentId);
-        result.put("token", agentToken);
-        return result;
+        String agentToken = getJwtUtil().generateAgentToken(agentId, claims);
+        return new AgentRegisterResponse(
+                agentId,
+                agentToken,
+                JwtUtil.TOKEN_TYPE_AGENT,
+                JwtUtil.AGENT_EXPIRATION_SECONDS);
     }
 
     /**
