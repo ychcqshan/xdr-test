@@ -5,7 +5,10 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('config.yaml', '.')],
+    datas=[
+        ('config.yaml', '.'),
+        ('agent/rules/attack_features.yaml', 'agent/rules')
+    ],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
