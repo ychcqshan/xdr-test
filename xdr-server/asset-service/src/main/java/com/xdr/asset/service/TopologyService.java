@@ -3,13 +3,10 @@ package com.xdr.asset.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xdr.asset.dto.GraphDTO;
 import com.xdr.asset.model.Asset;
-import com.xdr.common.dto.ApiResponse;
+import com.xdr.asset.model.HostAssetRecord;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
 
 import java.util.*;
 
@@ -18,12 +15,9 @@ import java.util.*;
 @RequiredArgsConstructor
 public class TopologyService {
 
-    private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
     private final AssetService assetService;
-
-    @org.springframework.beans.factory.annotation.Value("${xdr.services.threat-url:http://localhost:8084}")
-    private String threatServiceUrl;
+    private final HostAssetRecordService hostAssetRecordService;
 
     public GraphDTO getNetworkTopology() {
         GraphDTO graph = new GraphDTO();
@@ -42,39 +36,34 @@ public class TopologyService {
                 nodes.add(new GraphDTO.Node(id, asset.getHostname() != null ? asset.getHostname() : id, "ASSET"));
             }
 
-            // 2. 获取该Agent的外部连接并构建边
+            // 2. 直接读取 asset-service 本地快照，避免跨服务调用不存在的数据接口
             try {
-                ApiResponse<List<Map<String, Object>>> response = restTemplate.exchange(
-                        threatServiceUrl + "/api/v1/host-assets/" + asset.getAgentId(),
-                        HttpMethod.GET,
-                        null,
-                        new ParameterizedTypeReference<ApiResponse<List<Map<String, Object>>>>() {
-                        }).getBody();
+                List<HostAssetRecord> records = hostAssetRecordService.getCurrentSnapshot(asset.getAgentId());
+                for (HostAssetRecord record : records) {
+                    String dataJson = record.getAssetData();
+                    if (dataJson == null || dataJson.isBlank()) {
+                        continue;
+                    }
+                    Map<String, Object> data = objectMapper.readValue(dataJson, Map.class);
 
-                if (response != null && response.getData() != null) {
-                    for (Map<String, Object> hostAsset : response.getData()) {
-                        String dataJson = (String) hostAsset.get("assetData");
-                        Map<String, Object> data = objectMapper.readValue(dataJson, Map.class);
+                    if ("NETWORK".equals(record.getAssetType())) {
+                        // 处理监听/活跃端口 (TCP)
+                        String localAddr = (String) data.get("localAddr");
+                        String remoteAddr = (String) data.get("remoteAddr");
 
-                        if ("NETWORK".equals(hostAsset.get("assetType"))) {
-                            // 处理监听/活跃端口 (TCP)
-                            String localAddr = (String) data.get("localAddr");
-                            String remoteAddr = (String) data.get("remoteAddr");
-
-                            if (localAddr != null && remoteAddr != null) {
-                                String srcIp = localAddr.split(":")[0];
-                                String[] remoteParts = remoteAddr.split(":");
-                                String dstIp = remoteParts[0];
-                                String dstPort = remoteParts.length > 1 ? remoteParts[1] : "";
-                                addNodeAndEdge(nodes, edges, nodeIds, edgeIds, srcIp, dstIp, dstPort);
-                            }
-                        } else if ("TRAFFIC".equals(hostAsset.get("assetType"))) {
-                            // 处理混杂模式采集的流量快照 (Packet Sniffing)
-                            String srcIp = (String) data.get("srcIp");
-                            String dstIp = (String) data.get("dstIp");
-                            String dstPort = String.valueOf(data.getOrDefault("dstPort", ""));
+                        if (localAddr != null && remoteAddr != null) {
+                            String srcIp = localAddr.split(":")[0];
+                            String[] remoteParts = remoteAddr.split(":");
+                            String dstIp = remoteParts[0];
+                            String dstPort = remoteParts.length > 1 ? remoteParts[1] : "";
                             addNodeAndEdge(nodes, edges, nodeIds, edgeIds, srcIp, dstIp, dstPort);
                         }
+                    } else if ("TRAFFIC".equals(record.getAssetType())) {
+                        // 处理混杂模式采集的流量快照 (Packet Sniffing)
+                        String srcIp = (String) data.get("srcIp");
+                        String dstIp = (String) data.get("dstIp");
+                        String dstPort = String.valueOf(data.getOrDefault("dstPort", ""));
+                        addNodeAndEdge(nodes, edges, nodeIds, edgeIds, srcIp, dstIp, dstPort);
                     }
                 }
             } catch (Exception e) {
