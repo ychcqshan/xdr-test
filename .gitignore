@@ -30,10 +30,15 @@ all.sql
 .agent/skills
 *.exe
 
+# Local workspace data
+.workbuddy/
+
 # Releases
 xdr-agent/build/
 xdr-release-v1.0/
 xdr-release-v1.1/
+xdr-releases-2.0/
+*.rar
 
 # Env & Build artifacts
 env-build/
