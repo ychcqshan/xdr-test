@@ -26,7 +26,7 @@ subprocess.Popen.__init__ = _patched_popen_init
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 
-from agent.core.config import load_config, get_config, get_agent_id, set_agent_id
+from agent.core.config import load_config, get_config, get_agent_id, set_agent_id, save_config
 from agent.core.logger import setup_logger
 from agent.collector.process_collector import ProcessCollector
 from agent.collector.host_collector import HostCollector
@@ -262,7 +262,11 @@ def main():
         watchdog = AgentWatchdog(config_path)
         watchdog.start()
 
-        # ====== 重注册逻辑 ======
+        # ====== 初始化通信（先于注册，用于换取 Agent JWT）======
+        comm = CommManager()
+        incremental = IncrementalManager()
+
+        # ====== 重注册 / 换取凭证 ======
         cfg = get_config()
         need_register = cfg['agent'].get('re_register', False) or not get_agent_id()
 
@@ -271,7 +275,6 @@ def main():
 
             # 1. 清除旧缓存
             import sqlite3
-            import shutil
             cache_db = os.path.join(base_dir, 'cache.db')
             if os.path.exists(cache_db):
                 try:
@@ -283,7 +286,7 @@ def main():
                     logger.info("已清除本地缓存数据")
                 except Exception as e:
                     logger.warning(f"清除缓存时出错(可忽略): {e}")
-            
+
             incremental_state_file = os.path.join(base_dir, 'cache', 'incremental_state.json')
             if os.path.exists(incremental_state_file):
                 try:
@@ -292,42 +295,25 @@ def main():
                 except Exception as e:
                     pass
 
-            # 2. 生成新 AgentID 并向后端注册
+            # 2. 生成新 AgentID 并向后端注册换取 JWT
             import uuid
             new_agent_id = f"AGENT-{uuid.uuid4().hex[:16].upper()}"
             logger.info(f"生成新 AgentID: {new_agent_id}")
 
             set_agent_id(new_agent_id)
-
-            # 向 auth-service 注册
-            import requests
-            try:
-                resp = requests.post(
-                    f"{cfg['agent']['server_url']}/api/v1/auth/agent/register",
-                    json={
-                        'agentId': new_agent_id,
-                        'hostname': platform.node(),
-                        'osType': platform.system().upper()
-                    },
-                    timeout=10
-                )
-                if resp.status_code == 200:
-                    logger.info(f"后端注册成功: {new_agent_id}")
-                else:
-                    logger.warning(f"后端注册返回异常: {resp.status_code}")
-            except Exception as e:
-                logger.warning(f"后端注册请求失败(将在心跳时自动补偿): {e}")
+            if not comm.register_agent(new_agent_id):
+                logger.warning("首次注册未成功，将在请求返回 401 时自动重试")
 
             # 3. 回写 re_register = false
             cfg['agent']['re_register'] = False
-            from agent.core.config import save_config
             save_config()
             if watchdog: watchdog.update_baseline()
             logger.info("re_register 标志已自动回写为 false")
-
-        # ====== 初始化通信 ======
-        comm = CommManager()
-        incremental = IncrementalManager()
+        elif not comm.has_token():
+            # 老版本升级场景：沿用已有 agentId，只换取凭证，不重置资产身份
+            logger.info("本地缺少 Agent 凭证，尝试注册换取 Token...")
+            if not comm.register_agent():
+                logger.warning("凭证获取失败，将在请求返回 401 时自动重试")
 
         # 4. 弹窗采集用户信息（新注册 或 本地无记录时触发）
         if need_register:
@@ -397,6 +383,7 @@ def main():
         scheduler.add_job(collect_and_report, 'interval', seconds=60, id='collect')
         scheduler.add_job(send_heartbeat, 'interval', seconds=300, id='heartbeat')
         scheduler.add_job(poll_and_execute_commands, 'interval', seconds=10, id='commands')
+        scheduler.add_job(comm.flush_cache, 'interval', seconds=60, id='flush_cache')
         
         # 深度取证定期执行 (每 1 小时)
         def periodic_forensic():

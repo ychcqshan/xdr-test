@@ -15,6 +15,7 @@ def get_base_path():
 
 _config = None
 _config_path = os.path.join(get_base_path(), 'config.yaml')
+_token_path = os.path.join(get_base_path(), '.agent_token')
 
 
 def load_config(path: str = None) -> dict:
@@ -52,3 +53,24 @@ def get_agent_id() -> str:
 def set_agent_id(agent_id: str):
     get_config()['agent']['agent_id'] = agent_id
     save_config()
+
+
+def get_agent_token() -> str:
+    """读取本地 Agent JWT；令牌单独存放，避免写入受版本控制的 config.yaml"""
+    try:
+        if os.path.exists(_token_path):
+            with open(_token_path, 'r', encoding='utf-8') as f:
+                return f.read().strip()
+    except OSError:
+        pass
+    return ''
+
+
+def set_agent_token(token: str):
+    with open(_token_path, 'w', encoding='utf-8') as f:
+        f.write(token or '')
+
+
+def clear_agent_token():
+    if os.path.exists(_token_path):
+        os.remove(_token_path)

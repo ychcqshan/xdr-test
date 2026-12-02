@@ -4,26 +4,39 @@ A-COMM-001~008: 通信管理器
 import gzip
 import json
 import logging
-import sqlite3
 import os
+import platform
+import sqlite3
+import threading
+import time
 from typing import Optional
 
 import requests
 
-from agent.core.config import get_server_url, get_agent_id
+from agent.core.config import get_server_url, get_agent_id, get_agent_token, set_agent_token, set_agent_id
 
 logger = logging.getLogger('xdr-agent')
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'cache.db')
+
+AGENT_VERSION = '2.1.0'
+AUTH_RETRY_INTERVAL = 60  # 401 重注册最小间隔（秒）
 
 
 class CommManager:
     """Agent与后端的通信管理"""
 
     def __init__(self):
-        self.base_url = get_server_url()
+        self.base_url = get_server_url().rstrip('/')
         self.session = requests.Session()
         self.session.headers.update({'Content-Type': 'application/json'})
+        self.token = get_agent_token()
+        self._auth_lock = threading.Lock()
+        self._flush_lock = threading.Lock()
+        self._last_register_attempt = 0.0
         self._init_cache_db()
+
+        if self.base_url.startswith('http://'):
+            logger.warning("当前使用明文 HTTP 传输 Agent 凭证，生产环境请配置 HTTPS")
 
     def _init_cache_db(self):
         """初始化本地SQLite缓存"""
@@ -39,7 +52,90 @@ class CommManager:
         conn.commit()
         conn.close()
 
-    def post(self, endpoint: str, data: dict, compress: bool = True) -> Optional[dict]:
+    def has_token(self) -> bool:
+        return bool(self.token)
+
+    def _headers(self, extra: dict = None) -> dict:
+        headers = {}
+        if self.token:
+            headers['Authorization'] = f'Bearer {self.token}'
+        if extra:
+            headers.update(extra)
+        return headers
+
+    def register_agent(self, agent_id: str = None) -> Optional[str]:
+        """
+        注册 Agent 并换取 JWT。服务端会校验/分配 agentId，令牌有效期 30 天。
+        """
+        agent_id = agent_id or get_agent_id()
+        if not agent_id:
+            logger.warning("缺少 agentId，无法注册 Agent")
+            return None
+
+        payload = {
+            'agentId': agent_id,
+            'hostname': platform.node(),
+            'osType': platform.system().upper(),
+            'cpuArch': platform.machine(),
+            'agentVersion': AGENT_VERSION,
+        }
+        try:
+            resp = self.session.post(
+                f"{self.base_url}/api/v1/auth/agent/register",
+                json=payload,
+                timeout=10
+            )
+            resp.raise_for_status()
+            body = resp.json()
+            data = body.get('data') or {}
+            token = data.get('token')
+            returned_id = data.get('agentId')
+
+            if not token:
+                logger.warning(f"Agent 注册响应缺少 token: {body}")
+                return None
+
+            if returned_id and returned_id != agent_id:
+                logger.info(f"服务端分配了新的 AgentID: {agent_id} -> {returned_id}")
+                set_agent_id(returned_id)
+                agent_id = returned_id
+
+            self.token = token
+            set_agent_token(token)
+            logger.info(f"Agent 注册成功，凭证已保存: {agent_id}")
+            return token
+        except Exception as e:
+            logger.warning(f"Agent 注册失败: {e}")
+            return None
+
+    def _try_register(self) -> bool:
+        """401 时重注册，带最小间隔避免请求风暴"""
+        now = time.time()
+        with self._auth_lock:
+            if now - self._last_register_attempt < AUTH_RETRY_INTERVAL:
+                return False
+            self._last_register_attempt = now
+        return bool(self.register_agent())
+
+    def _request(self, method: str, endpoint: str, **kwargs):
+        """统一请求入口：自动附带 Bearer Token，401 时重注册并重试一次"""
+        url = f"{self.base_url}{endpoint}"
+        timeout = kwargs.pop('timeout', 10)
+        extra_headers = kwargs.pop('headers', None)
+
+        resp = self.session.request(
+            method, url, headers=self._headers(extra_headers), timeout=timeout, **kwargs
+        )
+        if resp.status_code == 401:
+            logger.warning(f"请求 {endpoint} 返回 401，尝试重新注册 Agent")
+            if self._try_register():
+                resp = self.session.request(
+                    method, url, headers=self._headers(extra_headers), timeout=timeout, **kwargs
+                )
+        return resp
+
+    def post(self, endpoint: str, data: dict, compress: bool = True,
+             cache_on_failure: bool = True) -> Optional[dict]:
         """
         发送POST请求，失败时缓存到本地
         A-COMM-002: GZIP压缩
@@ -54,27 +150,20 @@ class CommManager:
             else:
                 body = payload.encode('utf-8')
 
-            resp = self.session.post(
-                f"{self.base_url}{endpoint}",
-                data=body,
-                headers=headers,
-                timeout=10
-            )
+            resp = self._request('POST', endpoint, data=body, headers=headers)
             resp.raise_for_status()
             return resp.json()
         except Exception as e:
-            logger.warning(f"发送失败 {endpoint}: {e}, 缓存到本地")
-            self._cache_event(endpoint, payload)
+            logger.warning(f"发送失败 {endpoint}: {e}")
+            if cache_on_failure:
+                logger.warning("已缓存到本地，等待网络恢复后补传")
+                self._cache_event(endpoint, payload)
             return None
 
     def get(self, endpoint: str, params: dict = None) -> Optional[dict]:
         """发送GET请求"""
         try:
-            resp = self.session.get(
-                f"{self.base_url}{endpoint}",
-                params=params,
-                timeout=10
-            )
+            resp = self._request('GET', endpoint, params=params)
             resp.raise_for_status()
             return resp.json()
         except Exception as e:
@@ -85,7 +174,7 @@ class CommManager:
         """A-COMM-004: 心跳上报"""
         agent_id = get_agent_id()
         data = {**asset_data, 'agentId': agent_id}
-        result = self.post('/api/v1/heartbeat', data, compress=False)
+        result = self.post('/api/v1/heartbeat', data, compress=False, cache_on_failure=False)
         if result:
             logger.info(f"心跳上报成功: {agent_id}")
         return result
@@ -102,31 +191,37 @@ class CommManager:
 
     def flush_cache(self):
         """恢复网络后补传缓存数据"""
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.execute('SELECT id, endpoint, payload FROM event_cache ORDER BY created_at LIMIT 100')
-        rows = cursor.fetchall()
+        if not self._flush_lock.acquire(blocking=False):
+            logger.debug("已有补传任务在执行，跳过本轮")
+            return
 
-        success_ids = []
-        for row_id, endpoint, payload in rows:
-            try:
-                data = json.loads(payload)
-                resp = self.session.post(
-                    f"{self.base_url}{endpoint}",
-                    json=data,
-                    timeout=10
-                )
-                if resp.status_code < 400:
-                    success_ids.append(row_id)
-            except Exception:
-                break  # 网络又断了，停止补传
+        conn = None
+        try:
+            conn = sqlite3.connect(DB_PATH)
+            cursor = conn.execute('SELECT id, endpoint, payload FROM event_cache ORDER BY created_at LIMIT 100')
+            rows = cursor.fetchall()
 
-        if success_ids:
-            placeholders = ','.join('?' * len(success_ids))
-            conn.execute(f'DELETE FROM event_cache WHERE id IN ({placeholders})', success_ids)
-            conn.commit()
-            logger.info(f"补传缓存数据 {len(success_ids)} 条")
+            success_ids = []
+            for row_id, endpoint, payload in rows:
+                try:
+                    data = json.loads(payload)
+                    resp = self._request('POST', endpoint, json=data, timeout=10)
+                    if resp.status_code < 400:
+                        success_ids.append(row_id)
+                except Exception:
+                    break  # 网络又断了，停止补传
 
-        conn.close()
+            if success_ids:
+                placeholders = ','.join('?' * len(success_ids))
+                conn.execute(f'DELETE FROM event_cache WHERE id IN ({placeholders})', success_ids)
+                conn.commit()
+                logger.info(f"补传缓存数据 {len(success_ids)} 条")
+        except Exception as e:
+            logger.warning(f"补传缓存失败: {e}")
+        finally:
+            if conn:
+                conn.close()
+            self._flush_lock.release()
 
     def get_pending_commands(self) -> list:
         """获取待执行的处置指令"""
@@ -142,13 +237,9 @@ class CommManager:
         params = {'status': status}
         if error:
             params['error'] = error
-        
+
         try:
-            resp = self.session.put(
-                f"{self.base_url}{endpoint}",
-                params=params,
-                timeout=10
-            )
+            resp = self._request('PUT', endpoint, params=params)
             return resp.status_code == 200
         except Exception as e:
             logger.error(f"反馈指令状态失败: {e}")
