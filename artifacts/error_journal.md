@@ -81,4 +81,23 @@
 - **Root cause**: 之前后端的某个微服务 Maven 构建在 clean 阶段因文件被 java 进程占用导致总体失败，VS Code 的 Java 工作空间构建缓存损坏，无法感知 `common` 模块其实已经编译成功。
 - **Fix applied**: 杀掉所有 java 进程后，运行 `mvn clean install` 成功，错误实为"幻影错误"。
 - **Lesson learned**: 当所有微服务同时报错某一个最底层的包找不到时，不要怀疑代码，首先检查该底层模块是否已成功 compile/install，必要时重启 IDE 的 Java Language Server。
-- **Prevention rule**: ⬜ 待提纯
+- **Prevention rule**: ✅ 已提纯至 memories.md
+
+---
+
+## [2026-08-09] 初始管理员密码哈希失效与 Shell 转义截断导致登录 Matches=false
+- **Context**: 生产环境部署后使用默认管理员凭据登录报错，`auth-service` 日志输出 `Matches=false`
+- **What happened**: 
+  1. 初始数据库 SQL 中的预置 BCrypt 哈希与预期明文密码不匹配。
+  2. 在 Linux 终端使用 `docker exec ... -e "UPDATE ... SET password='$2a$10$...'"` 时，Bash 双引号将 `$2a`、`$10` 等视为环境变量展开置空，导致写入数据库的哈希严重截断损坏。
+  3. 前端演示提示（`admin`）与后端预设密码（`admin123`）存在认知偏差。
+- **Root cause**: 
+  1. 预置哈希未经过 Spring Security `BCryptPasswordEncoder` 实机单测检验。
+  2. 在 Shell 中执行包含 `$` 的 SQL 时未对字符进行防展开保护。
+- **Fix applied**: 
+  1. 生成经 Java `BCryptPasswordEncoder` 严格校验通过的标准哈希。
+  2. 使用 `docker exec -i ... mysql << 'EOF'` 单引号 HereDoc 语法彻底规避 Shell 变量插值。
+  3. 统一默认管理员凭据为 `admin` / `admin123`。
+- **Lesson learned**: BCrypt 哈希中的 `$` 在 Linux Shell 传递时极易被 Bash 吞掉，更新哈希必须使用单引号 HereDoc (`<< 'EOF'`) 并在落库后检查 `LENGTH(password) = 60`。
+- **Prevention rule**: ✅ 已提纯至 memories.md
+

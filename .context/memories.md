@@ -28,8 +28,13 @@
 - **Agent 通讯**: `xdr-agent` 注册与心跳不带 JWT。
   - **对策**: 任何涉及 Agent 调用的新路径，必须同步更新 `api-gateway/application.yml` 中的 `jwt.exclude-paths` 白名单。
 
-### 2. 跨服务调用
-- **RestTemplate**: 系统内跨服务调用通常不带 JWT 头部。若被调用服务非白名单，需手动在 Ribbon/OpenFeign/RestTemplate 中透传或配置免鉴权。
+### 3. BCrypt 密码哈希与 Shell 变量展开陷阱
+- **场景**: 数据库初始化或命令行更新管理员密码时，Spring Security 校验返回 `Matches=false`。
+- **核心避坑**:
+  1. **BCrypt 哈希中的 `$` 展开**: 在 Linux Bash 中使用双引号传递含 `$2a$10$` 的 SQL 字符串时，`$2` 会被作为环境变量置空，导致入库哈希损坏。
+  2. **解决方案**: 命令行操作必须使用单引号 HereDoc (`<< 'EOF'`) 传递 SQL，并在操作后通过 `SELECT LENGTH(password)` 确认长度严格等于 **60**。
+  3. **预置哈希校验**: 种子数据中的 BCrypt 哈希必须通过 `BCryptPasswordEncoder.matches()` 实机验证，禁止凭经验手动拼接。
+  - 🔗 来源: `error_journal.md [2026-08-09] 初始管理员密码哈希失效与 Shell 转义截断导致登录 Matches=false`
 
 ---
 
