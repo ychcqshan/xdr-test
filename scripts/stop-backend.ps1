@@ -1,45 +1,34 @@
-# XDR Backend Microservices Shutdown Script
-$ErrorActionPreference = "Continue"
+﻿# XDR 后端微服务停止脚本
+# 端口清单来自 service-map.ps1，与启动脚本共用一份定义。
+$ErrorActionPreference = 'Continue'
 
-Write-Host "--- Stopping XDR Backend Services ---" -ForegroundColor Cyan
+. (Join-Path $PSScriptRoot 'service-map.ps1')
 
-$services = @(
-    @{ name = "api-gateway"; port = 8080 },
-    @{ name = "auth-service"; port = 8081 },
-    @{ name = "asset-service"; port = 8082 },
-    @{ name = "baseline-service"; port = 8083 },
-    @{ name = "threat-service"; port = 8084 },
-    @{ name = "policy-service"; port = 8085 },
-    @{ name = "upgrade-service"; port = 8086 },
-    @{ name = "compliance-service"; port = 8087 }
-)
+Write-Host '--- 停止 XDR 后端服务 ---' -ForegroundColor Cyan
 
-# 1. 尝试通过端口精确定位并关闭
-foreach ($svc in $services) {
-    Write-Host "[*] Checking $($svc.name) on port $($svc.port)..."
-    $connections = Get-NetTCPConnection -LocalPort $svc.port -State Listen -ErrorAction SilentlyContinue
-    
-    if ($connections) {
-        foreach ($conn in $connections) {
-            $pidToKill = $conn.OwningProcess
-            if ($pidToKill -gt 4) {
-                Write-Host "    Found process (PID: $pidToKill) listening on $($svc.port). Stopping..." -ForegroundColor Yellow
-                Stop-Process -Id $pidToKill -Force -ErrorAction SilentlyContinue
-            }
+# 1. 按端口精确关闭
+foreach ($port in $XdrAllPorts) {
+    $connections = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+    if (!$connections) { continue }
+
+    foreach ($conn in $connections) {
+        $procId = $conn.OwningProcess
+        if ($procId -gt 4) {
+            Write-Host "    [$port] 监听进程 PID=$procId，正在停止..." -ForegroundColor Yellow
+            Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
         }
     }
 }
 
-# 2. 补漏：通过进程命令行深度清理残留的 xdr-server 进程 (处理那些占用了端口但 netstat 没写 Owner 的诡异情况)
-Write-Host "[*] Performing deep cleanup for residual XDR Java processes..." -ForegroundColor Cyan
-$residualProcesses = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*xdr-server*" -and $_.Name -eq "java.exe" }
+# 2. 兜底：清理命令行里带本项目 xdr-server 的残留 java 进程
+Write-Host '[*] 清理残留 XDR Java 进程...' -ForegroundColor Cyan
+$residual = Get-CimInstance Win32_Process |
+    Where-Object { $_.Name -eq 'java.exe' -and $_.CommandLine -like "*$XdrServerPath*" }
 
-if ($residualProcesses) {
-    foreach ($proc in $residualProcesses) {
-        Write-Host "    Force killing residual process (PID: $($proc.ProcessId)): $($proc.CommandLine.Substring(0, [Math]::Min(100, $proc.CommandLine.Length)))..." -ForegroundColor Red
-        Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
-    }
+foreach ($proc in $residual) {
+    Write-Host "    PID=$($proc.ProcessId) 已强制结束" -ForegroundColor Red
+    Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host "==========================================" -ForegroundColor Cyan
-Write-Host "All XDR Backend services have been stopped and cleaned." -ForegroundColor Green
+Write-Host '=========================================='
+Write-Host 'XDR 后端服务已全部停止' -ForegroundColor Green

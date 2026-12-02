@@ -34,7 +34,7 @@ public class AssetService {
     private final com.xdr.asset.client.BaselineServiceClient baselineServiceClient;
     private final org.springframework.web.client.RestTemplate restTemplate;
 
-    @org.springframework.beans.factory.annotation.Value("${xdr.services.policy-url:http://localhost:8085}")
+    @org.springframework.beans.factory.annotation.Value("${xdr.services.policy-url:http://localhost:8005}")
     private String policyServiceUrl;
 
     /**

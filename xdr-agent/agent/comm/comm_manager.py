@@ -13,13 +13,17 @@ from typing import Optional
 
 import requests
 
-from agent.core.config import get_server_url, get_agent_id, get_agent_token, set_agent_token, set_agent_id
+from agent.core.config import (
+    get_server_url, get_agent_id, get_agent_token, set_agent_token, set_agent_id,
+    get_int, get_bool,
+)
 
 logger = logging.getLogger('xdr-agent')
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'cache.db')
 
 AGENT_VERSION = '2.1.0'
 AUTH_RETRY_INTERVAL = 60  # 401 重注册最小间隔（秒）
+FLUSH_BATCH_SIZE = 100    # 单轮补传上限，避免长时间占用网络
 
 
 class CommManager:
@@ -30,6 +34,13 @@ class CommManager:
         self.session = requests.Session()
         self.session.headers.update({'Content-Type': 'application/json'})
         self.token = get_agent_token()
+
+        # 通信参数来自 config.yaml，缺省值见 core/config.py 的 DEFAULTS
+        self.retry_times = get_int('comm.retry_times', minimum=0)
+        self.retry_delay = get_int('comm.retry_delay', minimum=0)
+        self.compress_enabled = get_bool('comm.compress')
+        self.cache_days = get_int('comm.cache_days', minimum=1)
+
         self._auth_lock = threading.Lock()
         self._flush_lock = threading.Lock()
         self._last_register_attempt = 0.0
@@ -138,27 +149,42 @@ class CommManager:
              cache_on_failure: bool = True) -> Optional[dict]:
         """
         发送POST请求，失败时缓存到本地
-        A-COMM-002: GZIP压缩
-        A-COMM-005: 断网续传
+        A-COMM-002: GZIP压缩（受 comm.compress 开关控制）
+        A-COMM-005: 断网续传（失败写入本地缓存，由 flush_cache 补传）
+        重试次数与间隔来自 config.yaml 的 comm.retry_times / comm.retry_delay
         """
         payload = json.dumps(data)
-        try:
-            headers = {}
-            if compress:
-                body = gzip.compress(payload.encode('utf-8'))
-                headers['Content-Encoding'] = 'gzip'
-            else:
-                body = payload.encode('utf-8')
+        last_error = None
 
-            resp = self._request('POST', endpoint, data=body, headers=headers)
-            resp.raise_for_status()
-            return resp.json()
-        except Exception as e:
-            logger.warning(f"发送失败 {endpoint}: {e}")
-            if cache_on_failure:
-                logger.warning("已缓存到本地，等待网络恢复后补传")
-                self._cache_event(endpoint, payload)
-            return None
+        for attempt in range(1, self.retry_times + 2):  # 首次 + 重试
+            try:
+                headers = {}
+                if compress and self.compress_enabled:
+                    body = gzip.compress(payload.encode('utf-8'))
+                    headers['Content-Encoding'] = 'gzip'
+                else:
+                    body = payload.encode('utf-8')
+
+                resp = self._request('POST', endpoint, data=body, headers=headers)
+                # 4xx（除 408/429）属于请求本身有问题，重试没有意义
+                if 400 <= resp.status_code < 500 and resp.status_code not in (408, 429):
+                    logger.warning(f"发送被拒绝 {endpoint}: HTTP {resp.status_code}")
+                    return None
+                resp.raise_for_status()
+                return resp.json()
+            except Exception as e:
+                last_error = e
+                if attempt <= self.retry_times:
+                    logger.warning(
+                        f"发送失败 {endpoint}（第 {attempt} 次），{self.retry_delay}s 后重试: {e}"
+                    )
+                    time.sleep(self.retry_delay)
+
+        logger.warning(f"发送最终失败 {endpoint}: {last_error}")
+        if cache_on_failure:
+            logger.warning("已缓存到本地，等待网络恢复后补传")
+            self._cache_event(endpoint, payload)
+        return None
 
     def get(self, endpoint: str, params: dict = None) -> Optional[dict]:
         """发送GET请求"""
@@ -198,7 +224,10 @@ class CommManager:
         conn = None
         try:
             conn = sqlite3.connect(DB_PATH)
-            cursor = conn.execute('SELECT id, endpoint, payload FROM event_cache ORDER BY created_at LIMIT 100')
+            cursor = conn.execute(
+                'SELECT id, endpoint, payload FROM event_cache ORDER BY created_at LIMIT ?',
+                (FLUSH_BATCH_SIZE,)
+            )
             rows = cursor.fetchall()
 
             success_ids = []
@@ -254,7 +283,10 @@ class CommManager:
         )
         conn.commit()
 
-        # 清理超过7天的缓存
-        conn.execute("DELETE FROM event_cache WHERE created_at < datetime('now', '-7 days')")
+        # 清理超过 cache_days 天的缓存，避免长期离线撑爆磁盘
+        conn.execute(
+            "DELETE FROM event_cache WHERE created_at < datetime('now', ?)",
+            (f'-{self.cache_days} days',)
+        )
         conn.commit()
         conn.close()

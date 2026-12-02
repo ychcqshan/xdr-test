@@ -20,7 +20,7 @@ public class ThreatServiceClient {
 
     private final RestTemplate restTemplate;
 
-    @Value("${xdr.services.threat-url:http://localhost:8084}")
+    @Value("${xdr.services.threat-url:http://localhost:8004}")
     private String threatServiceUrl;
 
     public List<Map<String, Object>> getActiveAlerts(String agentId) {

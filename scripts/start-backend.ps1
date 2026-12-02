@@ -1,68 +1,79 @@
-# XDR Backend Microservices Startup Script
-$ErrorActionPreference = "Stop"
+﻿# XDR 后端微服务启动脚本
+# 端口与模块清单统一由 service-map.ps1 提供，避免与 application.yml 漂移。
+$ErrorActionPreference = 'Stop'
 
-$rootPath = "e:\project\xdr-test\xdr-server"
-$logDir = "e:\project\xdr-test\logs"
-$scriptPath = "e:\project\xdr-test\scripts"
-$stopScript = "$scriptPath\stop-backend.ps1"
+. (Join-Path $PSScriptRoot 'service-map.ps1')
 
-$services = @(
-    @{ name = "auth-service"; path = "auth-service"; port = 8081 },
-    @{ name = "asset-service"; path = "asset-service"; port = 8082 },
-    @{ name = "baseline-service"; path = "baseline-service"; port = 8083 },
-    @{ name = "threat-service"; path = "threat-service"; port = 8084 },
-    @{ name = "policy-service"; path = "policy-service"; port = 8085 },
-    @{ name = "upgrade-service"; path = "upgrade-service"; port = 8086 },
-    @{ name = "compliance-service"; path = "compliance-service"; port = 8087 },
-    @{ name = "api-gateway"; path = "api-gateway"; port = 8080 }
-)
+$stopScript = Join-Path $PSScriptRoot 'stop-backend.ps1'
 
-Write-Host "--- XDR Backend Startup Program (Enhanced) ---" -ForegroundColor Cyan
+Write-Host '--- XDR 后端启动 ---' -ForegroundColor Cyan
+Write-Host "[*] 项目根目录: $XdrRoot"
 
-# 1. 强力清理
-Write-Host "[*] Cleaning up environment..." -ForegroundColor Yellow
-powershell -ExecutionPolicy Bypass -File "$stopScript"
+# 1. 先清理端口占用
+if (Test-Path $stopScript) {
+    & powershell -ExecutionPolicy Bypass -File $stopScript | Out-Host
+}
 
-# 2. 检查日志目录
-if (!(Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }
+# 2. 日志目录
+if (!(Test-Path $XdrLogDir)) { New-Item -ItemType Directory -Path $XdrLogDir | Out-Null }
 
-# 3. 逐个启动
-foreach ($svc in $services) {
-    $jarFile = "$rootPath\$($svc.path)\target\$($svc.name)-1.0.0-SNAPSHOT.jar"
-    $logFile = "$logDir\$($svc.name).log"
-    $errFile = "$logDir\$($svc.name)-error.log"
-
-    if (!(Test-Path $jarFile)) {
-        Write-Host "[!] Missing JAR for $($svc.name). Build first." -ForegroundColor Red
-        continue
-    }
-
-    Write-Host "[+] Starting $($svc.name) (Port $($svc.port))..." -ForegroundColor Cyan
-    Start-Process java -ArgumentList "-jar `"$jarFile`"" -WorkingDirectory "$rootPath\$($svc.path)" -WindowStyle Hidden `
-        -RedirectStandardOutput $logFile -RedirectStandardError $errFile
-
-    # 4. 健康轮询
-    $timeout = 45; $elapsed = 0; $success = $false
-    Write-Host "    Waiting..." -NoNewline
-    while ($elapsed -lt $timeout) {
-        if (Get-NetTCPConnection -LocalPort $svc.port -State Listen -ErrorAction SilentlyContinue) {
-            $success = $true; break
-        }
-        Write-Host "." -NoNewline; Start-Sleep -Seconds 2; $elapsed += 2
-    }
-
-    if ($success) {
-        Write-Host " [OK]" -ForegroundColor Green
-    } else {
-        Write-Host " [FAILED]" -ForegroundColor Red
-        if ($svc.name -eq "auth-service" -or $svc.name -eq "api-gateway") {
-            Write-Error "Critical service $($svc.name) failed to start."
-            exit 1
-        }
+# PowerShell 5.1 的 Start-Process 遇到环境变量大小写重复键（如 HTTP_PROXY 与 http_proxy 同时存在）
+# 会抛“已添加项”异常。这里清掉代理类变量，本地服务也不需要走代理。
+foreach ($proxyVar in @('http_proxy', 'https_proxy', 'no_proxy', 'all_proxy')) {
+    if (Test-Path "Env:$proxyVar") {
+        Remove-Item "Env:$proxyVar" -ErrorAction SilentlyContinue
     }
 }
 
-Write-Host "`n==========================================" -ForegroundColor Cyan
-Write-Host "XDR Backend cluster is ready!" -ForegroundColor Green
-Write-Host "Gateway: http://localhost:8080"
-Read-Host "Press Enter to exit..."
+function Start-XdrService {
+    param($svc)
+
+    $jarFile = Join-Path $XdrServerPath "$($svc.module)\target\$($svc.name)-1.0.0-SNAPSHOT.jar"
+    $logFile = Join-Path $XdrLogDir "$($svc.name).log"
+    $errFile = Join-Path $XdrLogDir "$($svc.name)-error.log"
+
+    if (!(Test-Path $jarFile)) {
+        Write-Host "[!] 缺少 JAR: $jarFile，请先执行 build-backend.ps1" -ForegroundColor Red
+        return $false
+    }
+
+    Write-Host "[+] 启动 $($svc.name) (端口 $($svc.port))..." -ForegroundColor Cyan
+    Start-Process java -ArgumentList "-jar `"$jarFile`"" `
+        -WorkingDirectory (Join-Path $XdrServerPath $svc.module) -WindowStyle Hidden `
+        -RedirectStandardOutput $logFile -RedirectStandardError $errFile
+
+    # 健康轮询：端口监听即认为就绪
+    $timeout = 60; $elapsed = 0
+    Write-Host '    等待就绪' -NoNewline
+    while ($elapsed -lt $timeout) {
+        if (Get-NetTCPConnection -LocalPort $svc.port -State Listen -ErrorAction SilentlyContinue) {
+            Write-Host ' [OK]' -ForegroundColor Green
+            return $true
+        }
+        Write-Host '.' -NoNewline
+        Start-Sleep -Seconds 2
+        $elapsed += 2
+    }
+    Write-Host ' [超时]' -ForegroundColor Red
+    return $false
+}
+
+# 3. 业务服务先启动
+$failed = @()
+foreach ($svc in $XdrServices) {
+    if (!(Start-XdrService $svc)) { $failed += $svc.name }
+}
+
+# 4. 网关最后启动
+if (!(Start-XdrService $XdrGateway)) { $failed += $XdrGateway.name }
+
+# 5. 汇总
+Write-Host ''
+Write-Host '=========================================='
+if ($failed.Count -eq 0) {
+    Write-Host 'XDR 后端全部启动成功' -ForegroundColor Green
+} else {
+    Write-Host ("启动失败的模块: " + ($failed -join ', ')) -ForegroundColor Yellow
+    Write-Host "请查看 $XdrLogDir 下对应日志" -ForegroundColor Yellow
+}
+Write-Host "网关地址: http://localhost:$XdrGatewayPort"

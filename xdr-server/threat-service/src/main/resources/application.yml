@@ -6,8 +6,8 @@ spring:
     name: threat-service
   datasource:
     url: jdbc:mysql://localhost:3306/xdr_threat?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
-    username: root
-    password: password
+    username: ${SPRING_DATASOURCE_USERNAME:root}
+    password: ${SPRING_DATASOURCE_PASSWORD:password}
     driver-class-name: com.mysql.cj.jdbc.Driver
   data:
     redis:
@@ -21,6 +21,12 @@ mybatis-plus:
       logic-delete-field: deleted
       logic-delete-value: 1
       logic-not-delete-value: 0
+
+# 服务间调用地址：本地默认 localhost，容器部署时用环境变量覆盖为容器服务名
+xdr:
+  services:
+    asset-url: ${XDR_ASSET_URL:http://localhost:8002}
+    policy-url: ${XDR_POLICY_URL:http://localhost:8005}
 
 logging:
   level:

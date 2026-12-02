@@ -30,6 +30,16 @@ services:
     restart: always
     ports:
       - "8000:8000"
+    environment:
+      # 容器内使用服务名寻址；覆盖 application.yml 中的 localhost 默认值
+      - XDR_AUTH_URI=http://auth-service:8001
+      - XDR_ASSET_URI=http://asset-service:8002
+      - XDR_BASELINE_URI=http://baseline-service:8003
+      - XDR_THREAT_URI=http://threat-service:8004
+      - XDR_POLICY_URI=http://policy-service:8005
+      - XDR_UPGRADE_URI=http://upgrade-service:8006
+      - XDR_COMPLIANCE_URI=http://compliance-service:8007
+      - JWT_SECRET=${JWT_SECRET:-Y3lYZHJQbGF0Zm9ybVNlY3JldEtleUZvckpXVFRva2VuR2VuZXJhdGlvbjIwMjY=}
     volumes:
       - ../../xdr-server/api-gateway/target/api-gateway-1.0.0-SNAPSHOT.jar:/app/app.jar
     depends_on:
@@ -57,6 +67,10 @@ services:
     restart: always
     environment:
       - SPRING_DATASOURCE_URL=jdbc:mysql://xdr-mysql:3306/xdr_asset?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false
+      - SPRING_DATA_REDIS_HOST=xdr-redis
+      - XDR_BASELINE_URL=http://baseline-service:8003
+      - XDR_THREAT_URL=http://threat-service:8004
+      - XDR_POLICY_URL=http://policy-service:8005
     volumes:
       - ../../xdr-server/asset-service/target/asset-service-1.0.0-SNAPSHOT.jar:/app/app.jar
     depends_on:
@@ -69,6 +83,7 @@ services:
     restart: always
     environment:
       - SPRING_DATASOURCE_URL=jdbc:mysql://xdr-mysql:3306/xdr_baseline?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false
+      - XDR_ASSET_URL=http://asset-service:8002
     volumes:
       - ../../xdr-server/baseline-service/target/baseline-service-1.0.0-SNAPSHOT.jar:/app/app.jar
     depends_on:
@@ -81,6 +96,9 @@ services:
     restart: always
     environment:
       - SPRING_DATASOURCE_URL=jdbc:mysql://xdr-mysql:3306/xdr_threat?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false
+      - SPRING_DATA_REDIS_HOST=xdr-redis
+      - XDR_ASSET_URL=http://asset-service:8002
+      - XDR_POLICY_URL=http://policy-service:8005
     volumes:
       - ../../xdr-server/threat-service/target/threat-service-1.0.0-SNAPSHOT.jar:/app/app.jar
     depends_on:

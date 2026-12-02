@@ -20,7 +20,7 @@ public class BaselineServiceClient {
 
     private final RestTemplate restTemplate;
 
-    @Value("${xdr.services.baseline-url:http://localhost:8083}")
+    @Value("${xdr.services.baseline-url:http://localhost:8003}")
     private String baselineServiceUrl;
 
     public Map<String, Object> getBaselineStatus(String agentId) {

@@ -22,7 +22,7 @@ public class AssetServiceClient {
 
     private final RestTemplate restTemplate;
 
-    @Value("${xdr.services.asset-url:http://localhost:8082}")
+    @Value("${xdr.services.asset-url:http://localhost:8002}")
     private String assetServiceUrl;
 
     public List<Map<String, Object>> getAssetHistory(String agentId, String assetType, LocalDateTime startTime,

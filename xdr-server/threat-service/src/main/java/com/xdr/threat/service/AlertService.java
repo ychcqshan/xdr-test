@@ -29,10 +29,10 @@ public class AlertService {
     private final ObjectMapper objectMapper;
     private final org.springframework.web.client.RestTemplate restTemplate;
 
-    @org.springframework.beans.factory.annotation.Value("${xdr.services.policy-url:http://localhost:8085}")
+    @org.springframework.beans.factory.annotation.Value("${xdr.services.policy-url:http://localhost:8005}")
     private String policyServiceUrl;
 
-    @org.springframework.beans.factory.annotation.Value("${xdr.services.asset-url:http://localhost:8082}")
+    @org.springframework.beans.factory.annotation.Value("${xdr.services.asset-url:http://localhost:8002}")
     private String assetServiceUrl;
 
     /**

@@ -1,36 +1,37 @@
-# XDR Backend Microservices Build Script
-$ErrorActionPreference = "Stop"
+﻿# XDR 后端构建脚本
+$ErrorActionPreference = 'Stop'
 
-$rootPath = "e:\project\xdr-test\xdr-server"
-$scriptPath = "e:\project\xdr-test\scripts"
-$stopScript = "$scriptPath\stop-backend.ps1"
+. (Join-Path $PSScriptRoot 'service-map.ps1')
 
-Write-Host "--- XDR Backend Build Program ---" -ForegroundColor Cyan
+Write-Host '--- XDR 后端构建 ---' -ForegroundColor Cyan
+Write-Host "[*] 项目根目录: $XdrRoot"
 
 # 1. 环境检查
-if (!(Get-Command java -ErrorAction SilentlyContinue)) { Write-Error "Java not found."; exit 1 }
-if (!(Get-Command mvn -ErrorAction SilentlyContinue)) { Write-Error "Maven not found."; exit 1 }
+if (!(Get-Command java -ErrorAction SilentlyContinue)) { Write-Error '未找到 java，请先配置 JDK 17'; exit 1 }
+if (!(Get-Command mvn -ErrorAction SilentlyContinue)) { Write-Error '未找到 mvn，请先配置 Maven'; exit 1 }
 
-# 2. 构建前清理
-Write-Host "[*] Checking for running backend processes..." -ForegroundColor Yellow
-$running = Get-NetTCPConnection -LocalPort 8080,8081,8082,8083,8084,8085,8086,8087 -State Listen -ErrorAction SilentlyContinue
+# 2. 构建前停止占用端口的服务（jar 被占用会导致构建失败）
+$running = Get-NetTCPConnection -LocalPort $XdrAllPorts -State Listen -ErrorAction SilentlyContinue
 if ($running) {
-    Write-Host "[!] Detected running services. Stopping..." -ForegroundColor Yellow
-    powershell -ExecutionPolicy Bypass -File "$stopScript"
+    Write-Host '[!] 检测到服务仍在运行，先停止...' -ForegroundColor Yellow
+    & powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'stop-backend.ps1') | Out-Host
 }
 
-# 3. 执行编译 (使用 cmd /c 以获得最强 Maven 兼容性)
-Set-Location $rootPath
-Write-Host "[*] Executing 'mvn clean install -DskipTests'..." -ForegroundColor Yellow
-cmd /c "mvn clean install -DskipTests"
-
-if ($LASTEXITCODE -eq 0) {
-    Write-Host "==========================================" -ForegroundColor Cyan
-    Write-Host "[OK] All backend services built!" -ForegroundColor Green
-} else {
-    Write-Error "Build failed with exit code $LASTEXITCODE"
-    exit $LASTEXITCODE
+# 3. 编译
+Push-Location $XdrServerPath
+try {
+    $buildArgs = @('clean', 'install')
+    if ($args -contains '-WithTests') {
+        Write-Host '[*] 执行 mvn clean install（含单元测试）...' -ForegroundColor Yellow
+    } else {
+        $buildArgs += '-DskipTests'
+        Write-Host '[*] 执行 mvn clean install -DskipTests...' -ForegroundColor Yellow
+    }
+    & mvn @buildArgs
+    if ($LASTEXITCODE -ne 0) { throw "Maven 构建失败，退出码 $LASTEXITCODE" }
+} finally {
+    Pop-Location
 }
 
-Write-Host "Press any key to exit..."
-Read-Host
+Write-Host '=========================================='
+Write-Host 'XDR 后端构建完成' -ForegroundColor Green

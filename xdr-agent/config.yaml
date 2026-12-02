@@ -2,14 +2,17 @@ agent:
   agent_id: AGENT-C5B8ABA5605140A2
   re_register: false
   server_url: http://111.229.201.185
+  command_interval: 10
 collector:
   asset_interval: 300
+  forensic_interval: 3600
   login_interval: 60
   network_interval: 60
   process_interval: 60
 comm:
   cache_days: 7
   compress: true
+  flush_interval: 60
   retry_delay: 5
   retry_times: 3
 heartbeat:

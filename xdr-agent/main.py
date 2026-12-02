@@ -26,7 +26,7 @@ subprocess.Popen.__init__ = _patched_popen_init
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 
-from agent.core.config import load_config, get_config, get_agent_id, set_agent_id, save_config
+from agent.core.config import load_config, get_config, get_agent_id, set_agent_id, save_config, get_int, validate_config
 from agent.core.logger import setup_logger
 from agent.collector.process_collector import ProcessCollector
 from agent.collector.host_collector import HostCollector
@@ -257,6 +257,15 @@ def main():
         logger.info("=" * 50)
         logger.info("XDR Agent Phase 2 启动中...")
 
+        # 配置自检：server_url 非法直接退出，其余问题只告警
+        try:
+            for warn in validate_config():
+                logger.warning(f"配置检查: {warn}")
+        except ValueError as e:
+            logger.error(f"配置错误，无法启动: {e}")
+            print(f"[-] 配置错误: {e}", file=sys.stderr)
+            sys.exit(1)
+
         # 启动自保护看门狗
         config_path = os.path.join(base_dir, "config.yaml")
         watchdog = AgentWatchdog(config_path)
@@ -378,20 +387,31 @@ def main():
         except Exception as e:
             logger.error(f"首次上报失败: {e}")
 
-        # 5. 启动定时任务
+        # 5. 启动定时任务（周期统一来自 config.yaml，缺省值见 agent/core/config.py 的 DEFAULTS）
+        collect_interval = get_int('collector.asset_interval', minimum=10)
+        heartbeat_interval = get_int('heartbeat.interval', minimum=10)
+        command_interval = get_int('agent.command_interval', minimum=5)
+        flush_interval = get_int('comm.flush_interval', minimum=10)
+        forensic_interval = get_int('collector.forensic_interval', minimum=300)
+
+        logger.info(
+            f"调度周期: 采集 {collect_interval}s / 心跳 {heartbeat_interval}s / "
+            f"指令 {command_interval}s / 补传 {flush_interval}s / 取证 {forensic_interval}s"
+        )
+
         scheduler = BlockingScheduler()
-        scheduler.add_job(collect_and_report, 'interval', seconds=60, id='collect')
-        scheduler.add_job(send_heartbeat, 'interval', seconds=300, id='heartbeat')
-        scheduler.add_job(poll_and_execute_commands, 'interval', seconds=10, id='commands')
-        scheduler.add_job(comm.flush_cache, 'interval', seconds=60, id='flush_cache')
+        scheduler.add_job(collect_and_report, 'interval', seconds=collect_interval, id='collect')
+        scheduler.add_job(send_heartbeat, 'interval', seconds=heartbeat_interval, id='heartbeat')
+        scheduler.add_job(poll_and_execute_commands, 'interval', seconds=command_interval, id='commands')
+        scheduler.add_job(comm.flush_cache, 'interval', seconds=flush_interval, id='flush_cache')
         
-        # 深度取证定期执行 (每 1 小时)
+        # 深度取证定期执行
         def periodic_forensic():
             if forensic_collector:
                 res = forensic_collector.collect()
                 comm.report_event(event_type="INTRUSION_REPORT", event_data=res, priority="LOW")
                 
-        scheduler.add_job(periodic_forensic, 'interval', seconds=3600, id='forensic_periodic')
+        scheduler.add_job(periodic_forensic, 'interval', seconds=forensic_interval, id='forensic_periodic')
 
         logger.info("XDR Agent Phase 2 运行中...")
         scheduler.start()

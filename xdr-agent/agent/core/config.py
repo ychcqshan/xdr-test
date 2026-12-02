@@ -43,7 +43,13 @@ def save_config(config: dict = None, path: str = None):
 
 
 def get_server_url() -> str:
-    return get_config()['agent']['server_url']
+    """服务端基地址，去掉尾部斜杠；缺少协议头直接报错，避免拼出非法 URL"""
+    raw = (get_config().get('agent', {}).get('server_url') or '').strip()
+    if not raw:
+        raise ValueError("config.yaml 缺少 agent.server_url")
+    if not raw.startswith(('http://', 'https://')):
+        raise ValueError(f"agent.server_url 必须以 http:// 或 https:// 开头，当前为: {raw}")
+    return raw.rstrip('/')
 
 
 def get_agent_id() -> str:
@@ -74,3 +80,78 @@ def set_agent_token(token: str):
 def clear_agent_token():
     if os.path.exists(_token_path):
         os.remove(_token_path)
+
+
+# ====== 带默认值的配置读取 ======
+# config.yaml 里的可调项在这里统一兜底，避免各模块写死数字后又和配置文件对不上。
+DEFAULTS = {
+    'collector.asset_interval': 60,
+    'collector.forensic_interval': 3600,
+    'heartbeat.interval': 300,
+    'agent.command_interval': 10,
+    'comm.flush_interval': 60,
+    'comm.retry_times': 3,
+    'comm.retry_delay': 5,
+    'comm.compress': True,
+    'comm.cache_days': 7,
+    'logging.level': 'INFO',
+}
+
+
+def _lookup(dotted_key: str):
+    node = get_config()
+    for part in dotted_key.split('.'):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
+def get_value(dotted_key: str):
+    """按 a.b.c 路径取配置值，缺失时回落到 DEFAULTS"""
+    value = _lookup(dotted_key)
+    if value is None:
+        return DEFAULTS.get(dotted_key)
+    return value
+
+
+def get_int(dotted_key: str, minimum: int = 1) -> int:
+    """取整数配置；非法值回落到默认值，避免负数周期把调度器搞崩"""
+    fallback = DEFAULTS.get(dotted_key)
+    try:
+        value = int(get_value(dotted_key))
+    except (TypeError, ValueError):
+        value = fallback
+    if value is None:
+        raise KeyError(f"未定义的配置项: {dotted_key}")
+    return max(minimum, value)
+
+
+def get_bool(dotted_key: str) -> bool:
+    value = get_value(dotted_key)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ('1', 'true', 'yes', 'on')
+    return bool(value)
+
+
+def validate_config() -> list:
+    """
+    启动自检：返回告警列表（不抛异常），供 main 打印后继续运行。
+    server_url 非法会直接抛 ValueError，因为它决定 Agent 能否通信。
+    """
+    warnings = []
+    url = get_server_url()  # 非法则抛出
+
+    if url.startswith('http://'):
+        warnings.append("server_url 使用明文 HTTP，生产环境建议启用 HTTPS")
+
+    if not get_agent_id():
+        warnings.append("agent_id 为空，首次启动将自动注册")
+
+    for key in ('collector.asset_interval', 'heartbeat.interval', 'agent.command_interval'):
+        if get_int(key) < 5:
+            warnings.append(f"{key} 小于 5 秒，可能造成服务端压力")
+
+    return warnings
