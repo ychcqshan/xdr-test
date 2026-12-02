@@ -25,8 +25,9 @@
 ## 🔐 安全与网关 (Gateway / Auth)
 
 ### 1. JWT 鉴权与白名单
-- **Agent 通讯**: `xdr-agent` 注册与心跳不带 JWT。
-  - **对策**: 任何涉及 Agent 调用的新路径，必须同步更新 `api-gateway/application.yml` 中的 `jwt.exclude-paths` 白名单。
+- **Agent 通讯**: Agent 注册时换取 30 天 JWT（`tokenType=AGENT`），心跳/事件/指令/资产用户信息均带 Bearer；网关白名单只保留 `/auth/login`、`/auth/refresh`、`/auth/agent/register`。
+- **新增 Agent 路径**: 必须在 `JwtAuthFilter.isAgentOnlyPath` 中登记为 Agent-only，否则会被当作管理端接口拒绝（403）。
+- **身份头**: 网关会清理客户端传入的 `X-User-*` / `X-Agent-Id`，再注入可信值；心跳与事件服务优先使用 `X-Agent-Id`。
 
 ### 3. BCrypt 密码哈希与 Shell 变量展开陷阱
 - **场景**: 数据库初始化或命令行更新管理员密码时，Spring Security 校验返回 `Matches=false`。
