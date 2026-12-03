@@ -196,6 +196,24 @@ class CommManager:
             logger.warning(f"GET失败 {endpoint}: {e}")
             return None
 
+    def post_json(self, endpoint: str, payload, cache_on_failure: bool = False) -> Optional[dict]:
+        """
+        发送任意 JSON 结构（dict / list）的 POST。
+        与 post() 的区别：不压缩、不进入事件补传队列，适合基线快照这类可重放的周期性数据。
+        """
+        body = json.dumps(payload, ensure_ascii=False)
+        try:
+            resp = self._request('POST', endpoint, data=body.encode('utf-8'))
+            if resp.status_code >= 400:
+                logger.warning(f"POST 被拒绝 {endpoint}: HTTP {resp.status_code}")
+                return None
+            return resp.json()
+        except Exception as e:
+            logger.warning(f"POST 失败 {endpoint}: {e}")
+            if cache_on_failure:
+                self._cache_event(endpoint, body)
+            return None
+
     def heartbeat(self, asset_data: dict):
         """A-COMM-004: 心跳上报"""
         agent_id = get_agent_id()
@@ -224,6 +242,16 @@ class CommManager:
         conn = None
         try:
             conn = sqlite3.connect(DB_PATH)
+            # 先丢弃超过 cache_days 的陈旧事件：补传是为了断网恢复，重放几个月前的
+            # 数据只会污染服务端时间线（事件自带老 timestamp，容易被误读为当前告警）
+            expired = conn.execute(
+                "DELETE FROM event_cache WHERE created_at < datetime('now', ?)",
+                (f'-{self.cache_days} days',)
+            ).rowcount
+            if expired:
+                conn.commit()
+                logger.info(f"丢弃过期缓存事件 {expired} 条（超过 {self.cache_days} 天）")
+
             cursor = conn.execute(
                 'SELECT id, endpoint, payload FROM event_cache ORDER BY created_at LIMIT ?',
                 (FLUSH_BATCH_SIZE,)

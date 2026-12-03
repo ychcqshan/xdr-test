@@ -111,4 +111,36 @@ public class BaselineController {
     public ApiResponse<Map<String, Object>> getBaselineStats(@PathVariable String agentId) {
         return ApiResponse.ok(baselineService.getBaselineStats(agentId));
     }
+
+    // ==================== Agent 快照闭环 ====================
+
+    /**
+     * Agent 查询当前生效的基线类型，用于判断需要上报哪些快照。
+     * 路径用 active/ 前缀，避免与 /{agentId}/{type} 产生歧义。
+     */
+    @GetMapping("/active/{agentId}")
+    public ApiResponse<Map<String, Object>> getActiveTypes(@PathVariable String agentId) {
+        return ApiResponse.ok(baselineService.getActiveTypes(agentId));
+    }
+
+    /**
+     * Agent 上报全量快照，由服务端统一比对、落库并按需生成告警。
+     * body 为当前状态的条目数组，与 /compare 保持一致。
+     */
+    @PostMapping("/snapshot/{agentId}/{type}")
+    public ApiResponse<Map<String, Object>> snapshot(
+            @PathVariable String agentId,
+            @PathVariable String type,
+            @RequestBody List<Map<String, Object>> items) {
+        return ApiResponse.ok(baselineService.snapshotCompare(agentId, type, items));
+    }
+
+    /** 最近的比对记录，用于偏差趋势与 Visual Diff */
+    @GetMapping("/diffs/{agentId}")
+    public ApiResponse<List<com.xdr.baseline.model.BaselineDiff>> listDiffs(
+            @PathVariable String agentId,
+            @RequestParam(required = false) String type,
+            @RequestParam(defaultValue = "20") int limit) {
+        return ApiResponse.ok(baselineService.listDiffs(agentId, type, limit));
+    }
 }

@@ -6,6 +6,7 @@ import base64
 import logging
 from datetime import datetime
 from .base import BaseCollector
+from agent.core.procutil import run_text
 
 logger = logging.getLogger('xdr-agent')
 
@@ -84,7 +85,7 @@ class ForensicCollector(BaseCollector):
                 
                 # 2. 降级方案 (Win7/XP): 解析 ipconfig /displaydns
                 logger.info("Forensic: Get-DnsClientCache failed or not supported, falling back to ipconfig /displaydns")
-                raw_txt = subprocess.check_output(["ipconfig", "/displaydns"], text=True, stderr=subprocess.DEVNULL)
+                raw_txt = run_text(["ipconfig", "/displaydns"])
                 dns_items = []
                 import re
                 # 匹配 Record Name 和 A (Host) Record
@@ -165,7 +166,7 @@ class ForensicCollector(BaseCollector):
             else:
                 # 降级方案 (Win7/XP): 使用 schtasks 命令
                 logger.info("Forensic: Get-ScheduledTask failed, falling back to schtasks")
-                raw_csv = subprocess.check_output(["schtasks", "/query", "/fo", "csv", "/v"], text=True, stderr=subprocess.DEVNULL)
+                raw_csv = run_text(["schtasks", "/query", "/fo", "csv", "/v"])
                 import csv
                 from io import StringIO
                 reader = csv.DictReader(StringIO(raw_csv))
@@ -183,11 +184,145 @@ class ForensicCollector(BaseCollector):
         except Exception as e:
             logger.error(f"Forensic: ScheduledTask check failed: {e}")
         
-        # ... (Registry & WMI logic remains same as it's already fairly compatible)
-        # 2. 注册表启动项 (winreg 是 Python 内置，兼容性极佳)
-        # 3. WMI 订阅 (WMI 在 XP+ 均有支持，但 Get-WmiObject 较老，暂时保留)
+        # 2. 注册表启动项（winreg 为 Python 内置，不依赖 PowerShell）
+        try:
+            res["registry"] = self._check_registry_persistence()
+        except Exception as e:
+            logger.error(f"Forensic: Registry check failed: {e}")
+
+        # 3. WMI 事件订阅（无文件持久化的常见手法）
+        try:
+            res["wmiSubscriptions"] = self._check_wmi_subscriptions()
+        except Exception as e:
+            logger.error(f"Forensic: WMI subscription check failed: {e}")
 
         return res
+
+    def _check_registry_persistence(self):
+        """注册表自启动项：Run / RunOnce / Winlogon / IFEO Debugger"""
+        import winreg
+
+        targets = [
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run"),
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Run"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"),
+        ]
+
+        items = []
+        for hive, path in targets:
+            hive_name = "HKCU" if hive == winreg.HKEY_CURRENT_USER else "HKLM"
+            try:
+                with winreg.OpenKey(hive, path) as key:
+                    count = winreg.QueryInfoKey(key)[1]
+                    for i in range(count):
+                        try:
+                            name, value, _ = winreg.EnumValue(key, i)
+                        except OSError:
+                            continue
+                        if not value:
+                            continue
+                        item = {
+                            "key": f"{hive_name}\\{path}",
+                            "name": name,
+                            "value": str(value)[:500],
+                            "isSuspicious": self._is_suspicious_command(str(value)),
+                        }
+                        self._audit_payload(item, "value")
+                        items.append(item)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                continue
+
+        # Winlogon 的 Shell / Userinit 被篡改是经典持久化手法
+        try:
+            winlogon = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, winlogon) as key:
+                for name, expected in (("Shell", "explorer.exe"), ("Userinit", "userinit.exe")):
+                    try:
+                        value, _ = winreg.QueryValueEx(key, name)
+                    except FileNotFoundError:
+                        continue
+                    if not value:
+                        continue
+                    items.append({
+                        "key": f"HKLM\\{winlogon}",
+                        "name": name,
+                        "value": str(value)[:500],
+                        "isSuspicious": expected not in str(value).lower(),
+                    })
+        except OSError:
+            pass
+
+        # IFEO Debugger 劫持：正常程序被挂上调试器实现劫持
+        try:
+            ifeo = r"Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, ifeo) as root:
+                sub_count = winreg.QueryInfoKey(root)[0]
+                for i in range(min(sub_count, 200)):
+                    try:
+                        exe_name = winreg.EnumKey(root, i)
+                        with winreg.OpenKey(root, exe_name) as sub:
+                            try:
+                                debugger, _ = winreg.QueryValueEx(sub, "Debugger")
+                            except FileNotFoundError:
+                                continue
+                            if debugger:
+                                items.append({
+                                    "key": f"HKLM\\{ifeo}\\{exe_name}",
+                                    "name": "Debugger",
+                                    "value": str(debugger)[:500],
+                                    "isSuspicious": True,
+                                })
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+
+        return items
+
+    def _check_wmi_subscriptions(self):
+        """WMI 永久事件订阅：EventFilter + Consumer + Binding"""
+        items = []
+        queries = [
+            ("__EventFilter", "Get-CimInstance -Namespace root/subscription -ClassName __EventFilter | Select-Object Name, Query | ConvertTo-Json"),
+            ("CommandLineEventConsumer", "Get-CimInstance -Namespace root/subscription -ClassName CommandLineEventConsumer | Select-Object Name, CommandLineTemplate | ConvertTo-Json"),
+        ]
+        for kind, ps_cmd in queries:
+            raw = self._run_ps(ps_cmd)
+            if not raw:
+                continue
+            try:
+                data = json.loads(raw)
+            except Exception:
+                continue
+            rows = data if isinstance(data, list) else [data]
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                detail = row.get("Query") or row.get("CommandLineTemplate") or ""
+                items.append({
+                    "key": f"root\\subscription:{kind}",
+                    "name": row.get("Name", ""),
+                    "value": str(detail)[:500],
+                    # 任何自定义 WMI 订阅都值得人工确认
+                    "isSuspicious": True,
+                })
+        return items
+
+    def _is_suspicious_command(self, value: str) -> bool:
+        """命令行里出现脚本宿主、临时目录或编码参数，即标记为可疑"""
+        lowered = (value or "").lower()
+        if not lowered:
+            return False
+        indicators = [
+            "powershell", "mshta", "regsvr32", "rundll32", "wscript", "cscript",
+            "cmd.exe /c", "\\temp\\", "\\appdata\\", "\\users\\public\\",
+            "-enc", "downloadstring", "invoke-expression", "http://", "https://",
+        ]
+        return any(token in lowered for token in indicators)
 
     def _collect_linux_persistence(self):
         """Linux 态势持久化检测 (Crontab / Systemd)"""
@@ -201,7 +336,7 @@ class ForensicCollector(BaseCollector):
                             res["scheduledTasks"].append({"name": "etc_crontab", "action": line.strip(), "isSuspicious": "/" in line})
             # 2. Systemd 简单遍历
             try:
-                units = subprocess.check_output(["systemctl", "list-unit-files", "--type=service", "--state=enabled"], text=True)
+                units = run_text(["systemctl", "list-unit-files", "--type=service", "--state=enabled"])
                 for line in units.splitlines()[1:20]:
                     res["registry"].append({"key": "systemd_service", "value": line.strip()})
             except: pass
@@ -380,7 +515,7 @@ class ForensicCollector(BaseCollector):
                     res["users"] = users if isinstance(users, list) else [users]
                 else:
                     # 降级 net user
-                    out = subprocess.check_output(["net", "user"], text=True)
+                    out = run_text(["net", "user"])
                     # 粗暴解析 net user 输出
                     import re
                     names = re.findall(r"(\w+)\s+", out[out.find("-")+1:])
@@ -437,6 +572,6 @@ class ForensicCollector(BaseCollector):
 
     def _run_ps(self, cmd):
         try:
-            return subprocess.check_output(["powershell", "-Command", cmd], text=True, stderr=subprocess.DEVNULL, timeout=15)
+            return run_text(["powershell", "-Command", cmd], timeout=15)
         except:
             return ""

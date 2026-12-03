@@ -146,6 +146,25 @@ CREATE TABLE IF NOT EXISTS baseline_item (
     INDEX idx_baseline_id (baseline_id)
 );
 
+-- 基线比对记录：Agent 每次快照比对落一条，供偏差趋势与统计使用
+CREATE TABLE IF NOT EXISTS baseline_diff (
+    id VARCHAR(36) PRIMARY KEY,
+    agent_id VARCHAR(50) NOT NULL,
+    baseline_id VARCHAR(36) COMMENT '本次比对所用的基线版本',
+    type VARCHAR(20) NOT NULL COMMENT 'PROCESS/PORT/USB/LOGIN/SOFTWARE',
+    added_count INT NOT NULL DEFAULT 0,
+    removed_count INT NOT NULL DEFAULT 0,
+    modified_count INT NOT NULL DEFAULT 0,
+    total_diff INT NOT NULL DEFAULT 0,
+    detail JSON COMMENT '差异明细 added/removed/modified',
+    collected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted INT NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_agent_type_time (agent_id, type, collected_at),
+    INDEX idx_collected_at (collected_at)
+);
+
 -- =============================================
 -- 威胁服务数据库
 CREATE DATABASE IF NOT EXISTS xdr_threat DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

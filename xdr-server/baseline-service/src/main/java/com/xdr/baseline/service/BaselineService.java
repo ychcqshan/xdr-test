@@ -2,9 +2,12 @@ package com.xdr.baseline.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xdr.baseline.client.ThreatServiceClient;
+import com.xdr.baseline.mapper.BaselineDiffMapper;
 import com.xdr.baseline.mapper.BaselineItemMapper;
 import com.xdr.baseline.mapper.BaselineMapper;
 import com.xdr.baseline.model.Baseline;
+import com.xdr.baseline.model.BaselineDiff;
 import com.xdr.baseline.model.BaselineItem;
 import com.xdr.common.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
@@ -23,10 +26,15 @@ public class BaselineService {
 
     private final BaselineMapper baselineMapper;
     private final BaselineItemMapper baselineItemMapper;
+    private final BaselineDiffMapper baselineDiffMapper;
     private final ObjectMapper objectMapper;
     private final com.xdr.baseline.client.AssetServiceClient assetServiceClient;
+    private final ThreatServiceClient threatServiceClient;
 
     private static final double FREQUENCY_THRESHOLD = 0.5; // 50% occurrence threshold
+
+    /** 相同偏差的告警冷却时间，避免持续偏差每轮都生成告警 */
+    private static final long ALERT_COOLDOWN_MINUTES = 30;
 
     /**
      * S-BL-001/002/003: 启动基线学习
@@ -190,46 +198,133 @@ public class BaselineService {
     }
 
     /**
-     * S-BL-008: 基线比对并触发告警
+     * S-BL-008: 基线比对并触发告警（管理端手动触发）
      */
     @Transactional
     public Map<String, Object> compare(String agentId, String type, List<Map<String, Object>> currentData) {
+        Baseline baseline = requireActiveBaseline(agentId, type);
+        DiffResult result = doCompare(baseline, type, currentData);
+        recordDiff(baseline, type, result, !result.added.isEmpty());
+        return result.toMap(agentId, type);
+    }
+
+    /**
+     * Agent 快照比对：由 Agent 定期上报当前全量状态，服务端统一比对、落库、按需告警。
+     * 比对键只在本类维护，避免 Agent 与服务端各写一套导致永久全量偏差。
+     * 基线尚未生效时返回 NO_BASELINE 而不抛错，避免 Agent 反复重试。
+     */
+    @Transactional
+    public Map<String, Object> snapshotCompare(String agentId, String type, List<Map<String, Object>> currentData) {
         Baseline baseline = baselineMapper.selectOne(
                 new LambdaQueryWrapper<Baseline>()
                         .eq(Baseline::getAgentId, agentId)
                         .eq(Baseline::getType, type)
+                        .eq(Baseline::getStatus, "ACTIVE")
+                        .orderByDesc(Baseline::getVersion)
+                        .last("LIMIT 1"));
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("agentId", agentId);
+        resp.put("type", type);
+
+        if (baseline == null) {
+            resp.put("status", "NO_BASELINE");
+            resp.put("totalDiff", 0);
+            return resp;
+        }
+
+        DiffResult result = doCompare(baseline, type, currentData);
+        boolean shouldAlert = !result.added.isEmpty() && shouldAlert(agentId, type, result.totalDiff());
+        recordDiff(baseline, type, result, shouldAlert);
+
+        resp.put("status", "OK");
+        resp.put("baselineVersion", baseline.getVersion());
+        resp.put("added", result.added.size());
+        resp.put("removed", result.removed.size());
+        resp.put("modified", result.modified.size());
+        resp.put("totalDiff", result.totalDiff());
+        resp.put("alerted", shouldAlert);
+        return resp;
+    }
+
+    /** 当前生效基线的类型清单（Agent 用来判断需要上报哪些快照） */
+    public Map<String, Object> getActiveTypes(String agentId) {
+        List<Baseline> baselines = baselineMapper.selectList(
+                new LambdaQueryWrapper<Baseline>()
+                        .eq(Baseline::getAgentId, agentId)
                         .eq(Baseline::getStatus, "ACTIVE"));
+
+        Map<String, Object> types = new LinkedHashMap<>();
+        for (Baseline b : baselines) {
+            Long itemCount = baselineItemMapper.selectCount(
+                    new LambdaQueryWrapper<BaselineItem>().eq(BaselineItem::getBaselineId, b.getId()));
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("version", b.getVersion() == null ? 1 : b.getVersion());
+            meta.put("itemCount", itemCount == null ? 0 : itemCount);
+            meta.put("baselineId", b.getId());
+            types.put(b.getType(), meta);
+        }
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("agentId", agentId);
+        resp.put("types", types);
+        return resp;
+    }
+
+    /** 最近的比对记录（供偏差趋势 / Visual Diff 使用） */
+    public List<BaselineDiff> listDiffs(String agentId, String type, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 200));
+        LambdaQueryWrapper<BaselineDiff> query = new LambdaQueryWrapper<BaselineDiff>()
+                .eq(BaselineDiff::getAgentId, agentId)
+                .orderByDesc(BaselineDiff::getCollectedAt)
+                .last("LIMIT " + safeLimit);
+        if (type != null && !type.isEmpty() && !"ALL".equals(type)) {
+            query.eq(BaselineDiff::getType, type);
+        }
+        return baselineDiffMapper.selectList(query);
+    }
+
+    private Baseline requireActiveBaseline(String agentId, String type) {
+        Baseline baseline = baselineMapper.selectOne(
+                new LambdaQueryWrapper<Baseline>()
+                        .eq(Baseline::getAgentId, agentId)
+                        .eq(Baseline::getType, type)
+                        .eq(Baseline::getStatus, "ACTIVE")
+                        .orderByDesc(Baseline::getVersion)
+                        .last("LIMIT 1"));
         if (baseline == null) {
             throw new BusinessException("未找到生效的" + type + "基线");
         }
+        return baseline;
+    }
 
+    /** 比对核心：新增 / 缺失 / 修改 */
+    private DiffResult doCompare(Baseline baseline, String type, List<Map<String, Object>> currentData) {
         List<BaselineItem> baselineItems = baselineItemMapper.selectList(
                 new LambdaQueryWrapper<BaselineItem>().eq(BaselineItem::getBaselineId, baseline.getId()));
 
         Map<String, String> baselineMap = baselineItems.stream()
-                .collect(Collectors.toMap(BaselineItem::getItemKey, BaselineItem::getItemData));
+                .collect(Collectors.toMap(BaselineItem::getItemKey, BaselineItem::getItemData, (a, b) -> a));
 
         Map<String, Map<String, Object>> currentMap = new HashMap<>();
         for (Map<String, Object> item : currentData) {
             currentMap.put(buildItemKey(type, item), item);
         }
 
-        List<Map<String, Object>> added = new ArrayList<>(); // 新增
-        List<Map<String, Object>> removed = new ArrayList<>(); // 缺失
-        List<Map<String, Object>> modified = new ArrayList<>(); // 修改
+        DiffResult result = new DiffResult();
 
-        // 检测新增项（当前有，基线无） -> 产生告警的关键点
+        // 新增：当前有、基线无 —— 基线偏离的关键信号
         for (var entry : currentMap.entrySet()) {
             if (!baselineMap.containsKey(entry.getKey())) {
-                added.add(entry.getValue());
+                result.added.add(entry.getValue());
             }
         }
 
-        // 检测缺失和修改项
+        // 缺失与修改
         for (var entry : baselineMap.entrySet()) {
             if (!currentMap.containsKey(entry.getKey())) {
                 try {
-                    removed.add(objectMapper.readValue(entry.getValue(), Map.class));
+                    result.removed.add(objectMapper.readValue(entry.getValue(), Map.class));
                 } catch (Exception ignored) {
                 }
             } else {
@@ -237,35 +332,88 @@ public class BaselineService {
                     Map<String, Object> baselineData = objectMapper.readValue(entry.getValue(), Map.class);
                     Map<String, Object> currentVal = currentMap.get(entry.getKey());
                     if (!baselineData.equals(currentVal)) {
-                        Map<String, Object> diff = new HashMap<>();
+                        Map<String, Object> diff = new LinkedHashMap<>();
                         diff.put("baseline", baselineData);
                         diff.put("current", currentVal);
-                        modified.add(diff);
+                        result.modified.add(diff);
                     }
                 } catch (Exception ignored) {
                 }
             }
         }
-
-        // 如果有新增项且为 ACTIVE 状态，则触发偏离告警 (Baseline Violation)
-        if (!added.isEmpty()) {
-            triggerBaselineAlert(agentId, type, added);
-        }
-
-        return Map.of(
-                "agentId", agentId,
-                "type", type,
-                "added", added,
-                "removed", removed,
-                "modified", modified,
-                "totalDiff", added.size() + removed.size() + modified.size());
+        return result;
     }
 
-    private void triggerBaselineAlert(String agentId, String type, List<Map<String, Object>> violations) {
-        log.warn("Baseline violation detected for agent {}: {} items added in {}", agentId, violations.size(), type);
-        // 这里应调用 alert-service 接口，Phase 16 暂做 Log 记录或模拟推送
-        // TODO: restTemplate.postForEntity(threatServiceUrl +
-        // "/api/v1/alerts/baseline", ...)
+    /** 相同偏差在冷却窗口内不重复告警 */
+    private boolean shouldAlert(String agentId, String type, int totalDiff) {
+        BaselineDiff last = baselineDiffMapper.selectOne(
+                new LambdaQueryWrapper<BaselineDiff>()
+                        .eq(BaselineDiff::getAgentId, agentId)
+                        .eq(BaselineDiff::getType, type)
+                        .orderByDesc(BaselineDiff::getCollectedAt)
+                        .last("LIMIT 1"));
+        if (last == null) {
+            return true;
+        }
+        if (last.getTotalDiff() == null || last.getTotalDiff() != totalDiff) {
+            return true;
+        }
+        LocalDateTime lastTime = last.getCollectedAt() != null ? last.getCollectedAt() : last.getCreatedAt();
+        return lastTime == null || lastTime.isBefore(LocalDateTime.now().minusMinutes(ALERT_COOLDOWN_MINUTES));
+    }
+
+    /** 落库比对结果，必要时通知威胁服务生成告警 */
+    private void recordDiff(Baseline baseline, String type, DiffResult result, boolean notify) {
+        BaselineDiff record = new BaselineDiff();
+        record.setAgentId(baseline.getAgentId());
+        record.setBaselineId(baseline.getId());
+        record.setType(type);
+        record.setAddedCount(result.added.size());
+        record.setRemovedCount(result.removed.size());
+        record.setModifiedCount(result.modified.size());
+        record.setTotalDiff(result.totalDiff());
+        record.setCollectedAt(LocalDateTime.now());
+        try {
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("added", result.added);
+            detail.put("removed", result.removed);
+            detail.put("modified", result.modified);
+            record.setDetail(objectMapper.writeValueAsString(detail));
+        } catch (Exception e) {
+            log.warn("基线差异明细序列化失败: agent={} type={}", baseline.getAgentId(), type);
+        }
+        baselineDiffMapper.insert(record);
+
+        log.info("基线比对完成: agent={} type={} added={} removed={} modified={} alerted={}",
+                baseline.getAgentId(), type, result.added.size(), result.removed.size(),
+                result.modified.size(), notify);
+
+        if (notify) {
+            threatServiceClient.reportBaselineDiff(baseline.getAgentId(), type,
+                    result.added, result.removed, result.modified, result.totalDiff());
+        }
+    }
+
+    /** 比对结果载体 */
+    private static class DiffResult {
+        private final List<Map<String, Object>> added = new ArrayList<>();
+        private final List<Map<String, Object>> removed = new ArrayList<>();
+        private final List<Map<String, Object>> modified = new ArrayList<>();
+
+        int totalDiff() {
+            return added.size() + removed.size() + modified.size();
+        }
+
+        Map<String, Object> toMap(String agentId, String type) {
+            Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("agentId", agentId);
+            resp.put("type", type);
+            resp.put("added", added);
+            resp.put("removed", removed);
+            resp.put("modified", modified);
+            resp.put("totalDiff", totalDiff());
+            return resp;
+        }
     }
 
     /**
@@ -302,8 +450,8 @@ public class BaselineService {
     }
 
     /**
-     * S-BL-011: 获取基线统计信息
-     * 返回各类型基线的偏离项总数
+     * S-BL-011: 基线统计（真实数据）
+     * 汇总 ACTIVE 基线数量、最近 7 天偏差总量、各类型最近一次偏差。
      */
     public Map<String, Object> getBaselineStats(String agentId) {
         List<Baseline> baselines = baselineMapper.selectList(
@@ -311,21 +459,46 @@ public class BaselineService {
                         .eq(Baseline::getAgentId, agentId)
                         .eq(Baseline::getStatus, "ACTIVE"));
 
-        int totalViolations = 0;
-        Map<String, Integer> details = new HashMap<>();
-
-        // 此处逻辑：在实际生产中应有定时比对结果缓存， Phase 16 演示做实时统计
-        // 为了性能，我们仅返回 ACTIVE 基线的存在情况，偏离项由各业务上报
+        Map<String, Integer> details = new LinkedHashMap<>();
         for (Baseline b : baselines) {
-            // 这里我们模拟一些偏离数据，或者根据最近的比对记录获取
-            // 简单起见，返回基线类型列表
             details.put(b.getType(), 0);
         }
 
-        return Map.of(
-                "agentId", agentId,
-                "activeBaselines", baselines.size(),
-                "details", details);
+        LocalDateTime since = LocalDateTime.now().minusDays(7);
+        List<BaselineDiff> recent = baselineDiffMapper.selectList(
+                new LambdaQueryWrapper<BaselineDiff>()
+                        .eq(BaselineDiff::getAgentId, agentId)
+                        .ge(BaselineDiff::getCollectedAt, since)
+                        .orderByDesc(BaselineDiff::getCollectedAt));
+
+        int recentViolations = 0;
+        Map<String, Object> latest = new LinkedHashMap<>();
+        for (BaselineDiff diff : recent) {
+            int total = diff.getTotalDiff() == null ? 0 : diff.getTotalDiff();
+            recentViolations += total;
+            if (diff.getType() != null) {
+                details.putIfAbsent(diff.getType(), 0);
+            }
+            if (diff.getType() != null && !latest.containsKey(diff.getType())) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("totalDiff", total);
+                item.put("added", diff.getAddedCount());
+                item.put("removed", diff.getRemovedCount());
+                item.put("modified", diff.getModifiedCount());
+                item.put("collectedAt", diff.getCollectedAt() == null ? null : diff.getCollectedAt().toString());
+                latest.put(diff.getType(), item);
+                details.put(diff.getType(), total);
+            }
+        }
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("agentId", agentId);
+        resp.put("activeBaselines", baselines.size());
+        resp.put("recentViolations", recentViolations);
+        resp.put("details", details);
+        resp.put("latest", latest);
+        resp.put("windowDays", 7);
+        return resp;
     }
 
     private Baseline getOrCreateBaseline(String agentId, String type) {
@@ -419,10 +592,10 @@ public class BaselineService {
                 yield name + "|" + path;
             }
             case "PORT" -> {
+                // 端口身份由「端口 + 协议」决定；进程名变化应体现为 modified 而不是新增+缺失
                 String port = String.valueOf(item.getOrDefault("port", ""));
                 String proto = String.valueOf(item.getOrDefault("protocol", ""));
-                String proc = String.valueOf(item.getOrDefault("processName", "")); // 关联进程
-                yield port + "|" + proto + "|" + proc;
+                yield port + "|" + proto;
             }
             case "USB" -> String.valueOf(item.getOrDefault("serialNumber", ""));
             case "LOGIN" -> item.getOrDefault("username", "") + "|" + item.getOrDefault("loginType", "");

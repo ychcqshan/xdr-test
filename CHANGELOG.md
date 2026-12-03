@@ -1,6 +1,48 @@
 # 更新记录
 
-版本号规则：`v2.0.x`，每完成一个相关迭代递增一位，提交信息与本节保持一致。
+版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
+
+## v2.1.0（2026-12-03）P1 功能闭环：基线比对服务端化、检测分级、升级包校验
+
+**后端 · 基线闭环**
+- 基线比对整体搬到服务端：新增 `POST /api/v1/baselines/snapshot/{agentId}/{type}`（Agent 上报全量快照，服务端比对并落库）、`GET /api/v1/baselines/active/{agentId}`（Agent 查询生效基线类型）、`GET /api/v1/baselines/diffs/{agentId}`（偏差趋势与 Visual Diff）。比对键只在 `BaselineService.buildItemKey` 一处维护，避免两端规则漂移造成「永久全量偏差」。
+- 新增 `baseline_diff` 表与 `BaselineDiffMapper`，记录每次比对的 added/removed/modified 与明细 JSON；`getBaselineStats` 改为真实统计（生效基线数、近 7 天偏差、按类型分布、最近一次比对），安全评分不再恒为 0。
+- 修正 PORT 类型比对键：由 `port|protocol|processName` 改为 `port|protocol`，否则同一端口换进程会被算成「新增 + 缺失」两条偏差。
+- 基线偏差告警加 30 分钟同 Agent 同类型冷却，并新增 `ThreatServiceClient` 向威胁服务投递 `BASELINE_DIFF` 事件。
+
+**后端 · 检测与告警**
+- 威胁服务新增 `ALERT` 事件处理：`generateRuntimeAlert()` 按 `severity` 定级、事件类型映射为 `SUSPICIOUS_COMMAND` / `RANSOMWARE` / `FILELESS` 等，同 Agent 同标题 5 分钟内只落一条告警，避免 PowerShell 4104 之类的高频事件灌满告警台。
+- 修复 `generateBaselineAlert()` 读取外层 map 取不到嵌套 `totalDiff` 的问题（Agent 真实上报的基线事件此前永远不会建告警）。
+- 修复 asset-service 调用基线统计的路径单复数错误（`/baseline/stats` → `/baselines/stats`），此前返回 404 只留一行 `NoResourceFoundException`。
+
+**后端 · 网关**
+- Agent-only 路径新增基线快照与生效基线查询；修复 `agentIdMatchesPath` 的路径段下标错位（`segments[4]` 实际取到字面量 `snapshot`），该缺陷会让 Agent 的基线回调恒定返回 403。
+
+**后端 · 升级包**
+- 上传即计算 SHA-256：`upgrade_package.checksum` 为 NOT NULL，改为先生成主键、写盘算哈希再入库，落库失败时清理孤儿文件。
+- 新增下载接口（响应头回传 `X-Checksum-SHA256`）、重新校验接口、按百分比灰度下发并跳过重复任务；上传大小上限 512MB，存放路径可配。
+
+**Agent**
+- 新增 `BaselineReporter`：启动拉取生效基线类型，采集后按类型归一化上报全量快照，md5 去重 + `min_report_interval` 节流，服务端无生效基线时静默跳过。
+- 修复 `main()` 的 `global` 声明漏掉 `baseline_reporter`，导致上报器实例被赋成局部变量、模块级始终为 `None`，基线闭环在真实运行中从未触发。
+- 命令监控重写：4688 事件改用 XML 解析 `Data[@Name]`（不再字符串切分）、规则外置为 `agent/rules/command_rules.yaml`（17 条，带等级与 MITRE）、取最高命中等级并按 `detector.command.min_level` 过滤、60 秒同命令去重；Linux 侧 auditd 按 a0..aN 还原命令行。
+- 报警统一分级：`detector.alert.min_level` 以下的检测结果只写本地日志不推送，避免低危噪音。
+- 勒索诱饵：监控目录可配（`detector.ransomware.watch_dir`，缺失时回落 `~/Documents`）、新增 `on_moved`、已存在诱饵不覆盖。
+- 取证补齐两个空分支：注册表自启动（Run/RunOnce 含 WOW6432Node、Winlogon、IFEO Debugger）与 WMI 持久化订阅（`__EventFilter` + `CommandLineEventConsumer`）。
+- 统一子进程输出解码（`agent/core/procutil.py`，UTF-8 → 本地代码页 → GBK 回退）：修复 `ipconfig` / `wevtutil` / `net user` 等命令在中文 Windows 上按 UTF-8 解码时后台线程抛 `UnicodeDecodeError`、整段采集结果丢失且只留一个无上下文 Traceback 的问题。
+- 补传队列先清理超过 `comm.cache_days` 的陈旧事件，避免把几个月前的事件重放到服务端时间线上。
+
+**前端**
+- 基线页接真实数据：统计卡片、状态标签补 `PENDING_REVIEW` / `INACTIVE`、新增 SOFTWARE 类型、行点击联动统计与最近比对、明细对话框、批量学习、按类型渲染差异项。
+- 升级页接真实接口：包列表（平台/架构/大小）、校验、灰度下发、任务列表与状态筛选、上传对话框。
+- 修正基线接口路径（`/learn`、`/approve`）与升级接口参数形态。
+
+**文档与运维**
+- 新增 `docs/operations_guide.md`：项目结构、端口清单、环境依赖实测版本、基础设施启动、初始化 SQL、账号口令、构建/启停/冒烟/日志/备份恢复、常用 SQL、故障排查表与版本发布规范（取代已过期的 `docs/deployment_and_operations.md`）。
+
+**测试**
+- `scripts/smoke_e2e.py` 扩展为 10 步 29 项：登录与鉴权、Agent 注册、心跳与资产、事件与告警、指令通道、基线闭环（导入 → 审核 → 快照 → 落库 → 统计 → 记录查询）、实时 ALERT 告警、升级包上传/校验/灰度下发，实测 **29/29 通过**。
+- 真实 Agent 联跑验证：注册 → 心跳 → 采集 → 基线快照上报（177 新增 / 1 修改）→ 数据库落库 → 告警生成，全链路无异常。
 
 ## v2.0.2（2026-12-02）打通真实数据库环境、端到端冒烟全绿
 

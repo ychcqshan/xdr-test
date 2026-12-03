@@ -1,21 +1,43 @@
 package com.xdr.upgrade.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.xdr.common.exception.BusinessException;
 import com.xdr.upgrade.mapper.UpgradePackageMapper;
 import com.xdr.upgrade.mapper.UpgradeTaskMapper;
 import com.xdr.upgrade.model.UpgradePackage;
 import com.xdr.upgrade.model.UpgradeTask;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class UpgradeService {
 
     private final UpgradePackageMapper packageMapper;
     private final UpgradeTaskMapper taskMapper;
+
+    @Value("${upgrade.upload-path:./upgrades}")
+    private String uploadPath;
 
     public List<UpgradePackage> listPackages() {
         return packageMapper.selectList(null);
@@ -29,11 +51,172 @@ public class UpgradeService {
         }
     }
 
+    /**
+     * 上传升级包：落盘后立即计算 SHA-256，作为后续下载校验的基准。
+     */
+    public UpgradePackage uploadPackage(MultipartFile file, String version, String platform,
+                                        String arch, String releaseNotes) {
+        if (file == null || file.isEmpty()) {
+            throw new BusinessException("升级包文件为空");
+        }
+        if (!StringUtils.hasText(version)) {
+            throw new BusinessException("版本号不能为空");
+        }
+
+        String originalName = StringUtils.hasText(file.getOriginalFilename())
+                ? file.getOriginalFilename() : "package.bin";
+        // 只取文件名，防止 ../ 路径穿越
+        String safeName = Paths.get(originalName).getFileName().toString();
+
+        // 先确定主键：checksum 列非空，必须在 insert 之前算好哈希
+        String packageId = UUID.randomUUID().toString().replace("-", "");
+        Path dir = Paths.get(uploadPath).toAbsolutePath().normalize().resolve(packageId);
+        Path target = dir.resolve(safeName);
+
+        String checksum;
+        try {
+            Files.createDirectories(dir);
+            try (InputStream in = file.getInputStream()) {
+                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+            checksum = sha256(target);
+        } catch (IOException e) {
+            throw new BusinessException("保存升级包失败: " + e.getMessage());
+        }
+
+        UpgradePackage pkg = new UpgradePackage();
+        pkg.setId(packageId);
+        pkg.setVersion(version.trim());
+        pkg.setPlatform(StringUtils.hasText(platform) ? platform : "windows");
+        pkg.setArch(StringUtils.hasText(arch) ? arch : "x86_64");
+        pkg.setFileName(safeName);
+        pkg.setFileSize(file.getSize());
+        pkg.setReleaseNotes(releaseNotes);
+        pkg.setChecksum(checksum);
+
+        try {
+            packageMapper.insert(pkg);
+        } catch (Exception e) {
+            // 落库失败时清理已写入的文件，避免留下孤儿包
+            try {
+                Files.deleteIfExists(target);
+                Files.deleteIfExists(dir);
+            } catch (IOException ignored) {
+            }
+            throw new BusinessException("保存升级包记录失败: " + e.getMessage());
+        }
+
+        log.info("升级包已上传: id={} version={} size={} sha256={}",
+                pkg.getId(), pkg.getVersion(), pkg.getFileSize(), pkg.getChecksum());
+        return pkg;
+    }
+
+    public Resource loadPackageFile(String id) {
+        UpgradePackage pkg = requirePackage(id);
+        Path path = resolveFile(pkg);
+        if (!Files.exists(path)) {
+            throw new BusinessException("升级包文件不存在，请重新上传");
+        }
+        return new FileSystemResource(path);
+    }
+
+    /** 重新计算磁盘文件的哈希，与库中记录比对 */
+    public Map<String, Object> verifyPackage(String id) {
+        UpgradePackage pkg = requirePackage(id);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("id", pkg.getId());
+        result.put("version", pkg.getVersion());
+        result.put("expected", pkg.getChecksum());
+
+        Path path = resolveFile(pkg);
+        if (!Files.exists(path)) {
+            result.put("exists", false);
+            result.put("match", false);
+            return result;
+        }
+
+        String actual = sha256(path);
+        result.put("exists", true);
+        result.put("actual", actual);
+        result.put("match", pkg.getChecksum() != null && pkg.getChecksum().equalsIgnoreCase(actual));
+        return result;
+    }
+
+    /**
+     * 创建升级任务。percent < 100 时按列表顺序取前 N 个 Agent，实现可控灰度。
+     * 同一 Agent 对同一包的进行中/已完成任务会被跳过，避免重复下发。
+     */
+    public Map<String, Object> createTasks(String packageId, List<String> agentIds, Integer percent) {
+        UpgradePackage pkg = requirePackage(packageId);
+
+        List<String> targets = new ArrayList<>();
+        if (agentIds != null) {
+            for (String agentId : agentIds) {
+                if (StringUtils.hasText(agentId) && !targets.contains(agentId)) {
+                    targets.add(agentId);
+                }
+            }
+        }
+        if (targets.isEmpty()) {
+            throw new BusinessException("未指定升级目标");
+        }
+
+        int pct = percent == null ? 100 : Math.max(1, Math.min(100, percent));
+        int applied = targets.size();
+        if (pct < 100) {
+            applied = Math.max(1, (int) Math.ceil(targets.size() * pct / 100.0));
+            targets = targets.subList(0, applied);
+        }
+
+        int created = 0;
+        int skipped = 0;
+        for (String agentId : targets) {
+            Long exists = taskMapper.selectCount(new LambdaQueryWrapper<UpgradeTask>()
+                    .eq(UpgradeTask::getAgentId, agentId)
+                    .eq(UpgradeTask::getPackageId, packageId)
+                    .in(UpgradeTask::getStatus, "PENDING", "DOWNLOADING", "INSTALLING", "SUCCESS"));
+            if (exists != null && exists > 0) {
+                skipped++;
+                continue;
+            }
+            UpgradeTask task = new UpgradeTask();
+            task.setAgentId(agentId);
+            task.setPackageId(packageId);
+            task.setStatus("PENDING");
+            task.setProgress(0);
+            taskMapper.insert(task);
+            created++;
+        }
+
+        log.info("升级任务下发: package={} 版本={} 目标={} 灰度={}% 新建={} 跳过={}",
+                packageId, pkg.getVersion(), applied, pct, created, skipped);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("packageId", packageId);
+        result.put("version", pkg.getVersion());
+        result.put("percent", pct);
+        result.put("targets", applied);
+        result.put("created", created);
+        result.put("skipped", skipped);
+        return result;
+    }
+
     public UpgradeTask getPendingUpgrade(String agentId) {
         return taskMapper.selectOne(new LambdaQueryWrapper<UpgradeTask>()
                 .eq(UpgradeTask::getAgentId, agentId)
                 .in(UpgradeTask::getStatus, "PENDING", "DOWNLOADING", "INSTALLING")
                 .last("LIMIT 1"));
+    }
+
+    /** 任务列表，供管理端实时流展示 */
+    public List<UpgradeTask> listTasks(String status, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 200));
+        LambdaQueryWrapper<UpgradeTask> query = new LambdaQueryWrapper<>();
+        if (StringUtils.hasText(status) && !"ALL".equals(status)) {
+            query.eq(UpgradeTask::getStatus, status);
+        }
+        query.orderByDesc(UpgradeTask::getUpdatedAt).last("LIMIT " + safeLimit);
+        return taskMapper.selectList(query);
     }
 
     public void updateTaskStatus(String agentId, String status, String error, Integer progress) {
@@ -46,6 +229,39 @@ public class UpgradeService {
             task.setErrorMessage(error);
             task.setProgress(progress);
             taskMapper.updateById(task);
+        }
+    }
+
+    private UpgradePackage requirePackage(String id) {
+        UpgradePackage pkg = packageMapper.selectById(id);
+        if (pkg == null) {
+            throw new BusinessException("升级包不存在");
+        }
+        return pkg;
+    }
+
+    private Path resolveFile(UpgradePackage pkg) {
+        String fileName = StringUtils.hasText(pkg.getFileName()) ? pkg.getFileName() : "package.bin";
+        return Paths.get(uploadPath).toAbsolutePath().normalize()
+                .resolve(pkg.getId())
+                .resolve(Paths.get(fileName).getFileName().toString());
+    }
+
+    private String sha256(Path path) {
+        try (InputStream in = Files.newInputStream(path)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                digest.update(buffer, 0, read);
+            }
+            StringBuilder sb = new StringBuilder();
+            for (byte b : digest.digest()) {
+                sb.append(String.format("%02x", b));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            throw new BusinessException("计算文件校验值失败: " + e.getMessage());
         }
     }
 }

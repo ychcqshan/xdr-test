@@ -75,6 +75,9 @@ public class AlertService {
             generateBaselineAlert(event, nestedData);
         } else if ("INTRUSION_REPORT".equals(event.getEventType())) {
             generateIntrusionAlert(event, nestedData);
+        } else if ("ALERT".equals(event.getEventType())) {
+            // Agent 实时检测（命令命中、诱饵文件、PowerShell 脚本块、特征匹配）统一走这里
+            generateRuntimeAlert(event, nestedData);
         }
 
         return event;
@@ -216,6 +219,119 @@ public class AlertService {
         alert.setRawEvent(event.getEventData());
         alert.setPriority(foundAnomalies > 5 ? 100 : 85);
         alertMapper.insert(alert);
+    }
+
+    /**
+     * Agent 实时检测告警落库。
+     * 事件结构见 xdr-agent 的 report_alert：
+     * {type, severity, rule_name, cmd/message, process, user, mitre, timestamp}
+     */
+    private void generateRuntimeAlert(Event event, Map<String, Object> data) {
+        if (data == null) {
+            return;
+        }
+
+        String alertType = text(data.get("type"), "UNKNOWN");
+        String severity = text(data.get("severity"), "MEDIUM").toUpperCase();
+        String level = normalizeLevel(severity);
+        String threatType = mapThreatType(alertType);
+
+        String title = buildAlertTitle(alertType, text(data.get("rule_name"), null));
+
+        // 同 Agent 同标题 5 分钟内只落一条，避免脚本循环或高频事件把告警表刷爆
+        LocalDateTime since = LocalDateTime.now().minusMinutes(5);
+        Long duplicated = alertMapper.selectCount(new QueryWrapper<Alert>()
+                .eq("agent_id", event.getAgentId())
+                .eq("title", title)
+                .ge("created_at", since));
+        if (duplicated != null && duplicated > 0) {
+            log.debug("跳过高频重复告警: agent={} title={}", event.getAgentId(), title);
+            return;
+        }
+
+        Alert alert = new Alert();
+        alert.setAgentId(event.getAgentId());
+        alert.setLevel(level);
+        alert.setStatus("NEW");
+        alert.setThreatType(threatType);
+        alert.setTitle(title);
+        alert.setDescription(buildAlertDescription(alertType, data));
+        alert.setRawEvent(event.getEventData());
+        alert.setPriority(priorityOf(level));
+        alertMapper.insert(alert);
+    }
+
+    private String normalizeLevel(String severity) {
+        return switch (severity) {
+            case "CRITICAL", "HIGH", "MEDIUM", "LOW" -> severity;
+            default -> "MEDIUM";
+        };
+    }
+
+    private String mapThreatType(String alertType) {
+        return switch (alertType) {
+            case "COMMAND_EXEC" -> "SUSPICIOUS_COMMAND";
+            case "RANSOMWARE_ALERT" -> "RANSOMWARE";
+            case "POWERSHELL_SCRIPT_BLOCK" -> "FILELESS";
+            case "SIGNATURE_MATCH" -> "SIGNATURE_MATCH";
+            default -> alertType;
+        };
+    }
+
+    private String buildAlertTitle(String alertType, String ruleName) {
+        String prefix = switch (alertType) {
+            case "COMMAND_EXEC" -> "可疑命令执行";
+            case "RANSOMWARE_ALERT" -> "诱饵文件被动";
+            case "POWERSHELL_SCRIPT_BLOCK" -> "可疑 PowerShell 脚本块";
+            case "SIGNATURE_MATCH" -> "命中攻击特征";
+            default -> "终端检测告警";
+        };
+        return ruleName == null || ruleName.isBlank() ? prefix : prefix + ": " + ruleName;
+    }
+
+    private String buildAlertDescription(String alertType, Map<String, Object> data) {
+        StringBuilder sb = new StringBuilder();
+        appendPart(sb, "命令行", text(data.get("cmd"), null));
+        appendPart(sb, null, text(data.get("message"), null));
+        appendPart(sb, "进程", text(data.get("process"), null));
+        appendPart(sb, "父进程", text(data.get("parent"), null));
+        appendPart(sb, "用户", text(data.get("user"), null));
+        appendPart(sb, "MITRE", text(data.get("mitre"), null));
+        if (sb.length() == 0) {
+            return "检测类型: " + alertType;
+        }
+        String text = sb.toString();
+        return text.length() > 1000 ? text.substring(0, 1000) + "..." : text;
+    }
+
+    private void appendPart(StringBuilder sb, String label, String value) {
+        if (value == null || value.isBlank()) {
+            return;
+        }
+        if (sb.length() > 0) {
+            sb.append(" | ");
+        }
+        if (label != null) {
+            sb.append(label).append(": ");
+        }
+        sb.append(value.length() > 400 ? value.substring(0, 400) + "..." : value);
+    }
+
+    private int priorityOf(String level) {
+        return switch (level) {
+            case "CRITICAL" -> 100;
+            case "HIGH" -> 85;
+            case "MEDIUM" -> 50;
+            default -> 20;
+        };
+    }
+
+    private String text(Object value, String fallback) {
+        if (value == null) {
+            return fallback;
+        }
+        String s = String.valueOf(value).trim();
+        return s.isEmpty() ? fallback : s;
     }
 
     /** 执行响应动作 (Phase 2 & 3) */

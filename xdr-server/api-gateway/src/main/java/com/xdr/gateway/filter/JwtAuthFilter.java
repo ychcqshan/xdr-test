@@ -149,10 +149,12 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
         if ("POST".equals(m)) {
             return antPathMatcher.match("/api/v1/heartbeat", path)
                     || antPathMatcher.match("/api/v1/events", path)
-                    || antPathMatcher.match("/api/v1/assets/*/asset-user", path);
+                    || antPathMatcher.match("/api/v1/assets/*/asset-user", path)
+                    || antPathMatcher.match("/api/v1/baselines/snapshot/*/*", path);
         }
         if ("GET".equals(m)) {
-            return antPathMatcher.match("/api/v1/policies/commands/pending/*", path);
+            return antPathMatcher.match("/api/v1/policies/commands/pending/*", path)
+                    || antPathMatcher.match("/api/v1/baselines/active/*", path);
         }
         if ("PUT".equals(m)) {
             return antPathMatcher.match("/api/v1/policies/commands/*/status", path);
@@ -170,6 +172,17 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
         if (antPathMatcher.match("/api/v1/assets/*/asset-user", path)) {
             String[] segments = path.split("/");
             return segments.length >= 6 && agentId.equals(segments[4]);
+        }
+        // /api/v1/baselines/active/{agentId}
+        if (antPathMatcher.match("/api/v1/baselines/active/*", path)) {
+            return agentId.equals(path.substring(path.lastIndexOf('/') + 1));
+        }
+        // /api/v1/baselines/snapshot/{agentId}/{type}
+        // split("/") 结果形如 ["", "api", "v1", "baselines", "snapshot", agentId, type]，
+        // agentId 落在下标 5，取 4 会拿到字面量 "snapshot" 而永远不匹配
+        if (antPathMatcher.match("/api/v1/baselines/snapshot/*/*", path)) {
+            String[] segments = path.split("/");
+            return segments.length >= 7 && agentId.equals(segments[5]);
         }
         return true;
     }

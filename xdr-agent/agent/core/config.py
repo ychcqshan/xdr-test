@@ -43,8 +43,12 @@ def save_config(config: dict = None, path: str = None):
 
 
 def get_server_url() -> str:
-    """服务端基地址，去掉尾部斜杠；缺少协议头直接报错，避免拼出非法 URL"""
-    raw = (get_config().get('agent', {}).get('server_url') or '').strip()
+    """服务端基地址，去掉尾部斜杠；缺少协议头直接报错，避免拼出非法 URL。
+
+    优先读环境变量 XDR_SERVER_URL，便于同一份安装包指向不同环境而不用改配置。
+    """
+    raw = (os.environ.get('XDR_SERVER_URL') or
+           get_config().get('agent', {}).get('server_url') or '').strip()
     if not raw:
         raise ValueError("config.yaml 缺少 agent.server_url")
     if not raw.startswith(('http://', 'https://')):
@@ -95,6 +99,14 @@ DEFAULTS = {
     'comm.compress': True,
     'comm.cache_days': 7,
     'logging.level': 'INFO',
+    'baseline.enabled': True,
+    'baseline.refresh_interval': 1800,
+    'baseline.min_report_interval': 300,
+    'detector.command.enabled': True,
+    'detector.command.min_level': 'HIGH',
+    'detector.alert.min_level': 'MEDIUM',
+    'detector.ransomware.enabled': True,
+    'detector.ransomware.watch_dir': '',
 }
 
 

@@ -3,6 +3,20 @@ agent:
   re_register: false
   server_url: http://111.229.201.185
   command_interval: 10
+baseline:
+  # 服务端存在 ACTIVE 基线时，Agent 才会按类型上报快照做比对
+  enabled: true
+  refresh_interval: 1800      # 拉取生效基线类型的间隔（秒）
+  min_report_interval: 300    # 同一份快照的最小上报间隔，避免重复比对
+detector:
+  command:
+    enabled: true
+    min_level: HIGH           # 只上报 HIGH / CRITICAL，未命中规则不上报
+  alert:
+    min_level: MEDIUM         # 低于该等级只记本地日志，不推送服务端
+  ransomware:
+    enabled: true
+    watch_dir: ""             # 留空则使用 ~/Documents，可指定其他目录投放诱饵
 collector:
   asset_interval: 300
   forensic_interval: 3600

@@ -4,6 +4,7 @@ import psutil
 import subprocess
 from datetime import datetime
 from .base import BaseCollector
+from agent.core.procutil import run_text
 
 class ExtraCollector(BaseCollector):
     """
@@ -75,7 +76,7 @@ class ExtraCollector(BaseCollector):
                 pass
         else:
             try:
-                res = subprocess.check_output(["dpkg-query", "-W", "-f=${Package};${Version}\n"], text=True)
+                res = run_text(["dpkg-query", "-W", "-f=${Package};${Version}\n"])
                 for line in res.splitlines():
                     parts = line.split(";")
                     if len(parts) == 2:
@@ -96,9 +97,9 @@ class ExtraCollector(BaseCollector):
                     "Where-Object { $_.Status -eq 'OK' -or $_.Present -eq $true } | "
                     "Select-Object FriendlyName, InstanceId, Status, Class | ConvertTo-Json"
                 )
-                res = subprocess.check_output(
+                res = run_text(
                     ['powershell', '-Command', ps_cmd],
-                    text=True, stderr=subprocess.DEVNULL, timeout=15
+                    timeout=15
                 )
                 
                 if res.strip():
@@ -129,7 +130,7 @@ class ExtraCollector(BaseCollector):
                 pass
         else:
             try:
-                res = subprocess.check_output(["lsusb"], text=True)
+                res = run_text(["lsusb"])
                 for line in res.splitlines():
                     devices.append({
                         "name": line.strip(), 
@@ -161,7 +162,7 @@ class ExtraCollector(BaseCollector):
             # 仅取最近 10 条历史以防上报过大
             try:
                 cmd = 'wevtutil qe Security /q:"*[System[(EventID=4624)]]" /f:text /rd:true /c:10'
-                output = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL)
+                output = run_text(cmd, shell=True)
                 # 简单解析文本格式输出
                 current_event = {}
                 for line in output.splitlines():

@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: upgrade-service
+  servlet:
+    multipart:
+      max-file-size: 512MB
+      max-request-size: 512MB
   datasource:
     url: jdbc:mysql://${XDR_DB_HOST:localhost}:${XDR_DB_PORT:3306}/xdr_upgrade?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=GMT%2B8&allowPublicKeyRetrieval=true
     username: ${SPRING_DATASOURCE_USERNAME:root}
@@ -19,4 +23,5 @@ logging:
     com.xdr.upgrade: debug
 
 upgrade:
-  upload-path: ./upgrades
+  # 升级包落盘目录，可用 XDR_UPGRADE_PATH 指定到数据盘
+  upload-path: ${XDR_UPGRADE_PATH:./upgrades}

@@ -5,6 +5,8 @@ import logging
 from datetime import datetime, timedelta
 import xml.etree.ElementTree as ET
 
+from agent.core.procutil import run_text
+
 logger = logging.getLogger('xdr-agent')
 
 class EventDetector(threading.Thread):
@@ -49,7 +51,7 @@ class EventDetector(threading.Thread):
         # 为了兼容性，我们直接查最近 10 条并用时间戳过滤
         cmd = 'wevtutil qe Microsoft-Windows-PowerShell/Operational /q:"*[System[(EventID=4104)]]" /f:xml /rd:true /c:15'
         try:
-            output = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL)
+            output = run_text(cmd, shell=True)
             if not output.strip():
                 return
 

@@ -26,6 +26,7 @@ mybatis-plus:
 xdr:
   services:
     asset-url: ${XDR_ASSET_URL:http://localhost:8002}
+    threat-url: ${XDR_THREAT_URL:http://localhost:8004}
 
 logging:
   level:

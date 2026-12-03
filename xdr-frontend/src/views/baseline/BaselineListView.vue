@@ -11,7 +11,7 @@
           <p class="subtitle-elite">实时核对端点配置，追踪系统配置漂移与基线偏差</p>
         </div>
         <div class="header-actions">
-          <el-button type="primary" plain class="elite-button" @click="handleBatchLearning">
+          <el-button type="primary" plain class="elite-button" :loading="batchLoading" @click="handleBatchLearning">
             <el-icon><Compass /></el-icon> 基线全网学习
           </el-button>
           <el-button type="primary" class="elite-button shadow-btn" @click="handleCreate">
@@ -21,9 +21,28 @@
       </div>
     </div>
 
+    <!-- 真实统计（跟随选中终端） -->
+    <div class="stat-row mb-10">
+      <div class="bento-card stat-card">
+        <span class="stat-label">生效基线</span>
+        <span class="stat-value">{{ stats.activeBaselines }}</span>
+        <span class="stat-sub">{{ selectedAgentLabel }}</span>
+      </div>
+      <div class="bento-card stat-card">
+        <span class="stat-label">近 7 天偏差总数</span>
+        <span class="stat-value" :class="{ danger: stats.recentViolations > 0 }">{{ stats.recentViolations }}</span>
+        <span class="stat-sub">按比对记录累计</span>
+      </div>
+      <div class="bento-card stat-card">
+        <span class="stat-label">最近偏差</span>
+        <span class="stat-value-sm">{{ latestSummary }}</span>
+        <span class="stat-sub">{{ latestTime }}</span>
+      </div>
+    </div>
+
     <!-- Tabs Container -->
     <div class="elite-tabs-container mb-10">
-      <el-tabs v-model="activeType" class="elite-tabs no-border-tabs" @tab-change="fetchBaselines">
+      <el-tabs v-model="activeType" class="elite-tabs no-border-tabs" @tab-change="handleTypeChange">
         <el-tab-pane v-for="tab in tabs" :key="tab.name" :label="tab.label" :name="tab.name" />
       </el-tabs>
     </div>
@@ -48,16 +67,17 @@
       </div>
 
       <div class="table-wrapper-elite">
-        <el-table :data="baselines" v-loading="loading" class="elite-table no-border-table">
+        <el-table :data="baselines" v-loading="loading" class="elite-table no-border-table"
+                  highlight-current-row @row-click="handleRowClick">
           <el-table-column prop="agentId" label="关联 Agent ID" width="200">
             <template #default="{ row }">
               <span class="text-primary-bold">{{ row.agentId?.substring(0, 16) }}</span>
             </template>
           </el-table-column>
-          
+
           <el-table-column prop="unit" label="所属单位" width="140" show-overflow-tooltip />
           <el-table-column prop="responsiblePerson" label="责任人" width="100" />
-          
+
           <el-table-column prop="version" label="基线版本" width="120">
             <template #default="{ row }">
               <div class="version-badge">v{{ row.version }}</div>
@@ -68,31 +88,31 @@
             <template #default="{ row }">
               <div class="elite-status-pill" :class="row.status.toLowerCase()">
                 <span class="status-dot"></span>
-                {{ row.status === 'ACTIVE' ? '已固化' : (row.status === 'LEARNING' ? '学习中' : row.status) }}
+                {{ statusLabel(row.status) }}
               </div>
             </template>
           </el-table-column>
 
           <el-table-column prop="updatedAt" label="最后快照时间" min-width="180">
             <template #default="{ row }">
-              <span class="text-muted-sm">{{ row.updatedAt }}</span>
+              <span class="text-muted-sm">{{ row.updatedAt || '-' }}</span>
             </template>
           </el-table-column>
 
           <el-table-column label="交互操作" width="180" fixed="right">
             <template #default="{ row }">
               <div class="table-ops">
-                <el-button link type="primary" class="op-btn" @click="viewDiff(row)">
+                <el-button link type="primary" class="op-btn" @click.stop="viewDiff(row)">
                   <el-icon><Connection /></el-icon> 漂移分析
                 </el-button>
                 <el-divider direction="vertical" />
-                <el-dropdown trigger="click">
+                <el-dropdown trigger="click" @click.stop>
                   <el-button link class="op-btn">管理</el-button>
                   <template #dropdown>
                     <el-dropdown-menu class="elite-dropdown-menu">
-                      <el-dropdown-item @click="handleEdit(row)">维护明细</el-dropdown-item>
+                      <el-dropdown-item @click="viewItems(row)">查看明细</el-dropdown-item>
                       <el-dropdown-item @click="handleCopy(row)">克隆副本</el-dropdown-item>
-                      <el-dropdown-item divided class="text-danger">删除基线</el-dropdown-item>
+                      <el-dropdown-item divided @click="handleApprove(row)">固化为基线</el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
                 </el-dropdown>
@@ -109,10 +129,11 @@
         <div class="diff-pane">
           <div class="pane-header">
             <span class="dot standard"></span>
-            <h4>基线内核标准</h4>
+            <h4>基线内核标准（{{ currentBaselineItems.length }} 项）</h4>
           </div>
           <div class="pane-content standard">
-            <pre>{{ formatJson(currentBaselineItems) }}</pre>
+            <div v-if="!currentBaselineItems.length" class="empty-tip">该基线暂无条目</div>
+            <pre v-else>{{ formatItems(currentBaselineItems) }}</pre>
           </div>
         </div>
 
@@ -125,26 +146,58 @@
         <div class="diff-pane">
           <div class="pane-header">
             <span class="dot drift"></span>
-            <h4>当前实时快照</h4>
+            <h4>最近一次比对</h4>
           </div>
           <div class="pane-content realtime">
-            <pre :class="{ 'has-drift': true }">{{ formatJson(realtimeItems) }}</pre>
+            <div v-if="!latestDiff" class="empty-tip">
+              Agent 尚未上报快照比对结果</div>
+            <template v-else>
+              <div class="diff-summary">
+                <span class="chip added">新增 {{ latestDiff.addedCount || 0 }}</span>
+                <span class="chip removed">缺失 {{ latestDiff.removedCount || 0 }}</span>
+                <span class="chip modified">修改 {{ latestDiff.modifiedCount || 0 }}</span>
+              </div>
+              <div class="diff-time">{{ latestDiff.collectedAt }}</div>
+
+              <div class="diff-group" v-for="group in diffGroups" :key="group.key">
+                <h5 :class="group.key">{{ group.label }}（{{ group.items.length }}）</h5>
+                <ul>
+                  <li v-for="(item, idx) in group.items" :key="idx">{{ describeItem(group.key, item) }}</li>
+                </ul>
+              </div>
+            </template>
           </div>
         </div>
       </div>
       <template #footer>
         <div class="dialog-footer">
           <el-button @click="diffVisible = false" class="elite-button tertiary">关闭</el-button>
-          <el-button type="primary" class="elite-button shadow-btn" @click="handleApprove">更新基线标准</el-button>
+          <el-button type="primary" class="elite-button shadow-btn" @click="handleApprove(diffRow)">
+            更新基线标准
+          </el-button>
         </div>
+      </template>
+    </el-dialog>
+
+    <!-- 明细只读对话框 -->
+    <el-dialog v-model="itemsVisible" title="基线明细" width="720px" class="elite-dialog">
+      <div class="pane-content standard items-dialog-body">
+        <div v-if="!itemRows.length" class="empty-tip">暂无明细</div>
+        <pre v-else>{{ formatItems(itemRows) }}</pre>
+      </div>
+      <template #footer>
+        <el-button class="elite-button tertiary" @click="itemsVisible = false">关闭</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
-import { getBaselines, getBaselineItems, approveBaseline } from '@/api/baseline'
+import { ref, reactive, computed, onMounted } from 'vue'
+import {
+  getBaselines, getBaselineItems, approveBaseline, startLearning,
+  getBaselineStats, getBaselineDiffs, copyBaseline
+} from '@/api/baseline'
 import { Plus, Compass, Connection, Switch } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -154,57 +207,252 @@ const tabs = [
   { label: '监听端口', name: 'PORT' },
   { label: '账号登录', name: 'LOGIN' },
   { label: '外设授权', name: 'USB' },
+  { label: '已装软件', name: 'SOFTWARE' },
 ]
-const filters = reactive({
-  unit: '',
-  responsiblePerson: ''
-})
+const filters = reactive({ unit: '', responsiblePerson: '' })
+
 const baselines = ref<any[]>([])
 const loading = ref(false)
+const batchLoading = ref(false)
+const selectedRow = ref<any>(null)
+
+const stats = reactive<any>({ activeBaselines: 0, recentViolations: 0, details: {}, latest: {} })
+
 const diffVisible = ref(false)
-const currentBaselineItems = ref([])
-const realtimeItems = ref([])
+const diffRow = ref<any>(null)
+const currentBaselineItems = ref<any[]>([])
+const latestDiff = ref<any>(null)
+
+const itemsVisible = ref(false)
+const itemRows = ref<any[]>([])
+
+const selectedAgentLabel = computed(() =>
+  selectedRow.value ? `终端 ${String(selectedRow.value.agentId).slice(-8)}` : '未选择终端')
+
+const latestSummary = computed(() => {
+  const latest = stats.latest || {}
+  const types = Object.keys(latest)
+  const type = types[0]
+  if (!type) return '无偏差记录'
+  const item: any = latest[type]
+  return `${typeLabel(type)} 偏差 ${item.totalDiff}`
+})
+
+const latestTime = computed(() => {
+  const latest = stats.latest || {}
+  const types = Object.keys(latest)
+  const type = types[0]
+  return type ? (latest[type].collectedAt || '') : ''
+})
+
+const diffGroups = computed(() => {
+  const detail = parseDetail(latestDiff.value?.detail)
+  return [
+    { key: 'added', label: '新增', items: detail.added || [] },
+    { key: 'removed', label: '缺失', items: detail.removed || [] },
+    { key: 'modified', label: '修改', items: detail.modified || [] },
+  ].filter(g => g.items.length > 0)
+})
 
 onMounted(() => fetchBaselines())
+
+function statusLabel(status: string) {
+  const map: Record<string, string> = {
+    ACTIVE: '已固化', LEARNING: '学习中', PENDING_REVIEW: '待审核', INACTIVE: '已停用'
+  }
+  return map[status] || status
+}
+
+function typeLabel(type: string) {
+  const map: Record<string, string> = {
+    PROCESS: '进程', PORT: '端口', LOGIN: '登录', USB: '外设', SOFTWARE: '软件'
+  }
+  return map[type] || type
+}
 
 async function fetchBaselines() {
   loading.value = true
   try {
-    const res: any = await getBaselines({ 
-      type: activeType.value,
-      ...filters
-    })
+    const res: any = await getBaselines({ type: activeType.value, ...filters })
     baselines.value = res.data || []
-  } finally { loading.value = false }
+    selectedRow.value = baselines.value[0] || null
+    if (selectedRow.value) {
+      await fetchStats(selectedRow.value.agentId)
+    } else {
+      resetStats()
+    }
+  } finally {
+    loading.value = false
+  }
+}
+
+function resetStats() {
+  stats.activeBaselines = 0
+  stats.recentViolations = 0
+  stats.details = {}
+  stats.latest = {}
+}
+
+async function fetchStats(agentId: string) {
+  try {
+    const res: any = await getBaselineStats(agentId)
+    const data = res.data || {}
+    stats.activeBaselines = data.activeBaselines || 0
+    stats.recentViolations = data.recentViolations || 0
+    stats.details = data.details || {}
+    stats.latest = data.latest || {}
+  } catch {
+    resetStats()
+  }
+}
+
+/** 切换类型时重置选中与统计，避免沿用上一个类型的残值 */
+async function handleTypeChange() {
+  selectedRow.value = null
+  resetStats()
+  await fetchBaselines()
+}
+
+async function handleRowClick(row: any) {
+  selectedRow.value = row
+  await fetchStats(row.agentId)
 }
 
 async function viewDiff(row: any) {
+  diffRow.value = row
+  try {
+    const [itemsRes, diffsRes]: any[] = await Promise.all([
+      getBaselineItems(row.id),
+      getBaselineDiffs(row.agentId, row.type, 1),
+    ])
+    currentBaselineItems.value = itemsRes.data || []
+    const diffs = diffsRes.data || []
+    latestDiff.value = diffs.length ? diffs[0] : null
+    diffVisible.value = true
+  } catch {
+    ElMessage.error('获取基线明细失败')
+  }
+}
+
+async function viewItems(row: any) {
   try {
     const res: any = await getBaselineItems(row.id)
-    currentBaselineItems.value = res.data || []
-    realtimeItems.value = JSON.parse(JSON.stringify(res.data)).slice(0, -1) 
-    diffVisible.value = true
-  } catch { ElMessage.error('获取基线明细失败') }
+    itemRows.value = res.data || []
+    itemsVisible.value = true
+  } catch {
+    ElMessage.error('获取基线明细失败')
+  }
 }
 
-function handleBatchLearning() { ElMessage.success('已触发全网基线学习任务') }
-function handleCreate() { ElMessage.info('正在打开手动基线设计器...') }
-function handleCopy(row: any) { ElMessage.info('基线副本已创建') }
-function handleEdit(row: any) { ElMessage.info('正在加载基线维护界面') }
-
-async function handleApprove() {
-  await ElMessageBox.confirm('确定将当前实时快照固化为新的基线标准吗？', '操作确认', {
-    confirmButtonText: '立即固化',
-    cancelButtonText: '取消',
-    type: 'warning',
-    customClass: 'elite-message-box'
-  })
-  ElMessage.success('基线已重新固化')
-  diffVisible.value = false
+async function handleBatchLearning() {
+  const targets = baselines.value.map(b => b.agentId).filter(Boolean)
+  if (!targets.length) {
+    ElMessage.warning('当前列表没有可学习的终端')
+    return
+  }
+  batchLoading.value = true
+  let ok = 0
+  let fail = 0
+  for (const agentId of targets.slice(0, 20)) {
+    try {
+      await startLearning(agentId, activeType.value, 168)
+      ok++
+    } catch {
+      fail++
+    }
+  }
+  batchLoading.value = false
+  ElMessage.success(`已触发 ${ok} 个终端的基线学习${fail ? `，${fail} 个失败（可能已在学习中）` : ''}`)
 }
 
-function formatJson(items: any[]) {
-  return JSON.stringify(items.map(i => i.itemKey), null, 2)
+async function handleCreate() {
+  try {
+    const result: any = await ElMessageBox.prompt(
+      '输入要纳入基线学习的 Agent ID，学习周期 168 小时（7 天）',
+      '定义新基线',
+      { confirmButtonText: '开始学习', cancelButtonText: '取消', inputPlaceholder: 'AGENT-XXXXXXXX' }
+    )
+    const value = result?.value
+    if (!value) return
+    await startLearning(String(value).trim(), activeType.value, 168)
+    ElMessage.success('已启动基线学习')
+    await fetchBaselines()
+  } catch (e: any) {
+    if (e !== 'cancel' && e !== 'close') {
+      // 请求错误已由拦截器提示
+    }
+  }
+}
+
+async function handleCopy(row: any) {
+  try {
+    const result: any = await ElMessageBox.prompt(
+      `将 ${row.type} 基线克隆到目标 Agent，输入目标 Agent ID`,
+      '克隆基线',
+      { confirmButtonText: '克隆', cancelButtonText: '取消', inputPlaceholder: 'AGENT-XXXXXXXX' }
+    )
+    const value = result?.value
+    if (!value) return
+    await copyBaseline(row.agentId, String(value).trim(), row.type)
+    ElMessage.success('基线已克隆，目标终端需审核后生效')
+    await fetchBaselines()
+  } catch (e: any) {
+    if (e !== 'cancel' && e !== 'close') { /* 拦截器已提示 */ }
+  }
+}
+
+async function handleApprove(row: any) {
+  if (!row) return
+  try {
+    await ElMessageBox.confirm(
+      `确定将终端 ${String(row.agentId).slice(-8)} 的 ${typeLabel(row.type)} 基线固化为生效标准吗？`,
+      '操作确认',
+      { confirmButtonText: '立即固化', cancelButtonText: '取消', type: 'warning', customClass: 'elite-message-box' }
+    )
+    await approveBaseline(row.agentId, row.type)
+    ElMessage.success('基线已固化')
+    diffVisible.value = false
+    await fetchBaselines()
+  } catch (e: any) {
+    if (e !== 'cancel' && e !== 'close') { /* 拦截器已提示 */ }
+  }
+}
+
+function parseDetail(detail: any) {
+  if (!detail) return {}
+  if (typeof detail === 'object') return detail
+  try {
+    return JSON.parse(detail)
+  } catch {
+    return {}
+  }
+}
+
+function describeItem(kind: string, item: any): string {
+  if (!item) return '-'
+  if (kind === 'modified') {
+    const before = item.baseline || {}
+    const after = item.current || {}
+    return `${describeItem('added', before)} → ${describeItem('added', after)}`
+  }
+  switch (activeType.value) {
+    case 'PROCESS':
+      return `${item.name || ''} ${item.path ? '(' + item.path + ')' : ''}`.trim()
+    case 'PORT':
+      return `${item.protocol || ''}/${item.port || ''} ${item.processName || ''}`.trim()
+    case 'USB':
+      return item.serialNumber || item.name || JSON.stringify(item)
+    case 'LOGIN':
+      return `${item.username || ''} ${item.loginType || ''}`.trim()
+    case 'SOFTWARE':
+      return `${item.name || ''} ${item.version ? 'v' + item.version : ''}`.trim()
+    default:
+      return JSON.stringify(item)
+  }
+}
+
+function formatItems(items: any[]) {
+  return items.map(i => i.itemKey || JSON.stringify(i)).join('\n')
 }
 </script>
 
@@ -213,143 +461,101 @@ function formatJson(items: any[]) {
 .header-main { display: flex; justify-content: space-between; align-items: flex-start; }
 .subtitle-elite { margin: 8px 0 0 0; color: var(--text-muted); font-size: 14px; }
 
+.stat-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.stat-card { padding: 20px 24px; display: flex; flex-direction: column; gap: 6px; }
+.stat-label { font-size: 12px; font-weight: 700; color: var(--text-muted); letter-spacing: 0.04em; }
+.stat-value { font-size: 28px; font-weight: 800; color: var(--text-primary); line-height: 1.1; }
+.stat-value.danger { color: #F43F5E; }
+.stat-value-sm { font-size: 16px; font-weight: 700; color: var(--text-primary); }
+.stat-sub { font-size: 12px; color: var(--text-muted); }
+
 .elite-tabs-container { padding: 0 32px; }
-
 .border-header {
-  padding: 16px 32px;
-  border-bottom: 1px solid var(--card-border);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+  padding: 16px 32px; border-bottom: 1px solid var(--card-border);
+  display: flex; justify-content: space-between; align-items: center;
 }
-
-.header-left {
-  display: flex;
-  align-items: center;
-}
-
-.mini-search-form {
-  display: flex;
-  align-items: center;
-}
-
-.mini-search-form :deep(.el-form-item) {
-  margin-bottom: 0 !important;
-  margin-right: 16px !important;
-}
-
-.mini-search-form :deep(.el-form-item__label) {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--text-muted);
-}
-
-.mini-search-form :deep(.el-input__inner) {
-  height: 32px;
-  font-size: 12px;
-}
+.header-left { display: flex; align-items: center; }
+.mini-search-form { display: flex; align-items: center; }
+.mini-search-form :deep(.el-form-item) { margin-bottom: 0 !important; margin-right: 16px !important; }
+.mini-search-form :deep(.el-form-item__label) { font-size: 12px; font-weight: 700; color: var(--text-muted); }
+.mini-search-form :deep(.el-input__inner) { height: 32px; font-size: 12px; }
 
 .count-badge {
-  font-size: 12px;
-  color: var(--text-muted);
-  font-weight: 700;
-  background: var(--bg-pale);
-  padding: 4px 12px;
-  border-radius: 20px;
+  font-size: 12px; color: var(--text-muted); font-weight: 700;
+  background: var(--bg-pale); padding: 4px 12px; border-radius: 20px;
 }
 
 .table-wrapper-elite { padding: 8px 16px; }
-
 .text-primary-bold { font-weight: 700; color: var(--text-primary); }
 .text-muted-sm { font-size: 13px; color: var(--text-muted); }
 
 .version-badge {
-  display: inline-block;
-  padding: 2px 8px;
-  background: #F1F5F9;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 800;
-  color: #64748B;
-  border: 1px solid #E2E8F0;
+  display: inline-block; padding: 2px 8px; background: #F1F5F9; border-radius: 6px;
+  font-size: 11px; font-weight: 800; color: #64748B; border: 1px solid #E2E8F0;
 }
 
 .elite-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 12px;
-  border-radius: 20px;
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px;
+  border-radius: 20px; font-size: 11px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.05em;
 }
-
 .elite-status-pill .status-dot { width: 6px; height: 6px; border-radius: 50%; }
-
 .elite-status-pill.active { background: #ECFDF5; color: #059669; }
 .elite-status-pill.active .status-dot { background: #10B981; box-shadow: 0 0 8px #10B981; }
-
 .elite-status-pill.learning { background: #EEF2FF; color: #4F46E5; }
 .elite-status-pill.learning .status-dot { background: #6366F1; }
+.elite-status-pill.pending_review { background: #FFFBEB; color: #B45309; }
+.elite-status-pill.pending_review .status-dot { background: #F59E0B; }
+.elite-status-pill.inactive { background: #F1F5F9; color: #64748B; }
+.elite-status-pill.inactive .status-dot { background: #94A3B8; }
 
 .table-ops { display: flex; align-items: center; }
 .op-btn { font-weight: 700; font-size: 13px; }
 
-.elite-diff-layout {
-  display: flex;
-  height: 540px;
-  gap: 20px;
-  padding: 10px 0;
-}
-
+.elite-diff-layout { display: flex; height: 540px; gap: 20px; padding: 10px 0; }
 .diff-pane {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-pale);
-  border-radius: 20px;
-  padding: 24px;
-  border: 1px solid var(--card-border);
+  flex: 1; display: flex; flex-direction: column; background: var(--bg-pale);
+  border-radius: 20px; padding: 24px; border: 1px solid var(--card-border);
 }
-
-.pane-header {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 20px;
-}
-
+.pane-header { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
 .pane-header h4 { margin: 0; font-size: 14px; font-weight: 800; color: var(--text-primary); }
-
 .pane-header .dot { width: 8px; height: 8px; border-radius: 50%; }
 .pane-header .dot.standard { background: #10B981; }
 .pane-header .dot.drift { background: #F43F5E; }
 
 .pane-content {
-  flex: 1;
-  background: white;
-  border-radius: 12px;
-  padding: 16px;
-  overflow-y: auto;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 13px;
+  flex: 1; background: white; border-radius: 12px; padding: 16px;
+  overflow-y: auto; font-family: 'JetBrains Mono', monospace; font-size: 13px;
   border: 1px solid var(--card-border);
 }
-
 .pane-content.standard { color: #059669; }
-.pane-content.realtime.has-drift { color: #DC2626; border-color: rgba(244, 63, 94, 0.2); }
+.pane-content.realtime { color: #334155; border-color: rgba(244, 63, 94, 0.2); }
+.items-dialog-body { height: 60vh; }
+
+.empty-tip { color: var(--text-muted); font-size: 13px; padding: 24px 0; text-align: center; }
+
+.diff-summary { display: flex; gap: 10px; margin-bottom: 8px; }
+.chip {
+  padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: 700;
+  font-family: var(--font-sans, inherit);
+}
+.chip.added { background: #FEF2F2; color: #DC2626; }
+.chip.removed { background: #F1F5F9; color: #475569; }
+.chip.modified { background: #FFFBEB; color: #B45309; }
+.diff-time { font-size: 12px; color: var(--text-muted); margin-bottom: 14px; }
+
+.diff-group { margin-bottom: 14px; }
+.diff-group h5 {
+  margin: 0 0 6px 0; font-size: 12px; font-weight: 800; letter-spacing: 0.04em;
+}
+.diff-group h5.added { color: #DC2626; }
+.diff-group h5.removed { color: #64748B; }
+.diff-group h5.modified { color: #B45309; }
+.diff-group ul { margin: 0; padding-left: 18px; }
+.diff-group li { font-size: 12px; line-height: 1.8; color: #334155; word-break: break-all; }
 
 .diff-visual-divider {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
 }
-
 .arrow-line { width: 1px; height: 60px; background: linear-gradient(to bottom, transparent, var(--card-border), transparent); }
-
-.pagination-container { padding: 24px 32px; display: flex; justify-content: flex-end; }
 </style>

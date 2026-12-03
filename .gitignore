@@ -16,6 +16,10 @@ xdr-agent/cache.db
 xdr-agent/.secret
 xdr-agent/.agent_token
 
+# Upgrade package storage
+upgrades/
+xdr-server/upgrade-service/upgrades/
+
 # IDE
 .idea/
 .vscode/

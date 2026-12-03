@@ -26,7 +26,7 @@ subprocess.Popen.__init__ = _patched_popen_init
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 
-from agent.core.config import load_config, get_config, get_agent_id, set_agent_id, save_config, get_int, validate_config
+from agent.core.config import load_config, get_config, get_agent_id, set_agent_id, save_config, get_int, get_bool, get_value, validate_config
 from agent.core.logger import setup_logger
 from agent.collector.process_collector import ProcessCollector
 from agent.collector.host_collector import HostCollector
@@ -36,6 +36,7 @@ from agent.collector.traffic_collector import TrafficCollector
 from agent.collector.forensic_collector import ForensicCollector
 from agent.comm.comm_manager import CommManager
 from agent.core.incremental_manager import IncrementalManager
+from agent.comparator.baseline_reporter import BaselineReporter
 
 from agent.detector.ransomware import RansomwareDetector
 from agent.detector.command_monitor import CommandMonitor
@@ -48,6 +49,7 @@ logger: logging.Logger = None
 comm: CommManager = None
 incremental: IncrementalManager = None
 matcher: SignatureMatcher = None
+baseline_reporter: BaselineReporter = None
 
 # 实例列表
 collectors = []
@@ -56,24 +58,34 @@ traffic_collector: TrafficCollector = None
 forensic_collector: ForensicCollector = None
 watchdog: AgentWatchdog = None
 
+SEVERITY_ORDER = {'LOW': 1, 'MEDIUM': 2, 'HIGH': 3, 'CRITICAL': 4}
+
+
 def report_alert(alert):
-    """告警上报回调"""
-    # 在上报前先通过特征匹配引擎进行二次过滤/打标
-    if alert.get("type") == "COMMAND_EXEC":
+    """告警上报回调：统一分级与降噪后交给通信层"""
+    # 命令检测已在 CommandMonitor 内按规则分级，这里只对未分级的旧路径做特征库补标
+    if alert.get("type") == "COMMAND_EXEC" and not alert.get("rule_id"):
         match_res = matcher.match(alert.get("cmd", ""))
         if match_res:
             alert["severity"] = match_res.get("severity", "MEDIUM")
             alert["rule_name"] = match_res.get("name")
             alert["message"] = f"Match Attack Rule: {match_res.get('name')}"
-        else:
-            # 如果不是黑名单指令，可以根据策略决定是否上报（此处暂定全部上报以便审计）
-            pass
 
-    logger.warning(f"检测到风险事件: {alert}")
+    severity = str(alert.get("severity", "MEDIUM")).upper()
+    if severity not in SEVERITY_ORDER:
+        severity = "MEDIUM"
+
+    # 低于阈值的检测结果只留本地日志，避免 PowerShell 4104 之类的低危事件灌满告警台
+    min_level = str(get_value('detector.alert.min_level') or 'MEDIUM').upper()
+    if SEVERITY_ORDER[severity] < SEVERITY_ORDER.get(min_level, 2):
+        logger.info(f"忽略低危检测事件[{severity}]: {alert.get('type')} {alert.get('rule_name') or ''}")
+        return
+
+    logger.warning(f"检测到风险事件[{severity}]: {alert.get('type')} {alert.get('rule_name') or ''}")
     comm.report_event(
         event_type="ALERT",
         event_data=alert,
-        priority="HIGH"
+        priority="CRITICAL" if severity == "CRITICAL" else "HIGH"
     )
 
 def collect_and_report():
@@ -105,6 +117,10 @@ def collect_and_report():
                 if report_type != "NONE":
                     comm.report_event(event_type=name, event_data={'items': diff_items, 'reportType': report_type}, priority='LOW')
 
+                # 基线比对用全量数据，不受增量上报影响
+                if baseline_reporter:
+                    baseline_reporter.offer('PROCESS', items)
+
             # 2. 网络数据统一对齐 Backend (camelCase)
             elif name == 'NETWORK':
                 key_fields = ['protocol', 'localAddr', 'remoteAddr', 'pid']
@@ -122,7 +138,10 @@ def collect_and_report():
                 report_type, diff_items = incremental.get_diff(name, items, key_fields)
                 if report_type != "NONE":
                     comm.report_event(event_type=name, event_data={'items': diff_items, 'reportType': report_type}, priority='LOW')
-            
+
+                if baseline_reporter:
+                    baseline_reporter.offer('PORT', items)
+
             elif name == 'EXTRA':
                 # 拆分为独立事件并分别走增量比对
                 if 'softwares' in data and data['softwares']:
@@ -130,16 +149,22 @@ def collect_and_report():
                     sw_type, sw_diff = incremental.get_diff('SOFTWARE', data['softwares'], sw_keys)
                     if sw_type != "NONE":
                         comm.report_event(event_type='SOFTWARE', event_data={'items': sw_diff, 'reportType': sw_type}, priority='LOW')
+                    if baseline_reporter:
+                        baseline_reporter.offer('SOFTWARE', data['softwares'])
                 if 'usb_devices' in data and data['usb_devices']:
                     usb_keys = ['deviceId']
                     usb_type, usb_diff = incremental.get_diff('USB', data['usb_devices'], usb_keys)
                     if usb_type != "NONE":
                         comm.report_event(event_type='USB', event_data={'items': usb_diff, 'reportType': usb_type}, priority='LOW')
+                    if baseline_reporter:
+                        baseline_reporter.offer('USB', data['usb_devices'])
                 if 'logins' in data and data['logins']:
                     login_keys = ['userName', 'loginTime']
                     login_type, login_diff = incremental.get_diff('LOGIN', data['logins'], login_keys)
                     if login_type != "NONE":
                         comm.report_event(event_type='LOGIN', event_data={'items': login_diff, 'reportType': login_type}, priority='LOW')
+                    if baseline_reporter:
+                        baseline_reporter.offer('LOGIN', data['logins'])
             elif name == 'TRAFFIC':
                 if 'connections' in data and data['connections']:
                     comm.report_event(event_type='TRAFFIC', event_data={'items': data['connections'], 'reportType': 'FULL'}, priority='LOW')
@@ -240,7 +265,9 @@ def send_heartbeat():
     comm.heartbeat(data)
 
 def main():
-    global logger, comm, collectors, incremental, traffic_collector, matcher, forensic_collector, watchdog
+    # baseline_reporter 必须在此声明：collect_and_report 读的是模块级变量，
+    # 漏声明会让 main 里的赋值变成局部变量，上报器永远不会被调用（基线闭环静默失效）
+    global logger, comm, collectors, incremental, traffic_collector, matcher, forensic_collector, watchdog, baseline_reporter
 
     try:
         from agent.core.config import get_base_path
@@ -378,6 +405,12 @@ def main():
             ExtraCollector(),
             traffic_collector
         ]
+
+        # 基线快照上报器：只在服务端存在 ACTIVE 基线时才真正上报
+        baseline_reporter = BaselineReporter(comm)
+        baseline_reporter.refresh(force=True)
+        if baseline_reporter.active_types():
+            logger.info(f"已加载生效基线类型: {baseline_reporter.active_types()}")
 
         # 4. 立即执行首次数据上报与心跳
         logger.info("执行首次心跳与资产上报...")

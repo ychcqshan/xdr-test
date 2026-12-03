@@ -5,9 +5,17 @@ import com.xdr.upgrade.model.UpgradePackage;
 import com.xdr.upgrade.model.UpgradeTask;
 import com.xdr.upgrade.service.UpgradeService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.Resource;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/upgrades")
@@ -27,10 +35,63 @@ public class UpgradeController {
         return ApiResponse.ok();
     }
 
+    /** 上传升级包，落盘同时计算 SHA-256 */
+    @PostMapping("/packages/upload")
+    public ApiResponse<UpgradePackage> uploadPackage(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam String version,
+            @RequestParam(required = false) String platform,
+            @RequestParam(required = false) String arch,
+            @RequestParam(required = false) String releaseNotes) {
+        return ApiResponse.ok(upgradeService.uploadPackage(file, version, platform, arch, releaseNotes));
+    }
+
+    /** 下载升级包，响应头携带校验值供客户端二次核验 */
+    @GetMapping("/packages/{id}/download")
+    public ResponseEntity<Resource> downloadPackage(@PathVariable String id) {
+        Resource resource = upgradeService.loadPackageFile(id);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_OCTET_STREAM);
+        if (resource.getFilename() != null) {
+            headers.setContentDisposition(ContentDisposition.attachment()
+                    .filename(resource.getFilename(), StandardCharsets.UTF_8)
+                    .build());
+        }
+        headers.set("X-Checksum-SHA256",
+                String.valueOf(upgradeService.verifyPackage(id).get("expected")));
+        return ResponseEntity.ok().headers(headers).body(resource);
+    }
+
+    /** 重新计算文件哈希并与库中记录比对 */
+    @GetMapping("/packages/{id}/verify")
+    public ApiResponse<Map<String, Object>> verifyPackage(@PathVariable String id) {
+        return ApiResponse.ok(upgradeService.verifyPackage(id));
+    }
+
+    /** 灰度下发升级任务：percent < 100 时按列表顺序取前 N 个 Agent */
+    @PostMapping("/packages/{id}/rollout")
+    public ApiResponse<Map<String, Object>> rollout(
+            @PathVariable String id,
+            @RequestBody Map<String, Object> body) {
+        @SuppressWarnings("unchecked")
+        List<String> agentIds = (List<String>) body.get("agentIds");
+        Integer percent = body.get("percent") == null ? null
+                : Integer.valueOf(String.valueOf(body.get("percent")));
+        return ApiResponse.ok(upgradeService.createTasks(id, agentIds, percent));
+    }
+
     /** 获取Agent待处理的升级任务 */
     @GetMapping("/tasks/pending/{agentId}")
     public ApiResponse<UpgradeTask> getPendingTask(@PathVariable String agentId) {
         return ApiResponse.ok(upgradeService.getPendingUpgrade(agentId));
+    }
+
+    /** 任务列表（管理端实时流） */
+    @GetMapping("/tasks")
+    public ApiResponse<List<UpgradeTask>> listTasks(
+            @RequestParam(required = false) String status,
+            @RequestParam(defaultValue = "50") int limit) {
+        return ApiResponse.ok(upgradeService.listTasks(status, limit));
     }
 
     /** Agent回传升级状态 */

@@ -1,0 +1,107 @@
+# 命令行检测规则（4688 / auditd EXECVE）
+# pattern 为正则，按顺序匹配；命中第一条后停止。level 决定是否上报（默认 min_level=HIGH）。
+# 未命中任何规则的命令行不上报，避免把纯审计流量灌进告警表。
+version: 1
+
+rules:
+  - id: CMD-PS-ENCODED
+    name: PowerShell 编码命令
+    level: CRITICAL
+    mitre: T1059.001
+    pattern: '(?i)powershell(\.exe)?\b.*\s-(e|en|enc|enco|encod|encode|encodedcommand)\s+[A-Za-z0-9+/=]{16,}'
+
+  - id: CMD-PS-DOWNLOAD
+    name: PowerShell 远程下载执行
+    level: CRITICAL
+    mitre: T1105
+    pattern: '(?i)(invoke-expression|\biex\b)\s*[\(\.].*(downloadstring|downloadfile|webclient|invoke-webrequest|iwr)'
+
+  - id: CMD-PS-AMSI
+    name: AMSI 绕过
+    level: CRITICAL
+    mitre: T1562.001
+    pattern: '(?i)(amsiutils|amsiinitfailed|amsi\.dll.*(unload|patch)|setvalue.*amsi)'
+
+  - id: CMD-MIMIKATZ
+    name: 凭据窃取工具
+    level: CRITICAL
+    mitre: T1003
+    pattern: '(?i)(mimikatz|sekurlsa::|lsadump::|procdump.*lsass|comsvcs\.dll.*minidump)'
+
+  - id: CMD-CERTUTIL
+    name: certutil 下载或解码
+    level: HIGH
+    mitre: T1140
+    pattern: '(?i)certutil(\.exe)?\b.*(-urlcache|-decode|-decodehex|-split)'
+
+  - id: CMD-MSHTA
+    name: mshta 远程脚本
+    level: HIGH
+    mitre: T1218.005
+    pattern: '(?i)mshta(\.exe)?\b.*(https?:|javascript:|vbscript:)'
+
+  - id: CMD-REGSVR32
+    name: regsvr32 远程加载
+    level: HIGH
+    mitre: T1218.010
+    pattern: '(?i)regsvr32(\.exe)?\b.*(\/i:https?:|scrobj\.dll)'
+
+  - id: CMD-RUNDLL32
+    name: rundll32 脚本执行
+    level: HIGH
+    mitre: T1218.011
+    pattern: '(?i)rundll32(\.exe)?\b.*(javascript:|\\mshtml|url\.dll)'
+
+  - id: CMD-PSEXEC
+    name: PsExec 横向移动
+    level: HIGH
+    mitre: T1021.002
+    pattern: '(?i)(psexec(64)?(\.exe)?\b.*\\\\|paexec)'
+
+  - id: CMD-WMIC-CREATE
+    name: WMIC 远程进程创建
+    level: HIGH
+    mitre: T1047
+    pattern: '(?i)wmic(\.exe)?\b.*process\s+call\s+create'
+
+  - id: CMD-SCHTASKS
+    name: 计划任务持久化
+    level: HIGH
+    mitre: T1053.005
+    pattern: '(?i)schtasks(\.exe)?\b.*\/create'
+
+  - id: CMD-SC-CREATE
+    name: 服务创建或修改
+    level: HIGH
+    mitre: T1543.003
+    pattern: '(?i)\bsc(\.exe)?\s+(create|config)\s+'
+
+  - id: CMD-REG-RUN
+    name: 注册表自启动项写入
+    level: HIGH
+    mitre: T1547.001
+    pattern: '(?i)reg(\.exe)?\s+add\b.*(currentversion\\run|winlogon\\shell|image file execution)'
+
+  - id: CMD-SHADOW-DELETE
+    name: 删除卷影副本
+    level: CRITICAL
+    mitre: T1490
+    pattern: '(?i)(vssadmin(\.exe)?\b.*delete\s+shadows|wbadmin\b.*delete\s+catalog|bcdedit\b.*(recoveryenabled\s+no|bootstatuspolicy))'
+
+  - id: CMD-NET-ACCOUNT
+    name: 账号或管理员组变更
+    level: HIGH
+    mitre: T1136
+    pattern: '(?i)net(\.exe)?\s+(user|localgroup)\b.*(\/add|administrators.*\/add)'
+
+  - id: CMD-AV-EXCLUSION
+    name: 杀软排除项或实时防护改动
+    level: HIGH
+    mitre: T1562.001
+    pattern: '(?i)(add-mppreference\b.*-exclusionpath|set-mppreference\b.*disablerealtimemonitoring|netsh\s+advfirewall\s+set.*state\s+off)'
+
+  - id: CMD-LOLBIN-COPY
+    name: 系统目录可疑复制
+    level: MEDIUM
+    mitre: T1036
+    pattern: '(?i)copy\s+.*(\\temp\\|\\appdata\\).*\.(exe|dll|scr|bat|ps1)'
