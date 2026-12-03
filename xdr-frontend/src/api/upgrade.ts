@@ -34,3 +34,14 @@ export function getUpgradeTasks(status?: string, limit = 50) {
 export function getPendingUpgradeTask(agentId: string) {
     return request.get(`/upgrades/tasks/pending/${agentId}`)
 }
+
+/**
+ * 探针下载：走后端接口而非静态目录，避免部署时漏配 nginx 导致 404
+ * 返回二进制流，由调用方处理保存
+ */
+export function downloadAgentPackage(platform: 'windows' | 'linux') {
+    return request.get(`/upgrades/agent/${platform}`, {
+        responseType: 'blob',
+        timeout: 300000
+    })
+}

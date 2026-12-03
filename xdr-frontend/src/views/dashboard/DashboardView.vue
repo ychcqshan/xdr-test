@@ -121,6 +121,9 @@ const recentAlerts = ref<any[]>([])
 const trendDuration = ref('7d')
 
 let charts: echarts.ECharts[] = []
+// 单独持有两个图表的实例，fetchData 拿到数据后原地更新
+let trendChart: echarts.ECharts | null = null
+let levelChart: echarts.ECharts | null = null
 
 const statCards = ref([
   { label: '资产总数', value: 0, icon: markRaw(Platform), color: '#3B82F6', bgColor: '#EEF2FF', trend: 2.1 },
@@ -135,10 +138,11 @@ function translateLevel(level: string) {
 }
 
 onMounted(async () => {
-  await fetchData()
+  // 先建图再取数：图表实例必须在 update 之前存在，否则首批数据会丢
   initTrendChart()
   initLevelChart()
   window.addEventListener('resize', handleResize)
+  await fetchData()
 })
 
 onUnmounted(() => {
@@ -161,6 +165,8 @@ async function fetchData() {
     const alertRes: any = await getAlertStats()
     statCards.value[2]!.value = alertRes.data?.new ?? 0
     statCards.value[3]!.value = alertRes.data?.total ?? 0
+    updateTrendChart(alertRes.data?.trend7d || [])
+    updateLevelChart(alertRes.data?.byLevel || [])
   } catch { /* empty */ }
 
   try {
@@ -173,6 +179,7 @@ function initTrendChart() {
   if (!trendChartRef.value) return
   const chart = echarts.init(trendChartRef.value)
   charts.push(chart)
+  trendChart = chart
   
   chart.setOption({
     tooltip: {
@@ -186,7 +193,7 @@ function initTrendChart() {
     xAxis: {
       type: 'category',
       boundaryGap: false,
-      data: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'],
+      data: recentDays(7).map(d => d.slice(5).replace('-', '/')),
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: { color: '#64748B', fontSize: 12, fontWeight: 500 }
@@ -199,13 +206,13 @@ function initTrendChart() {
       axisLabel: { color: '#64748B' }
     },
     series: [{
-      name: 'Detection Score',
+      name: '告警数量',
       type: 'line',
       smooth: true,
       symbol: 'none',
       itemStyle: { color: '#4F46E5' },
       lineStyle: { width: 4 },
-      data: [45, 52, 38, 65, 48, 72, 58],
+      data: [],
       areaStyle: {
         color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
           { offset: 0, color: 'rgba(79, 70, 229, 0.2)' },
@@ -220,6 +227,7 @@ function initLevelChart() {
   if (!levelChartRef.value) return
   const chart = echarts.init(levelChartRef.value)
   charts.push(chart)
+  levelChart = chart
   
   chart.setOption({
     tooltip: { trigger: 'item' },
@@ -231,12 +239,59 @@ function initLevelChart() {
       avoidLabelOverlap: false,
       itemStyle: { borderRadius: 10, borderColor: '#fff', borderWidth: 4 },
       label: { show: false },
-      data: [
-        { value: 40, name: '紧急 (Critical)', itemStyle: { color: '#EF4444' } },
-        { value: 30, name: '高危 (High)', itemStyle: { color: '#F59E0B' } },
-        { value: 20, name: '中危 (Medium)', itemStyle: { color: '#3B82F6' } },
-        { value: 10, name: '低危 (Low)', itemStyle: { color: '#64748B' } }
-      ]
+      data: []
+    }]
+  })
+}
+
+/** 最近 n 天的 ISO 日期，用于补齐后端没有数据的日子 */
+function recentDays(n: number) {
+  const out: string[] = []
+  for (let i = n - 1; i >= 0; i--) {
+    const d = new Date()
+    d.setDate(d.getDate() - i)
+    const m = String(d.getMonth() + 1).padStart(2, '0')
+    const day = String(d.getDate()).padStart(2, '0')
+    out.push(`${d.getFullYear()}-${m}-${day}`)
+  }
+  return out
+}
+
+function updateTrendChart(trend: any[]) {
+  if (!trendChart) return
+  const days = recentDays(7)
+  const countByDate = new Map<string, number>()
+  ;(trend || []).forEach(t => countByDate.set(String(t.date), Number(t.count) || 0))
+  trendChart.setOption({
+    xAxis: { data: days.map(d => d.slice(5).replace('-', '/')) },
+    series: [{ data: days.map(d => countByDate.get(d) || 0) }]
+  })
+}
+
+const LEVEL_META: Record<string, [string, string]> = {
+  CRITICAL: ['紧急 (Critical)', '#EF4444'],
+  HIGH: ['高危 (High)', '#F59E0B'],
+  MEDIUM: ['中危 (Medium)', '#3B82F6'],
+  LOW: ['低危 (Low)', '#64748B']
+}
+
+function updateLevelChart(byLevel: any[]) {
+  if (!levelChart) return
+
+  const data: any[] = []
+  for (const level of Object.keys(LEVEL_META)) {
+    const meta = LEVEL_META[level]
+    if (!meta) continue
+    const hit = (byLevel || []).find(b => String(b.level).toUpperCase() === level)
+    const value = hit ? Number(hit.count) || 0 : 0
+    if (value > 0) {
+      data.push({ value, name: meta[0], itemStyle: { color: meta[1] } })
+    }
+  }
+
+  levelChart.setOption({
+    series: [{
+      data: data.length ? data : [{ value: 1, name: '暂无告警', itemStyle: { color: '#E2E8F0' } }]
     }]
   })
 }

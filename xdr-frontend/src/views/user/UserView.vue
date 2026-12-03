@@ -14,9 +14,9 @@
         </el-form-item>
         <el-form-item>
           <el-select v-model="searchQuery.role" placeholder="所有角色" clearable class="elite-select">
-            <el-option label="超级管理员" value="Admin" />
-            <el-option label="审计员" value="Auditor" />
-            <el-option label="运维人员" value="Operator" />
+            <el-option label="超级管理员" value="超级管理员" />
+            <el-option label="审计员" value="审计员" />
+            <el-option label="运维人员" value="运维人员" />
           </el-select>
         </el-form-item>
         <el-form-item>
@@ -80,7 +80,7 @@
           </div>
           
           <div class="table-wrapper">
-            <el-table :data="users" stripe border class="elite-table compact-table">
+            <el-table :data="filteredUsers" v-loading="loading" stripe border class="elite-table compact-table">
               <el-table-column prop="username" label="账户名" width="140">
                 <template #default="{ row }">
                   <div class="user-cell">
@@ -166,12 +166,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { 
   Share, Plus, User, Search, Folder, FolderOpened, 
   EditPen, Delete, MoreFilled, Filter, Edit
 } from '@element-plus/icons-vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
+import { getUsers } from '@/api/auth'
 
 const searchQuery = ref({ keyword: '', role: '' })
 const orgDialogVisible = ref(false)
@@ -191,11 +192,49 @@ const orgData = ref([
 
 const defaultProps = { children: 'children', label: 'label' }
 
-const users = ref([
-  { username: 'admin', realName: '超管', role: '超级管理员', department: '集团总部', lastLogin: '2026-03-03 10:05', active: true },
-  { username: 'dev_user', realName: '张三', role: '研发人员', department: '研发中心/后端组', lastLogin: '2026-03-03 14:33', active: true },
-  { username: 'audit_x', realName: '李四', role: '审计人员', department: '安全审计部', lastLogin: '2026-03-02 15:20', active: true },
-])
+const loading = ref(false)
+const users = ref<any[]>([])
+
+/** 后端 UserInfo 与页面字段命名不同，在这里统一映射，模板不用改 */
+const ROLE_LABEL: Record<string, string> = {
+  ADMIN: '超级管理员',
+  AUDITOR: '审计员',
+  OPERATOR: '运维人员'
+}
+
+async function loadUsers() {
+  loading.value = true
+  try {
+    const res: any = await getUsers()
+    users.value = (res.data || []).map((u: any) => ({
+      id: u.id,
+      username: u.loginName,
+      realName: u.realName || '-',
+      role: ROLE_LABEL[u.role] || u.role || '未分配',
+      department: u.department || u.unitLevel1 || '未分配',
+      lastLogin: '-',
+      active: u.status === 1
+    }))
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    loading.value = false
+  }
+}
+
+const filteredUsers = computed(() => {
+  const kw = searchQuery.value.keyword.trim().toLowerCase()
+  const role = searchQuery.value.role
+  return users.value.filter(u => {
+    const hitKw = !kw || `${u.username}${u.realName}${u.department}`.toLowerCase().includes(kw)
+    const hitRole = !role || u.role === role
+    return hitKw && hitRole
+  })
+})
+
+onMounted(() => {
+  loadUsers()
+})
 
 function addOrg() { ElMessage.info('新增部门功能开发中...') }
 function handleEditOrg(data: any) {
@@ -220,7 +259,7 @@ function saveOrg() {
 function deleteOrg(data: any) { ElMessage.warning(`正在删除: ${data.label}`) }
 function addUser() { ElMessage.info('新增账户功能开发中...') }
 function editUser(user: any) { ElMessage.info(`编辑用户: ${user.username}`) }
-function handleFilter() { ElMessage.info('数据过滤中...') }
+function handleFilter() { ElMessage.success(`已筛选出 ${filteredUsers.value.length} 位用户`) }
 function toggleUser(user: any) { ElMessage.success(`${user.active ? '启用' : '禁用'}成功`) }
 
 function getRoleType(role: string) {

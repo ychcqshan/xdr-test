@@ -39,6 +39,39 @@ public class UpgradeService {
     @Value("${upgrade.upload-path:./upgrades}")
     private String uploadPath;
 
+    /**
+     * 探针构建产物目录，容器内用 XDR_AGENT_DIR 覆盖。
+     * 服务的工作目录是 xdr-server/upgrade-service，因此要回退两级才到项目根。
+     */
+    @Value("${upgrade.agent-dir:../../xdr-agent/dist}")
+    private String agentDir;
+
+    /**
+     * 探针下发：读取打包产物直接返回，前端不再依赖 nginx 的静态目录。
+     * 文件缺失时给出明确路径提示，避免前端只看到 404。
+     */
+    public Resource loadAgentPackage(String platform) {
+        String name;
+        if ("windows".equalsIgnoreCase(platform) || "win".equalsIgnoreCase(platform)) {
+            name = "xdr-agent-win.exe";
+        } else if ("linux".equalsIgnoreCase(platform)) {
+            name = "xdr-agent-linux.zip";
+        } else {
+            throw new BusinessException("不支持的平台: " + platform);
+        }
+
+        Path file = Paths.get(agentDir).toAbsolutePath().normalize().resolve(name);
+        if (!Files.exists(file)) {
+            throw new BusinessException("探针文件不存在: " + file
+                    + "，请先执行 PyInstaller 打包，或用 XDR_AGENT_DIR 指定产物目录");
+        }
+        return new FileSystemResource(file);
+    }
+
+    public String agentFileName(String platform) {
+        return "linux".equalsIgnoreCase(platform) ? "xdr-agent-linux.zip" : "xdr-agent-win.exe";
+    }
+
     public List<UpgradePackage> listPackages() {
         return packageMapper.selectList(null);
     }

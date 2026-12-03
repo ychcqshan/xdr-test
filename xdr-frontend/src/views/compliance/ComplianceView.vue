@@ -11,7 +11,7 @@
           <p class="subtitle-elite">追踪端点合规水位线，基于等保 2.0 及 ISO 27001 标准自动化评估 Agent 原子项</p>
         </div>
         <div class="header-actions">
-          <el-button class="elite-button secondary">
+          <el-button class="elite-button secondary" @click="exportReport">
             <el-icon><Download /></el-icon> 导出合规报告
           </el-button>
           <el-button type="primary" class="elite-button shadow-btn" @click="startFullAssessment">
@@ -26,13 +26,13 @@
       <el-col :span="8">
         <div class="bento-card stats-card-elite">
           <div class="card-header-elite">
-            <h3>等保 2.0 (GB/T 22239)</h3>
-            <span class="status-badge success">合规度: 78%</span>
+            <h3>{{ currentStandardName }}</h3>
+            <span class="status-badge" :class="statusBadgeClass">{{ resultStatusText }}</span>
           </div>
           <div class="chart-container">
-            <el-progress type="dashboard" :percentage="78" :color="colors" :stroke-width="12" />
+            <el-progress type="dashboard" :percentage="score" :color="colors" :stroke-width="12" />
             <div class="chart-info">
-              <span class="count">24 / 31</span>
+              <span class="count">{{ passedCount }} / {{ findings.length }}</span>
               <span class="label">检查项通过率</span>
             </div>
           </div>
@@ -41,14 +41,26 @@
       <el-col :span="8">
         <div class="bento-card stats-card-elite">
           <div class="card-header-elite">
-            <h3>ISO/IEC 27001</h3>
-            <span class="status-badge warning">合规度: 62%</span>
+            <h3>评估资产</h3>
+            <el-select
+              v-model="agentId"
+              size="small"
+              placeholder="选择资产"
+              style="width: 170px"
+              @change="loadResults"
+            >
+              <el-option
+                v-for="a in assets"
+                :key="a.agentId"
+                :label="a.hostname || a.agentId"
+                :value="a.agentId"
+              />
+            </el-select>
           </div>
           <div class="chart-container">
-            <el-progress type="dashboard" :percentage="62" :color="colors" :stroke-width="12" />
             <div class="chart-info">
-              <span class="count">85 / 138</span>
-              <span class="label">控制项符合率</span>
+              <span class="count">{{ assets.length }}</span>
+              <span class="label">台资产纳入评估范围</span>
             </div>
           </div>
         </div>
@@ -56,14 +68,13 @@
       <el-col :span="8">
         <div class="bento-card stats-card-elite">
           <div class="card-header-elite">
-            <h3>单位节点整体状态</h3>
-            <span class="status-badge">在线率: 91%</span>
+            <h3>最近评估</h3>
+            <span class="status-badge">{{ lastEvaluated }}</span>
           </div>
           <div class="chart-container">
-            <el-progress type="dashboard" :percentage="91" :color="colors" :stroke-width="12" />
             <div class="chart-info">
-              <span class="count">42 / 46</span>
-              <span class="label">合规资产数</span>
+              <span class="count">{{ failCount }} / {{ warnCount }}</span>
+              <span class="label">不通过 / 待确认</span>
             </div>
           </div>
         </div>
@@ -136,12 +147,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { 
   Refresh, Download, Search, CircleCheckFilled, 
   CircleCloseFilled, InfoFilled 
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
+import { getComplianceStandards, getComplianceResults } from '@/api/compliance'
+import { getAssets } from '@/api/asset'
 
 const searchQuery = ref('')
 const filterType = ref('ALL')
@@ -153,59 +166,143 @@ const colors = [
   { color: '#4F46E5', percentage: 100 }
 ]
 
-const findings = ref([
-  { 
-    title: '系统口令复杂度不足', 
-    status: 'FAIL',
-    severity: 'HIGH', 
-    standards: ['等保三级-S3', 'ISO 5.17'], 
-    suggestion: '通过策略中心强制开启密码复杂度。',
-    agentCount: 12
-  },
-  { 
-    title: '恶意代码防范定义更新过时', 
-    status: 'PASS',
-    severity: 'LOW', 
-    standards: ['等保三级-S3'], 
-    suggestion: '检查资产 10.0.2.15 的离线时间。',
-    agentCount: 1
-  },
-  { 
-    title: '未启用登录失败处理机制', 
-    status: 'FAIL',
-    severity: 'HIGH', 
-    standards: ['等保三级-S3'], 
-    suggestion: '配置超过5次登录失败锁定账户。',
-    agentCount: 8
-  },
-  { 
-    title: '终端发现明文密码记录文件', 
-    status: 'FAIL',
-    severity: 'CRITICAL', 
-    standards: ['ISO 14.1'], 
-    suggestion: '立即清理桌面 password.txt。',
-    agentCount: 3
+const assets = ref<any[]>([])
+const agentId = ref('')
+const standards = ref<any[]>([])
+const result = ref<any>(null)
+const findings = ref<any[]>([])
+const loading = ref(false)
+
+const currentStandard = computed(() =>
+  standards.value.find(s => s.id === result.value?.standardId) || standards.value[0]
+)
+
+const currentStandardName = computed(() => currentStandard.value?.name || '暂无合规标准')
+const score = computed(() => result.value?.score ?? 0)
+const passedCount = computed(() => findings.value.filter(f => f.status === 'PASS').length)
+const failCount = computed(() => findings.value.filter(f => f.status === 'FAIL').length)
+const warnCount = computed(() => findings.value.filter(f => f.status === 'WARNING').length)
+
+const resultStatusText = computed(() => {
+  if (!result.value) return '待上报'
+  const map: Record<string, string> = {
+    PASS: '合规通过', FAIL: '存在不通过项', WARNING: '需人工确认'
   }
-])
+  return map[result.value.status] || result.value.status
+})
+
+const statusBadgeClass = computed(() => {
+  if (!result.value) return ''
+  if (result.value.status === 'PASS') return 'success'
+  if (result.value.status === 'FAIL') return 'danger'
+  return 'warning'
+})
+
+const lastEvaluated = computed(() => {
+  if (!result.value?.updatedAt) return '尚未上报'
+  return String(result.value.updatedAt).replace('T', ' ').slice(0, 16)
+})
 
 const filteredFindings = computed(() => {
   let list = findings.value
   if (filterType.value === 'RISK') {
-    list = list.filter(f => f.status === 'FAIL')
+    list = list.filter(f => f.status !== 'PASS')
   }
   if (searchQuery.value) {
-    list = list.filter(f => f.title.includes(searchQuery.value) || f.suggestion.includes(searchQuery.value))
+    const kw = searchQuery.value
+    list = list.filter(f => f.title.includes(kw) || (f.suggestion || '').includes(kw))
   }
   return list
 })
 
+async function loadAssets() {
+  try {
+    const res: any = await getAssets({ page: 1, size: 200 })
+    assets.value = res.data?.records || []
+    if (!agentId.value && assets.value.length) {
+      agentId.value = assets.value[0].agentId
+    }
+  } catch { /* 拦截器已提示 */ }
+}
+
+async function loadStandards() {
+  try {
+    const res: any = await getComplianceStandards()
+    standards.value = res.data || []
+  } catch { /* 拦截器已提示 */ }
+}
+
+/** 结果由 Agent 上报，进入页面只读最近一次，不在网关侧触发扫描 */
+async function loadResults() {
+  if (!agentId.value) return
+  loading.value = true
+  try {
+    const res: any = await getComplianceResults(agentId.value)
+    const list: any[] = res.data || []
+    result.value = list[0] || null
+
+    if (!result.value) {
+      findings.value = []
+      return
+    }
+
+    let details: any[] = []
+    try {
+      details = JSON.parse(result.value.details || '[]')
+    } catch {
+      details = []
+    }
+
+    findings.value = details.map((d: any) => ({
+      title: d.name || d.key,
+      status: d.status || 'WARNING',
+      severity: d.status === 'FAIL' ? 'HIGH' : (d.status === 'WARNING' ? 'MEDIUM' : 'LOW'),
+      standards: [currentStandard.value?.name || '默认标准'],
+      suggestion: d.message || '—',
+      agentCount: 1
+    }))
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    loading.value = false
+  }
+}
+
+function exportReport() {
+  if (!findings.value.length) {
+    ElMessage.warning('当前没有可导出的检查结果')
+    return
+  }
+  const header = '检查项,结论,说明\n'
+  const rows = findings.value
+    .map(f => `"${f.title}","${f.status}","${String(f.suggestion || '').replace(/"/g, '""')}"`)
+    .join('\n')
+  const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `合规报告-${agentId.value}-${new Date().toISOString().slice(0, 10)}.csv`
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
 function startFullAssessment() {
-  ElMessage.info('全网即时扫描指令已通过网关异步下发...')
+  if (!agentId.value) {
+    ElMessage.warning('请先选择评估资产')
+    return
+  }
+  ElMessage.info('Agent 将在下个检查周期执行，结果自动刷新到本页')
+  loadResults()
 }
 
 function quickFix(row: any) {
-  ElMessage.success(`正在为 ${row.agentCount} 台主机执行批量修复指令 [${row.title}]`)
+  ElMessage.info(`处理建议：${row.suggestion}`)
 }
+
+onMounted(async () => {
+  await Promise.all([loadAssets(), loadStandards()])
+  await loadResults()
+})
 </script>
 
 <style scoped>
@@ -217,6 +314,7 @@ function quickFix(row: any) {
 .status-badge { font-size: 11px; font-weight: 800; background: var(--bg-pale); padding: 4px 12px; border-radius: 20px; color: var(--text-muted); }
 .status-badge.success { color: #10B981; background: rgba(16, 185, 129, 0.08); }
 .status-badge.warning { color: #F59E0B; background: rgba(245, 158, 11, 0.08); }
+.status-badge.danger { color: #EF4444; background: rgba(239, 68, 68, 0.08); }
 
 .chart-container { display: flex; flex-direction: column; align-items: center; justify-content: center; position: relative; }
 .chart-info { position: absolute; top: 50%; transform: translateY(-30%); display: flex; flex-direction: column; align-items: center; }

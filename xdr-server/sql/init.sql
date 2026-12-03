@@ -323,3 +323,21 @@ CREATE TABLE IF NOT EXISTS compliance_result (
     INDEX idx_agent_id (agent_id),
     INDEX idx_status (status)
 );
+
+-- =============================================
+-- 内置种子数据（幂等，可重复执行）
+-- 没有这些数据，合规页与策略页打开是空白，用户无法判断是"没数据"还是"坏了"
+-- =============================================
+
+USE xdr_compliance;
+
+INSERT IGNORE INTO compliance_standard (id, name, description, version, content) VALUES
+('std-mlps-l3-terminal', '等保 2.0 三级 - 终端安全', '面向办公终端的身份鉴别、访问控制与恶意代码防范检查项', '1.0',
+'[{"key":"PASSWORD_COMPLEXITY","name":"口令复杂度策略","severity":"HIGH","desc":"启用密码复杂性要求，最小长度不小于 8 位"},{"key":"LOCKOUT_THRESHOLD","name":"登录失败锁定","severity":"HIGH","desc":"连续登录失败 5 次锁定账户"},{"key":"AUDIT_PROCESS","name":"审核进程创建","severity":"MEDIUM","desc":"开启进程创建审核策略（事件 4688）"},{"key":"AUTORUN_REVIEW","name":"自启动项可控","severity":"MEDIUM","desc":"注册表 Run/Winlogon/IFEO 无异常自启动项"},{"key":"ANTIVIRUS","name":"恶意代码防范","severity":"HIGH","desc":"安装并启用防病毒产品"},{"key":"PATCH_LEVEL","name":"补丁与版本更新","severity":"LOW","desc":"操作系统版本仍在厂商支持范围内"}]');
+
+USE xdr_policy;
+
+INSERT IGNORE INTO policy (id, name, scope, target_id, content, version, status) VALUES
+('policy-global-default', '终端安全默认策略', 'GLOBAL', NULL,
+'{"ransomware":{"enabled":true,"threshold":15,"actions":["ALERT"]},"usb":{"enabled":false,"mode":"READ_ONLY","scope":["DISK_DRIVE","CD_ROM"]},"commands":{"minLevel":"HIGH","rules":[{"name":"Mimikatz 执行","pattern":"mimikatz|sekurlsa","severity":"CRITICAL","action":"BLOCK"},{"name":"编码 PowerShell","pattern":"powershell.*-enc","severity":"HIGH","action":"ALERT"}]},"alert":{"minLevel":"MEDIUM"}}',
+1, 1);

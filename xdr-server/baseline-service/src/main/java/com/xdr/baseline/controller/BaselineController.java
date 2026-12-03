@@ -17,16 +17,27 @@ public class BaselineController {
 
     private final BaselineService baselineService;
 
-    /** S-BL-010: 获取基线列表 */
+    /**
+     * S-BL-010: 获取基线列表
+     * page 不传或 <=0 时保持原行为返回全量数组（兼容脚本与旧调用方）；
+     * page>0 时返回分页结构，供列表页使用。
+     */
     @GetMapping
-    public ApiResponse<List<Baseline>> listBaselines(
+    public ApiResponse<Object> listBaselines(
             @RequestParam(required = false) String type,
             @RequestParam(required = false) String unitLevel1,
             @RequestParam(required = false) String unitLevel2,
             @RequestParam(required = false) String unitLevel3,
             @RequestParam(required = false) String unitLevel4,
-            @RequestParam(required = false) String responsiblePerson) {
-        return ApiResponse.ok(baselineService.listBaselines(type, unitLevel1, unitLevel2, unitLevel3, unitLevel4, responsiblePerson));
+            @RequestParam(required = false) String responsiblePerson,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        if (page > 0) {
+            return ApiResponse.ok(baselineService.listBaselinesPage(type, unitLevel1, unitLevel2,
+                    unitLevel3, unitLevel4, responsiblePerson, page, size));
+        }
+        return ApiResponse.ok(baselineService.listBaselines(type, unitLevel1, unitLevel2, unitLevel3,
+                unitLevel4, responsiblePerson));
     }
 
     /** S-BL-001/002/003: 启动基线学习 */

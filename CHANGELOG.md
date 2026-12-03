@@ -2,6 +2,39 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.2.0（2026-12-03）资产台账与静态功能真实化
+
+**新增 · 资产台账**
+- 资产页新增卡片式台账视图（可与列表视图切换），卡片展示主机名、IP、单位/责任人、内存磁盘架构、健康分与在线状态，点击进入详情。
+- 详情页新增「资产画像」区：健康分仪表、进程/端口/软件/USB/基线偏差/活跃告警六项指标、资产指纹与使用人信息。
+- 新增 `GET /api/v1/assets/export`：按当前筛选条件导出 CSV（带 BOM，Excel 直接打开），支持 `ids` 导出勾选项；列表与导出共用 `buildAssetQuery`，避免筛选条件两处漂移。
+
+**修复 · 静态功能接真实数据**
+- 策略页：原先 `saveAllPolicies()` 只弹「已成功下发」提示、`onMounted` 里只有一行注释，策略从不落库。现改为加载 `GET /policies`、保存 `POST /policies`，并显示当前版本号。
+- 合规页：整页 `findings` 为硬编码演示数据（含 `10.0.2.15`、`password.txt` 等痕迹）。现改为按资产拉取 `GET /compliance/results/{agentId}`，解析 details 渲染，支持导出 CSV 报告。
+- 用户页：3 个写死用户改为 `GET /auth/users`，角色中英文映射、关键字与角色筛选生效。
+- 概览页：趋势图与等级分布图原为硬编码数组，现接 `GET /alerts/stats` 的 `trend7d` / `byLevel`，无数据日期补 0。
+- 下载页：原先指向 `/downloads/xdr-agent-win.exe`（public 与 nginx 均无此目录，点击必然 404），安装命令还写死 `111.229.201.185` 且 `--silent` 参数在 Agent 中并不存在。现改为走后端 `GET /api/v1/upgrades/agent/{platform}` 下发。
+
+**新增 · 后端能力**
+- `GET /api/v1/upgrades/agent/{platform}`：直接下发探针产物，路径由 `XDR_AGENT_DIR` 配置，缺文件时返回明确路径提示而非裸 404。
+- 基线列表支持分页：`GET /baselines?page=1&size=20` 返回分页结构，不传 page 保持原数组行为（兼容脚本）。
+- 合规结果上报时 `standardId` 留空则自动绑定默认标准，Agent 无需访问用户态的标准列表接口。
+
+**新增 · Agent**
+- `PolicySync`：定时拉取 `GET /policies/effective/{agentId}`，按版本号变化应用命令检测等级、告警推送等级与勒索防护开关；拉取失败保留上一次生效配置。
+- `ComplianceChecker`：Windows 检查口令复杂度、登录锁定阈值、进程创建审核、自启动项数量；Linux 检查 pwquality 与 auditd。读不到实据判 WARNING 而非 FAIL，避免误伤。
+- 网关补齐 Agent-only 路径：`POST /compliance/results`、`GET /policies/effective/*`，并对 effective 路径做归属校验。
+
+**修复 · 配置与体验**
+- `save_config` 改为按行替换 agent 段标量，保留用户注释与字段顺序（原先 `yaml.dump` 整体重写，注释、空行、顺序全丢）。
+- 健康分配色纠正：`riskScore` 实为 100 减扣分的健康分，原前端 `>70` 显示红色，会把健康终端标成高危。
+- 详情页 `formatDateTime(undefined)` 会返回当前时间，导致缺失心跳的资产显示成「刚刚在线」，已修正为空。
+- 请求默认超时 10s → 20s，并对 blob 响应跳过 `code` 校验（原先导出/下载会因无 `code` 字段被误判失败）。
+
+**测试**
+- 冒烟 29/29 通过；新增验证：资产 CSV 导出、基线分页、探针下载（26MB PE）、策略保存版本递增、合规结果落库、策略实时应用。
+
 ## v2.1.0（2026-12-03）P1 功能闭环：基线比对服务端化、检测分级、升级包校验
 
 **后端 · 基线闭环**

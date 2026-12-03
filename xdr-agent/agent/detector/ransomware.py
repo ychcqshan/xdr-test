@@ -57,6 +57,10 @@ class RansomwareDetector:
 
     def deploy(self):
         """创建诱饵文件；已存在则复用，不覆盖内容（避免把勒索行为误判为自身修改）"""
+        if getattr(self, '_deployed', False):
+            return
+        self._deployed = True
+
         if os.path.exists(self.honey_path):
             logger.info(f"复用已有诱饵文件: {self.honey_path}")
             return

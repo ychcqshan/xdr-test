@@ -78,6 +78,93 @@ public class AssetController {
         return ApiResponse.ok(assetService.getTimelineSnapshot(agentId, timestamp));
     }
 
+    /**
+     * 资产台账批量导出（CSV，带 BOM，Excel 可直接打开）
+     * 筛选条件与列表接口一致；传 ids 时导出勾选项，否则导出当前筛选下的全部资产。
+     */
+    @GetMapping("/export")
+    public void exportAssets(
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String osType,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String groupId,
+            @RequestParam(required = false) String unitLevel1,
+            @RequestParam(required = false) String unitLevel2,
+            @RequestParam(required = false) String responsiblePerson,
+            @RequestParam(required = false) String ids,
+            @RequestParam(defaultValue = "5000") int limit,
+            jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+
+        java.util.List<String> idList = new java.util.ArrayList<>();
+        if (ids != null && !ids.isBlank()) {
+            for (String s : ids.split(",")) {
+                if (!s.isBlank()) {
+                    idList.add(s.trim());
+                }
+            }
+        }
+
+        java.util.List<Asset> assets = assetService.listForExport(keyword, osType, status, groupId,
+                unitLevel1, unitLevel2, responsiblePerson, idList, limit);
+
+        String fileName = "asset-ledger-" + java.time.LocalDateTime.now()
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".csv";
+
+        response.setCharacterEncoding("UTF-8");
+        response.setContentType("text/csv; charset=UTF-8");
+        response.setHeader("Content-Disposition", "attachment; filename=\"" + fileName + "\"");
+        response.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+
+        StringBuilder sb = new StringBuilder();
+        // BOM：否则 Excel 打开中文列会乱码
+        sb.append('\uFEFF');
+        sb.append("主机名,AgentID,IP地址,MAC地址,操作系统,系统版本,架构,CPU型号,内存(GB),磁盘(GB),状态,部门,责任人,风险分,最近心跳\n");
+
+        java.time.format.DateTimeFormatter dtf = java.time.format.DateTimeFormatter
+                .ofPattern("yyyy-MM-dd HH:mm:ss");
+
+        for (Asset a : assets) {
+            sb.append(csv(a.getHostname())).append(',')
+                    .append(csv(a.getAgentId())).append(',')
+                    .append(csv(a.getIpAddress())).append(',')
+                    .append(csv(a.getMacAddress())).append(',')
+                    .append(csv(a.getOsType())).append(',')
+                    .append(csv(a.getOsVersion())).append(',')
+                    .append(csv(a.getCpuArch())).append(',')
+                    .append(csv(a.getCpuModel())).append(',')
+                    .append(gb(a.getMemoryTotal())).append(',')
+                    .append(gb(a.getDiskTotal())).append(',')
+                    .append(csv(a.getStatus())).append(',')
+                    .append(csv(a.getDepartment())).append(',')
+                    .append(csv(a.getResponsiblePerson())).append(',')
+                    .append(a.getRiskScore() == null ? "" : a.getRiskScore()).append(',')
+                    .append(a.getLastHeartbeat() == null ? "" : a.getLastHeartbeat().format(dtf))
+                    .append('\n');
+        }
+
+        response.getWriter().write(sb.toString());
+        response.getWriter().flush();
+    }
+
+    /** CSV 字段转义：含逗号/引号/换行时整体加引号，内部引号翻倍 */
+    private String csv(String v) {
+        if (v == null || v.isEmpty()) {
+            return "\"\"";
+        }
+        String s = v.replace("\"", "\"\"");
+        if (s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")) {
+            return "\"" + s + "\"";
+        }
+        return "\"" + s + "\"";
+    }
+
+    private String gb(Long bytes) {
+        if (bytes == null || bytes <= 0) {
+            return "";
+        }
+        return String.format("%.1f", bytes / 1024.0 / 1024 / 1024);
+    }
+
     @GetMapping("/{agentId}/history")
     public ApiResponse<java.util.List<com.xdr.asset.model.HostAssetRecord>> getAssetHistory(
             @PathVariable String agentId,

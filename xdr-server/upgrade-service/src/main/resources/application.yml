@@ -25,3 +25,5 @@ logging:
 upgrade:
   # 升级包落盘目录，可用 XDR_UPGRADE_PATH 指定到数据盘
   upload-path: ${XDR_UPGRADE_PATH:./upgrades}
+  # 探针构建产物目录（PyInstaller 输出），服务工作目录为 xdr-server/upgrade-service
+  agent-dir: ${XDR_AGENT_DIR:../../xdr-agent/dist}

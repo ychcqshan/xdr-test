@@ -20,7 +20,7 @@ export default defineConfig({
   },
   build: {
     // 构建产物直接输出到当前发布目录，保证发布包与源码同版本
-    outDir: '../xdr-release-v2.1.0/frontend',
+    outDir: '../xdr-release-v2.2.0/frontend',
     emptyOutDir: true,
   },
 })

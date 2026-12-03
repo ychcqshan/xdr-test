@@ -25,6 +25,7 @@ subprocess.Popen.__init__ = _patched_popen_init
 # ---------------------------------------------------------
 
 from apscheduler.schedulers.blocking import BlockingScheduler
+from datetime import datetime, timedelta
 
 from agent.core.config import load_config, get_config, get_agent_id, set_agent_id, save_config, get_int, get_bool, get_value, validate_config
 from agent.core.logger import setup_logger
@@ -37,6 +38,8 @@ from agent.collector.forensic_collector import ForensicCollector
 from agent.comm.comm_manager import CommManager
 from agent.core.incremental_manager import IncrementalManager
 from agent.comparator.baseline_reporter import BaselineReporter
+from agent.policy.policy_sync import PolicySync
+from agent.compliance.checker import ComplianceChecker
 
 from agent.detector.ransomware import RansomwareDetector
 from agent.detector.command_monitor import CommandMonitor
@@ -50,6 +53,8 @@ comm: CommManager = None
 incremental: IncrementalManager = None
 matcher: SignatureMatcher = None
 baseline_reporter: BaselineReporter = None
+policy_sync: PolicySync = None
+compliance_checker: ComplianceChecker = None
 
 # 实例列表
 collectors = []
@@ -268,6 +273,7 @@ def main():
     # baseline_reporter 必须在此声明：collect_and_report 读的是模块级变量，
     # 漏声明会让 main 里的赋值变成局部变量，上报器永远不会被调用（基线闭环静默失效）
     global logger, comm, collectors, incremental, traffic_collector, matcher, forensic_collector, watchdog, baseline_reporter
+    global policy_sync, compliance_checker
 
     try:
         from agent.core.config import get_base_path
@@ -373,6 +379,15 @@ def main():
             # 初始化一个空的匹配器或 Mock 逻辑
             matcher = SignatureMatcher(None) 
 
+        # 策略同步与合规检查：必须在检测器创建之前实例化，否则 bind 到的是 None
+        policy_sync = PolicySync(comm)
+        compliance_checker = ComplianceChecker(comm)
+        if policy_sync.enabled or compliance_checker.enabled:
+            logger.info(
+                f"策略同步: {'开' if policy_sync.enabled else '关'} (每 {policy_sync.interval}s) / "
+                f"合规检查: {'开' if compliance_checker.enabled else '关'} (每 {compliance_checker.interval}s)"
+            )
+
         # 1. 启动实时检测模块 (线程驱动)
         logger.info("启动实时检测模块...")
         
@@ -383,6 +398,14 @@ def main():
         # 勒索监控
         ransom_detector = RansomwareDetector(report_alert)
         ransom_detector.start()
+
+        # 检测器就绪后再绑定策略，避免策略在实例创建前到达而丢失
+        if policy_sync:
+            policy_sync.bind(command_monitor=cmd_monitor, ransomware=ransom_detector)
+            try:
+                policy_sync.sync(force=True)
+            except Exception as e:
+                logger.warning(f"首次拉取策略失败，将在下个周期重试: {e}")
         
         # 4104 PowerShell 挂钩与注册表事件监控 (A 队列强化)
         event_detector = EventDetector(report_alert)
@@ -445,6 +468,16 @@ def main():
                 comm.report_event(event_type="INTRUSION_REPORT", event_data=res, priority="LOW")
                 
         scheduler.add_job(periodic_forensic, 'interval', seconds=forensic_interval, id='forensic_periodic')
+
+        # 策略同步：服务端版本号变化时才真正应用
+        if policy_sync and policy_sync.enabled:
+            scheduler.add_job(policy_sync.sync, 'interval', seconds=policy_sync.interval, id='policy_sync')
+
+        # 合规检查：默认 6 小时一次，首次启动延迟 60 秒执行，避免和采集抢资源
+        if compliance_checker and compliance_checker.enabled:
+            scheduler.add_job(compliance_checker.run, 'interval',
+                              seconds=compliance_checker.interval, id='compliance',
+                              next_run_time=datetime.now() + timedelta(seconds=60))
 
         logger.info("XDR Agent Phase 2 运行中...")
         scheduler.start()

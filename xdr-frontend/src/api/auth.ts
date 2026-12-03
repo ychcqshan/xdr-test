@@ -11,3 +11,13 @@ export function logout() {
 export function refreshToken(token: string) {
     return request.post('/auth/refresh', { refreshToken: token })
 }
+
+/** 后台用户列表（Admin） */
+export function getUsers() {
+    return request.get('/auth/users')
+}
+
+/** 创建后台用户 */
+export function createUser(data: Record<string, any>) {
+    return request.post('/auth/users', data)
+}

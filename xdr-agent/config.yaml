@@ -1,39 +1,64 @@
+# ==========================================================
+# XDR 终端 Agent 配置
+# ----------------------------------------------------------
+# 说明：Agent 运行期只会回写 agent 段的字段（agent_id / re_register），
+#       本文件其余内容与注释都会原样保留，可放心在此维护配置。
+# ==========================================================
+
 agent:
-  # 首次启动时若为空会自动注册并回写；每台终端必须独立，不要把带 agent_id 的配置复制到其他机器
+  # 留空则首次启动自动注册并回写真实 ID
+  # 注意：每台终端必须独立，切勿把带 agent_id 的配置复制到其他机器
   agent_id: ""
+  # 置 true 会清除本地缓存并重新申请 ID（换服务端时使用）
   re_register: false
-  server_url: http://111.229.201.185
+  # 服务端网关地址；本地测试改为 http://localhost:8000
+  server_url: "http://111.229.201.185"
+  # 指令拉取间隔（秒）
   command_interval: 10
+
 baseline:
-  # 服务端存在 ACTIVE 基线时，Agent 才会按类型上报快照做比对
+  # 服务端存在 ACTIVE 基线时，才按类型上报快照做比对
   enabled: true
-  refresh_interval: 1800      # 拉取生效基线类型的间隔（秒）
-  min_report_interval: 300    # 同一份快照的最小上报间隔，避免重复比对
-detector:
-  command:
-    enabled: true
-    min_level: HIGH           # 只上报 HIGH / CRITICAL，未命中规则不上报
-  alert:
-    min_level: MEDIUM         # 低于该等级只记本地日志，不推送服务端
-  ransomware:
-    enabled: true
-    watch_dir: ""             # 留空则使用 ~/Documents，可指定其他目录投放诱饵
+  # 拉取"生效基线类型"的间隔（秒）
+  refresh_interval: 1800
+  # 同一份快照的最小上报间隔（秒），避免重复比对
+  min_report_interval: 300
+
 collector:
+  process_interval: 60
+  network_interval: 60
+  login_interval: 60
   asset_interval: 300
   forensic_interval: 3600
-  login_interval: 60
-  network_interval: 60
-  process_interval: 60
-comm:
-  cache_days: 7
-  compress: true
-  flush_interval: 60
-  retry_delay: 5
-  retry_times: 3
+
 heartbeat:
   interval: 300
+
+comm:
+  # 断网补传：本地缓存最长保留天数
+  cache_days: 7
+  compress: true
+  # 补传轮询间隔（秒）
+  flush_interval: 60
+  retry_times: 3
+  retry_delay: 5
+
+detector:
+  command:
+    # 命令级检测依赖 4688 审核策略，未开启时自动降级
+    enabled: true
+    # 只上报该等级及以上（LOW/MEDIUM/HIGH/CRITICAL）
+    min_level: HIGH
+  alert:
+    # 低于该等级的告警只记本地日志，不推送服务端
+    min_level: MEDIUM
+  ransomware:
+    enabled: true
+    # 诱饵文件投放目录，留空则使用 ~/Documents
+    watch_dir: ''
+
 logging:
-  backup_count: 5
+  level: INFO
   file: logs/agent.log
-  level: DEBUG
   max_bytes: 10485760
+  backup_count: 5

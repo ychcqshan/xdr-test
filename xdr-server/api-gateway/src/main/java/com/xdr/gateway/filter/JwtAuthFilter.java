@@ -150,10 +150,12 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
             return antPathMatcher.match("/api/v1/heartbeat", path)
                     || antPathMatcher.match("/api/v1/events", path)
                     || antPathMatcher.match("/api/v1/assets/*/asset-user", path)
-                    || antPathMatcher.match("/api/v1/baselines/snapshot/*/*", path);
+                    || antPathMatcher.match("/api/v1/baselines/snapshot/*/*", path)
+                    || antPathMatcher.match("/api/v1/compliance/results", path);
         }
         if ("GET".equals(m)) {
             return antPathMatcher.match("/api/v1/policies/commands/pending/*", path)
+                    || antPathMatcher.match("/api/v1/policies/effective/*", path)
                     || antPathMatcher.match("/api/v1/baselines/active/*", path);
         }
         if ("PUT".equals(m)) {
@@ -167,6 +169,10 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
      */
     private boolean agentIdMatchesPath(String path, String agentId) {
         if (antPathMatcher.match("/api/v1/policies/commands/pending/*", path)) {
+            return agentId.equals(path.substring(path.lastIndexOf('/') + 1));
+        }
+        // /api/v1/policies/effective/{agentId}
+        if (antPathMatcher.match("/api/v1/policies/effective/*", path)) {
             return agentId.equals(path.substring(path.lastIndexOf('/') + 1));
         }
         if (antPathMatcher.match("/api/v1/assets/*/asset-user", path)) {

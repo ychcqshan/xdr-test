@@ -17,19 +17,19 @@
               <h3 class="agent-title">Windows 探针 (x64)</h3>
               <p class="agent-desc">支持 Windows 10/11, Windows Server 2016 及以上版本。内置自保护与内核级采集模块。</p>
               <div class="meta">
-                <el-tag size="small" type="info">v1.1.0</el-tag>
-                <span class="size">~45 MB</span>
+                <el-tag size="small" type="info">v2.1.0</el-tag>
+                <span class="size">约 25 MB</span>
               </div>
             </div>
           </div>
           <template #footer>
             <div class="actions">
-              <el-button type="primary" class="elite-button" @click="downloadAgent('windows')">
+              <el-button type="primary" class="elite-button" :loading="downloading === 'windows'" @click="downloadAgent('windows')">
                 <el-icon class="mr-1"><Download /></el-icon>
                 立即下载 (EXE)
               </el-button>
               <el-button class="elite-button secondary" @click="copyCommand('windows')">
-                复制静默安装命令
+                复制下载命令
               </el-button>
             </div>
           </template>
@@ -47,19 +47,19 @@
               <h3 class="agent-title">Linux 探针 (x64)</h3>
               <p class="agent-desc">支持 Ubuntu 20.04+, CentOS 7+, Debian 11+。包含 eBPF 高级检测特性。</p>
               <div class="meta">
-                <el-tag size="small" type="info">v1.1.0</el-tag>
-                <span class="size">~38 MB</span>
+                <el-tag size="small" type="info">v2.1.0</el-tag>
+                <span class="size">需单独打包</span>
               </div>
             </div>
           </div>
           <template #footer>
             <div class="actions">
-              <el-button type="primary" class="elite-button" @click="downloadAgent('linux')">
+              <el-button type="primary" class="elite-button" :loading="downloading === 'linux'" @click="downloadAgent('linux')">
                 <el-icon class="mr-1"><Download /></el-icon>
                 立即下载 (ZIP)
               </el-button>
               <el-button class="elite-button secondary" @click="copyCommand('linux')">
-                复制安装脚本命令
+                复制下载命令
               </el-button>
             </div>
           </template>
@@ -70,34 +70,59 @@
 </template>
 
 <script setup lang="ts">
+import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Download, Monitor, Platform } from '@element-plus/icons-vue'
+import { downloadAgentPackage } from '@/api/upgrade'
 
-const downloadAgent = (os: string) => {
-  // 假设我们将文件放在了后端的静态资源目录下，或者前端 public 目录下
-  // 在实际环境中，应该向后端请求下载链接或者直接使用静态链接
-  const fileUrl = os === 'windows' ? '/downloads/xdr-agent-win.exe' : '/downloads/xdr-agent-linux.zip'
-  
-  const link = document.createElement('a')
-  link.href = fileUrl
-  link.download = os === 'windows' ? 'xdr-agent-win.exe' : 'xdr-agent-linux.zip'
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-  
-  ElMessage.success(`正在开始下载 ${os === 'windows' ? 'Windows' : 'Linux'} 探针...`)
+const downloading = ref('')
+
+/**
+ * 走后端接口下载（带鉴权），不再依赖 nginx 静态目录。
+ * 原先指向 /downloads/*.exe，本地与发布包都没有该目录，点击必然 404。
+ */
+const downloadAgent = async (os: 'windows' | 'linux') => {
+  downloading.value = os
+  try {
+    const res: any = await downloadAgentPackage(os)
+    const contentType = res.headers?.['content-type'] || ''
+
+    if (contentType.includes('application/json')) {
+      const text = await (res.data as Blob).text()
+      const err = JSON.parse(text || '{}')
+      ElMessage.error(err.message || '探针文件不存在，请先打包')
+      return
+    }
+
+    const fileName = os === 'windows' ? 'xdr-agent-win.exe' : 'xdr-agent-linux.zip'
+    const blob = new Blob([res.data], { type: 'application/octet-stream' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = fileName
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    ElMessage.success('探针已开始下载')
+  } catch (e: any) {
+    ElMessage.error('下载失败：' + (e?.message || '网络异常'))
+  } finally {
+    downloading.value = ''
+  }
 }
 
+/** 命令里的地址取当前访问域名，避免写死 IP 后换环境就失效 */
 const copyCommand = (os: string) => {
-  let cmd = ''
-  if (os === 'windows') {
-    cmd = `certutil -urlcache -split -f "http://111.229.201.185/downloads/xdr-agent-win.exe" xdr-agent.exe && xdr-agent.exe --silent`
-  } else {
-    cmd = `curl -sL http://111.229.201.185/downloads/xdr-agent-linux.zip -o agent.zip && unzip agent.zip && sudo ./install.sh`
-  }
-  
+  const base = window.location.origin
+  const token = localStorage.getItem('accessToken') || '<登录后的Token>'
+  const platform = os === 'windows' ? 'windows' : 'linux'
+  const fileName = os === 'windows' ? 'xdr-agent-win.exe' : 'xdr-agent-linux.zip'
+
+  const cmd = `curl -L -o ${fileName} "${base}/api/v1/upgrades/agent/${platform}" -H "Authorization: Bearer ${token}"`
+
   navigator.clipboard.writeText(cmd).then(() => {
-    ElMessage.success('安装命令已复制到剪贴板')
+    ElMessage.success('下载命令已复制（已带上当前登录凭证）')
   }).catch(() => {
     ElMessage.error('复制失败，请手动选择复制')
   })

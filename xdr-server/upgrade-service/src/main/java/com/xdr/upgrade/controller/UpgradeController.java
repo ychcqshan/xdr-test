@@ -47,6 +47,18 @@ public class UpgradeController {
     }
 
     /** 下载升级包，响应头携带校验值供客户端二次核验 */
+    /** 探针下载：直接下发打包产物，避免前端依赖 nginx 静态目录 */
+    @GetMapping("/agent/{platform}")
+    public ResponseEntity<Resource> downloadAgent(@PathVariable String platform) {
+        Resource resource = upgradeService.loadAgentPackage(platform);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_OCTET_STREAM);
+        headers.setContentDisposition(ContentDisposition.attachment()
+                .filename(upgradeService.agentFileName(platform), StandardCharsets.UTF_8)
+                .build());
+        return ResponseEntity.ok().headers(headers).body(resource);
+    }
+
     @GetMapping("/packages/{id}/download")
     public ResponseEntity<Resource> downloadPackage(@PathVariable String id) {
         Resource resource = upgradeService.loadPackageFile(id);

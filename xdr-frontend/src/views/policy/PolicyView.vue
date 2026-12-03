@@ -13,10 +13,10 @@
         <div class="header-actions">
           <div class="sync-status">
             <el-icon><Refresh /></el-icon>
-            <span>默认拉取频率: 24h</span>
+            <span>{{ currentVersion ? `当前版本 v${currentVersion}` : '尚未保存' }}</span>
           </div>
-          <el-button type="primary" class="elite-button shadow-btn" @click="saveAllPolicies">
-            <el-icon><Check /></el-icon> 应用并下发
+          <el-button type="primary" class="elite-button shadow-btn" :loading="saving" @click="saveAllPolicies">
+            <el-icon><Check /></el-icon> 保存并下发
           </el-button>
         </div>
       </div>
@@ -133,10 +133,17 @@ import {
   Delete, Plus, SetUp, Search, Connection, Monitor
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
+import { getPolicies, savePolicy } from '@/api/policy'
 
 // Using local icons as fallback or defining them
 const Usb = Connection
 const Terminal = Monitor
+
+const currentId = ref<string | null>(null)
+const currentName = ref('终端安全默认策略')
+const currentVersion = ref(0)
+const loading = ref(false)
+const saving = ref(false)
 
 const policyState = reactive({
   ransomware: {
@@ -150,6 +157,9 @@ const policyState = reactive({
     scope: ['DISK_DRIVE', 'CD_ROM'],
     mode: 'READ_ONLY'
   },
+  alert: {
+    minLevel: 'MEDIUM'
+  },
   commands: {
     rules: [
       { name: 'PsExec 探测', pattern: 'psexec', severity: 'HIGH', action: 'ALERT' },
@@ -159,8 +169,61 @@ const policyState = reactive({
   }
 })
 
-function saveAllPolicies() {
-  ElMessage.success('安全策略已成功合并下发，版本: v' + Date.now().toString().slice(-6))
+/** 从服务端加载全局策略，没有则保留默认值待首次保存 */
+async function loadPolicy() {
+  loading.value = true
+  try {
+    const res: any = await getPolicies()
+    const list: any[] = res.data || []
+    const target = list
+      .filter(p => p.scope === 'GLOBAL')
+      .sort((a, b) => (b.version || 0) - (a.version || 0))[0] || list[0]
+
+    if (!target) return
+
+    currentId.value = target.id
+    currentName.value = target.name || '终端安全默认策略'
+    currentVersion.value = target.version || 0
+    applyContent(target.content)
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    loading.value = false
+  }
+}
+
+function applyContent(content?: string) {
+  if (!content) return
+  try {
+    const c = JSON.parse(content)
+    if (c.ransomware) Object.assign(policyState.ransomware, c.ransomware)
+    if (c.usb) Object.assign(policyState.usb, c.usb)
+    if (c.alert) Object.assign(policyState.alert, c.alert)
+    if (c.commands?.rules) policyState.commands.rules = c.commands.rules
+  } catch {
+    ElMessage.warning('策略内容解析失败，已回退到默认值')
+  }
+}
+
+/** 保存到服务端。Agent 在下一个策略拉取周期才会生效 */
+async function saveAllPolicies() {
+  saving.value = true
+  try {
+    await savePolicy({
+      id: currentId.value || undefined,
+      name: currentName.value,
+      scope: 'GLOBAL',
+      targetId: null,
+      content: JSON.stringify(policyState),
+      status: 1
+    })
+    ElMessage.success('策略已保存，Agent 将在下个拉取周期应用')
+    await loadPolicy()
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    saving.value = false
+  }
 }
 
 function addRule() {
@@ -179,7 +242,7 @@ function tagType(s: string) {
 }
 
 onMounted(() => {
-  // Fetch from /api/v1/policies
+  loadPolicy()
 })
 </script>
 

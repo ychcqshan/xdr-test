@@ -20,6 +20,18 @@ export function getAssetStats() {
     return request.get('/assets/stats')
 }
 
+/**
+ * 资产台账批量导出（CSV）
+ * 与列表共用筛选条件；传 ids 则只导出勾选项
+ */
+export function exportAssets(params: Record<string, any>) {
+    return request.get('/assets/export', {
+        params,
+        responseType: 'blob',
+        timeout: 120000
+    })
+}
+
 export function getAssetTimeline(agentId: string, timestamp?: string) {
     return request.get(`/assets/${agentId}/timeline`, { params: { timestamp } })
 }

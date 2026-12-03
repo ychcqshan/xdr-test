@@ -135,6 +135,36 @@ public class AssetService {
     public PageResponse<Asset> listAssets(int page, int size, String keyword,
             String osType, String status, String groupId, String unitLevel1, String unitLevel2,
             String responsiblePerson) {
+        LambdaQueryWrapper<Asset> query = buildAssetQuery(keyword, osType, status, groupId,
+                unitLevel1, unitLevel2, responsiblePerson);
+        query.orderByDesc(Asset::getLastHeartbeat);
+
+        Page<Asset> p = assetMapper.selectPage(new Page<>(page, size), query);
+        return PageResponse.of(p.getRecords(), p.getTotal(), p.getCurrent(), p.getSize());
+    }
+
+    /**
+     * 资产台账导出：与列表共用同一套筛选条件，保证"页面上看到什么，导出就是什么"。
+     * ids 非空时优先按选中项导出，用于勾选后批量导出。
+     */
+    public List<Asset> listForExport(String keyword, String osType, String status, String groupId,
+            String unitLevel1, String unitLevel2, String responsiblePerson,
+            List<String> ids, int limit) {
+        if (ids != null && !ids.isEmpty()) {
+            return assetMapper.selectList(new LambdaQueryWrapper<Asset>()
+                    .in(Asset::getId, ids)
+                    .orderByDesc(Asset::getLastHeartbeat));
+        }
+        LambdaQueryWrapper<Asset> query = buildAssetQuery(keyword, osType, status, groupId,
+                unitLevel1, unitLevel2, responsiblePerson);
+        query.orderByDesc(Asset::getLastHeartbeat);
+        query.last("LIMIT " + Math.max(1, Math.min(limit, 20000)));
+        return assetMapper.selectList(query);
+    }
+
+    /** 筛选条件单点维护，避免列表与导出两处条件漂移 */
+    private LambdaQueryWrapper<Asset> buildAssetQuery(String keyword, String osType, String status,
+            String groupId, String unitLevel1, String unitLevel2, String responsiblePerson) {
         LambdaQueryWrapper<Asset> query = new LambdaQueryWrapper<>();
 
         if (StringUtils.hasText(keyword)) {
@@ -161,11 +191,7 @@ public class AssetService {
         if (StringUtils.hasText(responsiblePerson)) {
             query.eq(Asset::getResponsiblePerson, responsiblePerson);
         }
-
-        query.orderByDesc(Asset::getLastHeartbeat);
-
-        Page<Asset> p = assetMapper.selectPage(new Page<>(page, size), query);
-        return PageResponse.of(p.getRecords(), p.getTotal(), p.getCurrent(), p.getSize());
+        return query;
     }
 
     /**

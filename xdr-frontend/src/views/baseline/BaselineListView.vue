@@ -120,6 +120,17 @@
             </template>
           </el-table-column>
         </el-table>
+
+        <div class="pagination-footer">
+          <el-pagination
+            v-model:current-page="page"
+            v-model:page-size="pageSize"
+            :total="total"
+            :page-sizes="[10, 20, 50]"
+            layout="total, prev, pager, next, sizes"
+            @change="fetchBaselines"
+          />
+        </div>
       </div>
     </div>
 
@@ -213,6 +224,9 @@ const filters = reactive({ unit: '', responsiblePerson: '' })
 
 const baselines = ref<any[]>([])
 const loading = ref(false)
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
 const batchLoading = ref(false)
 const selectedRow = ref<any>(null)
 
@@ -273,9 +287,19 @@ function typeLabel(type: string) {
 async function fetchBaselines() {
   loading.value = true
   try {
-    const res: any = await getBaselines({ type: activeType.value, ...filters })
-    baselines.value = res.data || []
-    selectedRow.value = baselines.value[0] || null
+    const res: any = await getBaselines({
+      type: activeType.value,
+      page: page.value,
+      size: pageSize.value,
+      ...filters
+    })
+    // 后端 page>0 返回分页对象，page=0 返回数组，这里两种都兼容
+    const data = res.data
+    const list = Array.isArray(data) ? data : (data?.records || [])
+    baselines.value = list
+    total.value = Array.isArray(data) ? data.length : (data?.total || list.length)
+
+    selectedRow.value = list[0] || null
     if (selectedRow.value) {
       await fetchStats(selectedRow.value.agentId)
     } else {
@@ -457,6 +481,11 @@ function formatItems(items: any[]) {
 </script>
 
 <style scoped>
+.pagination-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 16px 20px 4px;
+}
 .page-header-elite { padding: 32px; }
 .header-main { display: flex; justify-content: space-between; align-items: flex-start; }
 .subtitle-elite { margin: 8px 0 0 0; color: var(--text-muted); font-size: 14px; }

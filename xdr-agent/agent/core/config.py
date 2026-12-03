@@ -3,6 +3,7 @@ XDR Agent 核心配置管理
 """
 import os
 import sys
+import json
 import yaml
 
 def get_base_path():
@@ -35,9 +36,83 @@ def get_config() -> dict:
     return _config
 
 
+def _format_scalar(value):
+    """按 YAML 语法把 Python 标量写回文本"""
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if value is None:
+        return '""'
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _patch_agent_section(config_file, cfg):
+    """
+    只按行替换 agent 段内的标量，保留用户写的注释与字段顺序。
+
+    Agent 运行时会把 agent_id / re_register 回写进配置文件，原先的 yaml.dump
+    整体重写会把注释、空行和字段顺序全部冲掉，用户改过的配置也难以辨认。
+    这里定位不到时返回 False，由调用方退回整体重写。
+    """
+    try:
+        with open(config_file, 'r', encoding='utf-8') as f:
+            lines = f.readlines()
+    except OSError:
+        return False
+
+    agent_cfg = cfg.get('agent') or {}
+    if not agent_cfg:
+        return False
+
+    in_agent = False
+    patched = 0
+
+    for i, line in enumerate(lines):
+        raw = line.rstrip('\n')
+        stripped = raw.strip()
+
+        if not stripped or stripped.startswith('#'):
+            continue
+
+        indent = len(raw) - len(raw.lstrip())
+        if indent == 0:
+            in_agent = stripped.startswith('agent:')
+            continue
+
+        if not in_agent or indent != 2 or ':' not in stripped:
+            continue
+
+        key = stripped.split(':', 1)[0].strip()
+        if key not in agent_cfg:
+            continue
+
+        newline = f'  {key}: {_format_scalar(agent_cfg[key])}'
+        if line.endswith('\n'):
+            newline += '\n'
+        if newline != line:
+            lines[i] = newline
+            patched += 1
+
+    if patched == 0:
+        return False
+
+    with open(config_file, 'w', encoding='utf-8') as f:
+        f.writelines(lines)
+    return True
+
+
 def save_config(config: dict = None, path: str = None):
+    """
+    回写配置。优先只改 agent 段标量以保留注释，
+    定位失败或调用方指定了其他路径时才整体重写。
+    """
     cfg = config or _config
     config_file = path or _config_path
+
+    if path is None and _patch_agent_section(config_file, cfg):
+        return
+
     with open(config_file, 'w', encoding='utf-8') as f:
         yaml.dump(cfg, f, default_flow_style=False, allow_unicode=True)
 
@@ -107,6 +182,11 @@ DEFAULTS = {
     'detector.alert.min_level': 'MEDIUM',
     'detector.ransomware.enabled': True,
     'detector.ransomware.watch_dir': '',
+    'policy.enabled': True,
+    'policy.sync_interval': 600,
+    'compliance.enabled': True,
+    'compliance.interval': 21600,
+    'compliance.standard_id': '',
 }
 
 

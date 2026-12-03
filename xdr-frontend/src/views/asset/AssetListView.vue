@@ -51,15 +51,33 @@
         </div>
         <div class="header-right">
           <span class="count-badge">当前共计 {{ total }} 台受控资产</span>
+          <el-radio-group v-model="viewMode" size="small" class="view-switch">
+            <el-radio-button value="card">卡片</el-radio-button>
+            <el-radio-button value="table">列表</el-radio-button>
+          </el-radio-group>
+          <el-button
+            size="small"
+            :disabled="!selectedIds.length"
+            @click="handleExportSelected"
+          >
+            导出选中 {{ selectedIds.length ? `(${selectedIds.length})` : '' }}
+          </el-button>
+          <el-button size="small" type="primary" :loading="exporting" @click="handleExportAll">
+            导出台账
+          </el-button>
         </div>
       </div>
       
       <el-table 
+        v-if="viewMode === 'table'"
         :data="assets" 
         v-loading="loading" 
+        row-key="id"
         @row-click="showDetail"
+        @selection-change="onSelectionChange"
         class="elite-table"
       >
+        <el-table-column type="selection" width="46" />
         <el-table-column prop="hostname" label="受控端点名称" min-width="140">
           <template #default="{ row }">
             <el-popover
@@ -134,6 +152,60 @@
         </el-table-column>
       </el-table>
 
+      <!-- 卡片式资产台账 -->
+      <div v-else class="ledger-grid" v-loading="loading">
+        <div
+          v-for="a in assets"
+          :key="a.id"
+          class="ledger-card"
+          @click="showDetail(a)"
+        >
+          <div class="ledger-top">
+            <div class="os-chip" :class="(a.osType || '').toLowerCase()">
+              {{ osLabel(a.osType) }}
+            </div>
+            <div class="ledger-status">
+              <span class="status-dot" :class="(a.status || '').toLowerCase()"></span>
+              <span :class="(a.status || '').toLowerCase()">{{ a.status === 'ONLINE' ? '在线' : '离线' }}</span>
+            </div>
+          </div>
+
+          <h4 class="ledger-host" :title="a.hostname">{{ a.hostname || '未知主机' }}</h4>
+          <div class="ledger-ip">{{ a.ipAddress || '--' }}</div>
+
+          <div class="ledger-owner">
+            <span class="owner-unit">{{ a.unitLevel1 || a.department || '未分配单位' }}</span>
+            <span class="owner-name">{{ a.responsiblePerson || '未指定责任人' }}</span>
+          </div>
+
+          <div class="ledger-specs">
+            <div class="spec"><em>{{ memGb(a.memoryTotal) }}</em><span>内存</span></div>
+            <div class="spec"><em>{{ diskGb(a.diskTotal) }}</em><span>磁盘</span></div>
+            <div class="spec"><em>{{ a.cpuArch || '--' }}</em><span>架构</span></div>
+          </div>
+
+          <div class="ledger-risk">
+            <div class="risk-label">
+              <span>安全评分</span>
+              <strong :style="{ color: getRiskColor(a.riskScore) }">{{ a.riskScore ?? 0 }}</strong>
+            </div>
+            <el-progress
+              :percentage="a.riskScore || 0"
+              :stroke-width="6"
+              :show-text="false"
+              :color="getRiskColor(a.riskScore)"
+            />
+          </div>
+
+          <div class="ledger-foot">
+            <span>{{ formatTime(a.lastHeartbeat) }}</span>
+            <span class="go-detail">查看画像 →</span>
+          </div>
+        </div>
+
+        <el-empty v-if="!loading && !assets.length" description="没有符合条件的资产" style="grid-column: 1/-1" />
+      </div>
+
       <div class="pagination-footer">
         <el-pagination
           v-model:current-page="page"
@@ -151,8 +223,9 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { getAssets } from '@/api/asset'
+import { getAssets, exportAssets } from '@/api/asset'
 import { Platform, Search } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 
 const router = useRouter()
 const assets = ref<any[]>([])
@@ -160,6 +233,10 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(15)
 const loading = ref(false)
+// 台账默认用卡片视图，批量操作在两种视图下都可用
+const viewMode = ref<'card' | 'table'>('card')
+const selectedIds = ref<string[]>([])
+const exporting = ref(false)
 const filters = reactive({ 
   keyword: '', 
   osType: '', 
@@ -189,15 +266,88 @@ function showDetail(row: any) {
   })
 }
 
+/**
+ * riskScore 后端存的是健康分（100 - 告警/基线扣分），越高越好。
+ * 原先 >70 显示红色是反的，会把健康终端标成高危。
+ */
 function getRiskColor(score: number) {
-  if (score > 70) return '#EF4444'
-  if (score > 40) return '#F59E0B'
-  return '#10B981'
+  const s = score ?? 100
+  if (s >= 80) return '#10B981'
+  if (s >= 60) return '#F59E0B'
+  return '#EF4444'
 }
 
 function formatTime(time: string) {
   if (!time) return '--'
   return time.split(' ')[1] || time // Just show time for brevity
+}
+
+function osLabel(os: string) {
+  const map: Record<string, string> = {
+    WINDOWS: 'Windows', LINUX: 'Linux', KYLIN: '麒麟', UOS: '统信'
+  }
+  return map[(os || '').toUpperCase()] || os || 'Unknown'
+}
+
+function memGb(bytes: number) {
+  if (!bytes) return '--'
+  return (bytes / 1024 / 1024 / 1024).toFixed(0) + 'G'
+}
+
+function diskGb(bytes: number) {
+  if (!bytes) return '--'
+  return (bytes / 1024 / 1024 / 1024).toFixed(0) + 'G'
+}
+
+function onSelectionChange(rows: any[]) {
+  selectedIds.value = rows.map(r => r.id)
+}
+
+/**
+ * 导出 CSV。后端异常时返回的是 JSON 而不是文件流，
+ * 这里必须先判 content-type，否则会把一段错误信息存成 .csv
+ */
+async function downloadCsv(params: Record<string, any>, fileName: string) {
+  exporting.value = true
+  try {
+    const res: any = await exportAssets(params)
+    const contentType = res.headers?.['content-type'] || ''
+
+    if (contentType.includes('application/json')) {
+      const text = await (res.data as Blob).text()
+      const err = JSON.parse(text || '{}')
+      ElMessage.error(err.message || '导出失败')
+      return
+    }
+
+    const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = fileName
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    ElMessage.success('台账已导出')
+  } catch (e: any) {
+    ElMessage.error('导出失败：' + (e?.message || '网络异常'))
+  } finally {
+    exporting.value = false
+  }
+}
+
+function handleExportAll() {
+  const stamp = new Date().toISOString().slice(0, 10)
+  downloadCsv({ ...filters, limit: 5000 }, `资产台账-${stamp}.csv`)
+}
+
+function handleExportSelected() {
+  if (!selectedIds.value.length) {
+    ElMessage.warning('请先勾选需要导出的资产')
+    return
+  }
+  downloadCsv({ ids: selectedIds.value.join(',') }, `资产台账-选中${selectedIds.value.length}台.csv`)
 }
 </script>
 
@@ -387,4 +537,161 @@ h3 {
   justify-content: flex-end;
   border-top: 1px solid var(--card-border);
 }
+
+/* ---------- 卡片式资产台账 ---------- */
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.view-switch :deep(.el-radio-button__inner) {
+  border: none;
+  border-radius: 8px !important;
+  background: #F1F5F9;
+  font-weight: 600;
+  padding: 6px 14px;
+}
+
+.view-switch :deep(.el-radio-button.is-active .el-radio-button__inner) {
+  background: var(--primary-color);
+  color: #fff;
+  box-shadow: none;
+}
+
+.ledger-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(272px, 1fr));
+  gap: 18px;
+  padding: 22px var(--space-xl) 10px;
+  min-height: 220px;
+}
+
+.ledger-card {
+  background: #FFFFFF;
+  border: 1px solid #EEF2F7;
+  border-radius: 16px;
+  padding: 18px;
+  cursor: pointer;
+  transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.ledger-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--primary-color);
+  box-shadow: 0 12px 28px rgba(79, 70, 229, 0.12);
+}
+
+.ledger-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.os-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #EEF2FF;
+  color: #4F46E5;
+  letter-spacing: 0.3px;
+}
+
+.os-chip.linux { background: #ECFDF5; color: #059669; }
+.os-chip.kylin { background: #FEF2F2; color: #DC2626; }
+.os-chip.uos { background: #FFF7ED; color: #EA580C; }
+
+.ledger-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #94A3B8;
+}
+
+.ledger-status .status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #CBD5E1;
+}
+
+.ledger-status .status-dot.online { background: #10B981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.15); }
+.ledger-status .status-dot.offline { background: #CBD5E1; }
+.ledger-status .online { color: #10B981; }
+.ledger-status .offline { color: #94A3B8; }
+
+.ledger-host {
+  font-size: 17px;
+  font-weight: 700;
+  color: #0F172A;
+  margin: 14px 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ledger-ip {
+  font-family: 'JetBrains Mono', 'Consolas', monospace;
+  font-size: 13px;
+  font-weight: 600;
+  color: #4F46E5;
+}
+
+.ledger-owner {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 12px 0;
+}
+
+.owner-unit { font-size: 12px; font-weight: 600; color: #334155; }
+.owner-name { font-size: 12px; color: #94A3B8; }
+
+.ledger-specs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 10px 0;
+  border-top: 1px dashed #EEF2F7;
+  border-bottom: 1px dashed #EEF2F7;
+}
+
+.spec { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.spec em { font-style: normal; font-size: 13px; font-weight: 700; color: #0F172A; }
+.spec span { font-size: 11px; color: #94A3B8; }
+
+.ledger-risk { margin-top: 12px; }
+
+.risk-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #64748B;
+  margin-bottom: 5px;
+}
+
+.risk-label strong { font-size: 13px; }
+
+.ledger-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 12px;
+  font-size: 11px;
+  color: #94A3B8;
+}
+
+.go-detail {
+  color: var(--primary-color);
+  font-weight: 600;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.ledger-card:hover .go-detail { opacity: 1; }
 </style>

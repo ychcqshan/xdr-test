@@ -82,6 +82,66 @@
       </transition>
     </div>
 
+    <!-- 资产画像：一屏看清"这是什么机器、谁在用、风险如何" -->
+    <div class="bento-card profile-card mb-10">
+      <div class="profile-risk">
+        <el-progress
+          type="dashboard"
+          :percentage="healthScore"
+          :width="108"
+          :stroke-width="9"
+          :color="healthColor"
+        >
+          <template #default>
+            <div class="risk-num" :style="{ color: healthColor }">{{ healthScore }}</div>
+            <div class="risk-cap">健康分</div>
+          </template>
+        </el-progress>
+        <div class="risk-level" :style="{ color: healthColor }">{{ healthLabel }}</div>
+      </div>
+
+      <div class="profile-divider"></div>
+
+      <div class="profile-metrics">
+        <div class="metric">
+          <span class="metric-value">{{ details?.processes?.length ?? 0 }}</span>
+          <span class="metric-label">运行进程</span>
+        </div>
+        <div class="metric">
+          <span class="metric-value">{{ details?.ports?.length ?? 0 }}</span>
+          <span class="metric-label">监听端口</span>
+        </div>
+        <div class="metric">
+          <span class="metric-value">{{ details?.softwares?.length ?? 0 }}</span>
+          <span class="metric-label">安装软件</span>
+        </div>
+        <div class="metric">
+          <span class="metric-value">{{ details?.usbDevices?.length ?? 0 }}</span>
+          <span class="metric-label">USB 设备</span>
+        </div>
+        <div class="metric" :class="{ warn: (details?.baselineDeviations ?? 0) > 0 }">
+          <span class="metric-value">{{ details?.baselineDeviations ?? 0 }}</span>
+          <span class="metric-label">基线偏差</span>
+        </div>
+        <div class="metric" :class="{ danger: (details?.activeAlerts ?? 0) > 0 }">
+          <span class="metric-value">{{ details?.activeAlerts ?? 0 }}</span>
+          <span class="metric-label">活跃告警</span>
+        </div>
+      </div>
+
+      <div class="profile-divider"></div>
+
+      <div class="profile-identity">
+        <div class="id-row"><span>资产指纹</span><em :title="asset?.agentId">{{ shortId(asset?.agentId) }}</em></div>
+        <div class="id-row"><span>物理地址</span><em>{{ asset?.macAddress || '--' }}</em></div>
+        <div class="id-row">
+          <span>使用人</span>
+          <em>{{ details?.assetUser?.realName || details?.assetUser?.username || asset?.responsiblePerson || '未登记' }}</em>
+        </div>
+        <div class="id-row"><span>最近心跳</span><em>{{ formatDateTime(asset?.lastHeartbeat) || '--' }}</em></div>
+      </div>
+    </div>
+
     <!-- Layout Grid -->
     <el-row :gutter="24">
       <!-- Left Column: Tabs Content -->
@@ -680,6 +740,8 @@ function formatProtocol(proto: number) {
 }
 
 function formatDateTime(val: string) {
+  // dayjs(undefined) 会返回"当前时间"，会让缺失心跳的资产显示成刚刚在线
+  if (!val) return ''
   return dayjs(val).format('YYYY-MM-DD HH:mm:ss')
 }
 
@@ -688,9 +750,136 @@ function formatBytes(bytes: number) {
   const gb = bytes / (1024 * 1024 * 1024)
   return gb.toFixed(1) + ' GB'
 }
+
+/** 健康分：后端 100 减去告警/基线扣分，越高越健康 */
+const healthScore = computed(() => {
+  const s = asset.value?.riskScore
+  return typeof s === 'number' ? Math.max(0, Math.min(100, s)) : 100
+})
+
+const healthColor = computed(() => {
+  const s = healthScore.value
+  if (s >= 80) return '#10B981'
+  if (s >= 60) return '#F59E0B'
+  return '#EF4444'
+})
+
+const healthLabel = computed(() => {
+  const s = healthScore.value
+  if (s >= 80) return '状态健康'
+  if (s >= 60) return '需要关注'
+  return '存在风险'
+})
+
+function shortId(id?: string) {
+  if (!id) return '--'
+  return id.length > 16 ? `${id.slice(0, 10)}…${id.slice(-4)}` : id
+}
 </script>
 
 <style scoped>
+/* ---------- 资产画像 ---------- */
+.profile-card {
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 20px 28px;
+  flex-wrap: wrap;
+}
+
+.profile-risk {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 120px;
+}
+
+.risk-num {
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.risk-cap {
+  font-size: 11px;
+  color: #94A3B8;
+  margin-top: 3px;
+}
+
+.risk-level {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.profile-divider {
+  width: 1px;
+  height: 72px;
+  background: #EEF2F7;
+}
+
+.profile-metrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(68px, 1fr));
+  gap: 10px;
+  flex: 1;
+  min-width: 420px;
+}
+
+.metric {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 9px 4px;
+  border-radius: 10px;
+  background: #F8FAFC;
+}
+
+.metric.warn { background: #FFFBEB; }
+.metric.warn .metric-value { color: #D97706; }
+.metric.danger { background: #FEF2F2; }
+.metric.danger .metric-value { color: #DC2626; }
+
+.metric-value {
+  font-size: 18px;
+  font-weight: 800;
+  color: #0F172A;
+  line-height: 1;
+}
+
+.metric-label {
+  font-size: 11px;
+  color: #94A3B8;
+}
+
+.profile-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 220px;
+}
+
+.id-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 12px;
+}
+
+.id-row span { color: #94A3B8; }
+
+.id-row em {
+  font-style: normal;
+  font-weight: 600;
+  color: #334155;
+  font-family: 'JetBrains Mono', 'Consolas', monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 150px;
+}
+
 .page-header-elite {
   padding: 32px;
 }

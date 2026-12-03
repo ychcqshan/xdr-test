@@ -79,6 +79,29 @@ public class BaselineService {
      * S-BL-010: 获取基线列表(分页演示，Phase 2 暂做全量)
      */
     public List<Baseline> listBaselines(String type, String unitLevel1, String unitLevel2, String unitLevel3, String unitLevel4, String responsiblePerson) {
+        LambdaQueryWrapper<Baseline> query = buildBaselineQuery(type, unitLevel1, unitLevel2, unitLevel3,
+                unitLevel4, responsiblePerson);
+        query.orderByDesc(Baseline::getLearningEnd);
+        return baselineMapper.selectList(query);
+    }
+
+    /** 分页版基线列表：列表页使用，避免一次加载全部基线 */
+    public com.xdr.common.dto.PageResponse<Baseline> listBaselinesPage(String type, String unitLevel1,
+            String unitLevel2, String unitLevel3, String unitLevel4, String responsiblePerson,
+            int page, int size) {
+        LambdaQueryWrapper<Baseline> query = buildBaselineQuery(type, unitLevel1, unitLevel2, unitLevel3,
+                unitLevel4, responsiblePerson);
+        query.orderByDesc(Baseline::getLearningEnd);
+        com.baomidou.mybatisplus.extension.plugins.pagination.Page<Baseline> p =
+                baselineMapper.selectPage(
+                        new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(page, Math.min(size, 200)),
+                        query);
+        return com.xdr.common.dto.PageResponse.of(p.getRecords(), p.getTotal(), p.getCurrent(), p.getSize());
+    }
+
+    /** 筛选条件单点维护 */
+    private LambdaQueryWrapper<Baseline> buildBaselineQuery(String type, String unitLevel1,
+            String unitLevel2, String unitLevel3, String unitLevel4, String responsiblePerson) {
         LambdaQueryWrapper<Baseline> query = new LambdaQueryWrapper<>();
         if (type != null && !type.isEmpty() && !"ALL".equals(type)) {
             query.eq(Baseline::getType, type);
@@ -98,8 +121,7 @@ public class BaselineService {
         if (responsiblePerson != null && !responsiblePerson.isEmpty()) {
             query.eq(Baseline::getResponsiblePerson, responsiblePerson);
         }
-        query.orderByDesc(Baseline::getLearningEnd);
-        return baselineMapper.selectList(query);
+        return query;
     }
 
     private void saveItems(String baselineId, String type, List<Map<String, Object>> items) {
