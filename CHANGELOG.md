@@ -40,6 +40,15 @@
 **文档与运维**
 - 新增 `docs/operations_guide.md`：项目结构、端口清单、环境依赖实测版本、基础设施启动、初始化 SQL、账号口令、构建/启停/冒烟/日志/备份恢复、常用 SQL、故障排查表与版本发布规范（取代已过期的 `docs/deployment_and_operations.md`）。
 
+**发布包与 Agent 打包**
+- 新增 `xdr-release-v2.1.0/`：`frontend/`（Vite 产物）、`backend/`（8 个 JAR + Dockerfile + compose + init-sql）、`agent/`（`xdr-agent-win.exe` + `config.yaml`）、`nginx.conf`、`deploy.sh`、`部署说明.md`。沿用 v1.0/v1.1 约定，发布目录不纳入 Git。
+- 打包修复：PyInstaller 默认按 PATH 抓 OpenSSL，实际抓到 PortableGit 的 3.5.7，与 cryptography 42 冲突导致 exe 一启动就 `legacy provider 加载失败` → `ssl` 无可用加密套件、连 HTTP 都发不出。spec 改为显式绑定构建机 Python 自带的 `libssl/libcrypto`。
+- 打包修复：`datas` 补上 `agent/rules/command_rules.yaml`，否则 exe 里 17 条命令规则为空。
+- 打包最小化：excludes 剔除 GUI/科学计算/测试工具链（numpy、pandas、matplotlib、Qt、jupyter 等），单文件 25MB；**tkinter 必须保留**（首次注册要弹用户信息采集窗口，排掉会导致新终端采集不到使用人信息）。
+- `docker-compose` 修正：发布包内 JAR 挂载改为 `./xxx.jar`（原 `../../xdr-server/.../target/` 是开发路径）；upgrade-service 增加 `XDR_UPGRADE_PATH` 与 `./upgrade-files` 卷，避免容器重建丢升级包。
+- `nginx.conf` 重写：`client_max_body_size 600m`（升级包上限 512MB，默认 1MB 会 413）、放宽代理超时、补 gzip 与 SPA 回退、反代指向 `127.0.0.1:8000`。
+- `xdr-agent/config.yaml` 清空 `agent_id`（原来带着测试机的 ID，复制到其他终端会互相顶替），发布包内日志级别降为 INFO。
+
 **测试**
 - `scripts/smoke_e2e.py` 扩展为 10 步 29 项：登录与鉴权、Agent 注册、心跳与资产、事件与告警、指令通道、基线闭环（导入 → 审核 → 快照 → 落库 → 统计 → 记录查询）、实时 ALERT 告警、升级包上传/校验/灰度下发，实测 **29/29 通过**。
 - 真实 Agent 联跑验证：注册 → 心跳 → 采集 → 基线快照上报（177 新增 / 1 修改）→ 数据库落库 → 告警生成，全链路无异常。

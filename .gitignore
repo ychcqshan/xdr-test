@@ -45,6 +45,7 @@ all.sql
 xdr-agent/build/
 xdr-release-v1.0/
 xdr-release-v1.1/
+xdr-release-v2.1.0/
 xdr-releases-2.0/
 *.rar
 
@@ -52,8 +53,10 @@ xdr-releases-2.0/
 env-build/
 .env-build/
 venv-build/
+.venv-agent/
 build/
 bin/
+.tmp-*/
 
 
 # Temporary Workspace Files

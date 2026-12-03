@@ -1,5 +1,6 @@
 agent:
-  agent_id: AGENT-C5B8ABA5605140A2
+  # 首次启动时若为空会自动注册并回写；每台终端必须独立，不要把带 agent_id 的配置复制到其他机器
+  agent_id: ""
   re_register: false
   server_url: http://111.229.201.185
   command_interval: 10
