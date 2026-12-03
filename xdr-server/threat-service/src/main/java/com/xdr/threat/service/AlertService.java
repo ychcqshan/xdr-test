@@ -70,8 +70,9 @@ public class AlertService {
         }
 
         // S-THR-002/003: 简单规则匹配 - 基线偏差事件直接生成告警
+        // 注意：基线比对结果位于嵌套 eventData 中，取外层会永远读不到 totalDiff
         if ("BASELINE_DIFF".equals(event.getEventType())) {
-            generateBaselineAlert(event, eventData);
+            generateBaselineAlert(event, nestedData);
         } else if ("INTRUSION_REPORT".equals(event.getEventType())) {
             generateIntrusionAlert(event, nestedData);
         }
@@ -177,6 +178,9 @@ public class AlertService {
 
     /** 基线偏差生成告警 */
     private void generateBaselineAlert(Event event, Map<String, Object> data) {
+        if (data == null)
+            return;
+
         int totalDiff = ((Number) data.getOrDefault("totalDiff", 0)).intValue();
         if (totalDiff == 0)
             return;

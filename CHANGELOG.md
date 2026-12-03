@@ -2,6 +2,20 @@
 
 版本号规则：`v2.0.x`，每完成一个相关迭代递增一位，提交信息与本节保持一致。
 
+## v2.0.2（2026-12-02）打通真实数据库环境、端到端冒烟全绿
+
+**后端**
+- 数据源主机与端口参数化：7 个服务统一为 `jdbc:mysql://${XDR_DB_HOST:localhost}:${XDR_DB_PORT:3306}/...`。本机 3306 被其他 MySQL 占用（口令不同）时，改 `XDR_DB_PORT` 即可指向容器实例，无需改代码。
+- 修复基线偏差告警不生成：`generateBaselineAlert()` 原先读取外层事件 map，而 `totalDiff` 位于嵌套 `eventData` 中，导致 Agent 真实上报的基线事件永远不会建告警；改为读取嵌套数据并补空值判断。
+
+**脚本与部署**
+- `service-map.ps1` 增加数据库/Redis 地址解析；`start-backend.ps1` 启动前做 TCP 预检，库不可达时快速失败并给出 3307 容器方案，不再等到登录时才冒 500。
+- `docker-compose.yml`：MySQL/Redis 宿主端口可配置（`XDR_DB_PORT` / `XDR_REDIS_PORT`）；容器内改为注入 `XDR_DB_HOST=xdr-mysql`，不再整条覆盖 `SPRING_DATASOURCE_URL`（会丢掉 `allowPublicKeyRetrieval`，MySQL 8 下可能连不上）；初始化只挂 `init.sql`，`remediation_init.sql` 是非幂等 `ALTER`，重复执行会让容器初始化失败。
+
+**测试**
+- 冒烟用例对齐事件契约：`BASELINE_DIFF` 需携带 `totalDiff > 0`。
+- 使用容器 MySQL 8.0（3307）+ Redis 7 实测：7 个库 16 张表导入成功，8 个服务全部就绪，冒烟 **14/14 通过**。
+
 ## v2.0.1（2026-12-02）配置与端口统一、Agent 配置生效
 
 **后端**

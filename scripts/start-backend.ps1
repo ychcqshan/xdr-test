@@ -9,6 +9,31 @@ $stopScript = Join-Path $PSScriptRoot 'stop-backend.ps1'
 Write-Host '--- XDR 后端启动 ---' -ForegroundColor Cyan
 Write-Host "[*] 项目根目录: $XdrRoot"
 
+# 基础设施地址落到环境变量，供 java 子进程继承
+$env:XDR_DB_HOST = $XdrDbHost
+$env:XDR_DB_PORT = $XdrDbPort
+Write-Host "[*] 数据库: ${XdrDbHost}:${XdrDbPort}  Redis: ${XdrRedisHost}:${XdrRedisPort}"
+
+function Test-TcpPort {
+    param([string]$TargetHost, [int]$Port)
+    $client = New-Object Net.Sockets.TcpClient
+    try {
+        $async = $client.BeginConnect($TargetHost, $Port, $null, $null)
+        if (!$async.AsyncWaitHandle.WaitOne(1500)) { return $false }
+        $client.EndConnect($async)
+        return $true
+    } catch { return $false } finally { $client.Close() }
+}
+
+# 快速失败：库连不上时先提示，避免启动后满屏 SQLException 掩盖真实原因
+if (!(Test-TcpPort $XdrDbHost ([int]$XdrDbPort))) {
+    Write-Host "[!] 无法连接数据库 ${XdrDbHost}:${XdrDbPort}" -ForegroundColor Red
+    Write-Host '    本机 3306 可能被其他 MySQL 占用（口令不同），可改用容器实例：' -ForegroundColor Yellow
+    Write-Host '      docker run -d --name xdr-mysql -p 3307:3306 -e MYSQL_ROOT_PASSWORD=password -v xdr-mysql-data:/var/lib/mysql mysql:8.0' -ForegroundColor DarkGray
+    Write-Host '      $env:XDR_DB_PORT=3307' -ForegroundColor DarkGray
+    exit 1
+}
+
 # 1. 先清理端口占用
 if (Test-Path $stopScript) {
     & powershell -ExecutionPolicy Bypass -File $stopScript | Out-Host

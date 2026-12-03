@@ -21,3 +21,10 @@ $XdrServices = @(
 $XdrGateway = @{ name = 'api-gateway'; module = 'api-gateway'; port = $XdrGatewayPort; critical = $true }
 
 $XdrAllPorts = @($XdrServices | ForEach-Object { $_.port }) + $XdrGatewayPort
+
+# 基础设施地址（本地开发默认值，可用环境变量覆盖）
+# 本机若已装 MySQL 占用 3306，用 XDR_DB_PORT=3307 指向容器实例，避免连到口令不同的本地库
+$XdrDbHost = if ($env:XDR_DB_HOST) { $env:XDR_DB_HOST } else { 'localhost' }
+$XdrDbPort = if ($env:XDR_DB_PORT) { $env:XDR_DB_PORT } else { '3306' }
+$XdrRedisHost = if ($env:SPRING_DATA_REDIS_HOST) { $env:SPRING_DATA_REDIS_HOST } else { 'localhost' }
+$XdrRedisPort = if ($env:XDR_REDIS_PORT) { $env:XDR_REDIS_PORT } else { '6379' }

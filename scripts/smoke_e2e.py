@@ -144,13 +144,18 @@ class Runner:
 
     def step_event(self):
         print("\n[5/7] 事件上报与告警生成")
+        # 契约：BASELINE_DIFF 事件需带 totalDiff>0，threat-service 才会生成基线偏差告警
         event = {
             'agentId': self.agent_id,
             'eventType': 'BASELINE_DIFF',
             'priority': 'LOW',
             'eventData': {
                 'source': 'smoke-test',
-                'diffType': 'PROCESS',
+                'type': 'PROCESS',
+                'totalDiff': 3,
+                'added': ['smoke-test-process.exe'],
+                'removed': [],
+                'modified': [],
                 'detail': f'冒烟测试事件 {int(time.time())}',
             },
         }
