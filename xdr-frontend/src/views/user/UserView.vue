@@ -295,8 +295,9 @@ function confirmDelete(user: any) {
   background: var(--bg-pale) !important;
 }
 
+.elite-select { width: 160px; }
 .elite-select :deep(.el-input__wrapper) {
-  width: 160px;
+  width: 100%;
   border-radius: 12px !important;
 }
 

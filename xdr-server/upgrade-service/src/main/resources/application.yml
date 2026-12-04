@@ -9,7 +9,7 @@ spring:
       max-file-size: 512MB
       max-request-size: 512MB
   datasource:
-    url: jdbc:mysql://${XDR_DB_HOST:localhost}:${XDR_DB_PORT:3306}/xdr_upgrade?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=GMT%2B8&allowPublicKeyRetrieval=true
+    url: jdbc:mysql://${XDR_DB_HOST:localhost}:${XDR_DB_PORT:3306}/xdr_upgrade?useUnicode=true&characterEncoding=UTF-8&useSSL=false&serverTimezone=GMT%2B8&allowPublicKeyRetrieval=true
     username: ${SPRING_DATASOURCE_USERNAME:root}
     password: ${SPRING_DATASOURCE_PASSWORD:password}
     driver-class-name: com.mysql.cj.jdbc.Driver

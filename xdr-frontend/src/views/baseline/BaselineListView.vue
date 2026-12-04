@@ -95,7 +95,7 @@
 
           <el-table-column prop="updatedAt" label="最后快照时间" min-width="180">
             <template #default="{ row }">
-              <span class="text-muted-sm">{{ row.updatedAt || '-' }}</span>
+              <span class="text-muted-sm">{{ formatTime(row.updatedAt) || '-' }}</span>
             </template>
           </el-table-column>
 
@@ -168,7 +168,7 @@
                 <span class="chip removed">缺失 {{ latestDiff.removedCount || 0 }}</span>
                 <span class="chip modified">修改 {{ latestDiff.modifiedCount || 0 }}</span>
               </div>
-              <div class="diff-time">{{ latestDiff.collectedAt }}</div>
+              <div class="diff-time">{{ formatTime(latestDiff.collectedAt) }}</div>
 
               <div class="diff-group" v-for="group in diffGroups" :key="group.key">
                 <h5 :class="group.key">{{ group.label }}（{{ group.items.length }}）</h5>
@@ -256,8 +256,14 @@ const latestTime = computed(() => {
   const latest = stats.latest || {}
   const types = Object.keys(latest)
   const type = types[0]
-  return type ? (latest[type].collectedAt || '') : ''
+  return type ? formatTime(latest[type].collectedAt) : ''
 })
+
+/** 后端时间为 ISO 串（T 分隔），直接渲染会带 T 且撑出卡片宽度 */
+function formatTime(val?: string) {
+  if (!val) return ''
+  return String(val).replace('T', ' ').slice(0, 16)
+}
 
 const diffGroups = computed(() => {
   const detail = parseDetail(latestDiff.value?.detail)
@@ -495,8 +501,21 @@ function formatItems(items: any[]) {
 .stat-label { font-size: 12px; font-weight: 700; color: var(--text-muted); letter-spacing: 0.04em; }
 .stat-value { font-size: 28px; font-weight: 800; color: var(--text-primary); line-height: 1.1; }
 .stat-value.danger { color: #F43F5E; }
-.stat-value-sm { font-size: 16px; font-weight: 700; color: var(--text-primary); }
-.stat-sub { font-size: 12px; color: var(--text-muted); }
+.stat-value-sm {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stat-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .elite-tabs-container { padding: 0 32px; }
 .border-header {

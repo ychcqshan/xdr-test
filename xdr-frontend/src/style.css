@@ -176,21 +176,42 @@ h4,
   padding: 14px 0 !important;
 }
 
-/* Elite Buttons */
-.el-button--primary {
+/* Elite Buttons
+   :not(.is-link):not(.is-text) 是必须的 —— 否则表格里的 <el-button link type="primary">
+   （一键加固 / 校验 / 灰度下发）也会被套上 12px 28px 的内边距和胶囊背景，撑破列宽并盖住相邻单元格。 */
+.el-button--primary:not(.is-link):not(.is-text) {
   background: var(--primary-color) !important;
   border: none !important;
   border-radius: 14px !important;
-  padding: 12px 28px !important;
   font-weight: 700 !important;
   transition: all 0.3s cubic-bezier(0.23, 1, 0.32, 1) !important;
   box-shadow: 0 8px 16px -4px rgba(79, 70, 229, 0.3) !important;
 }
 
-.el-button--primary:hover {
+.el-button--primary:not(.is-link):not(.is-text):not(.el-button--small) {
+  padding: 12px 28px !important;
+}
+
+/* 小号主色按钮：表格操作列用，紧凑但仍保持白字实心，保证对比度 */
+.el-button--primary.el-button--small:not(.is-link):not(.is-text) {
+  padding: 6px 14px !important;
+  border-radius: 9px !important;
+  font-size: 12px !important;
+  box-shadow: 0 4px 10px -3px rgba(79, 70, 229, 0.35) !important;
+}
+
+.el-button--primary:not(.is-link):not(.is-text):hover {
   transform: translateY(-2px);
   box-shadow: 0 12px 24px -6px rgba(79, 70, 229, 0.4) !important;
   filter: brightness(1.1);
+}
+
+/* 表格内的文字按钮恢复紧凑形态（Element 默认被上面的 padding 污染） */
+.el-table .el-button.is-link,
+.el-table .el-button.is-text {
+  padding: 4px 6px !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
 }
 
 /* Viewport Containers */
@@ -211,6 +232,184 @@ h4,
     opacity: 1;
     transform: translateY(0);
   }
+}
+
+/* Spacing Utilities
+   全站大量 class="mb-10" / "mr-2" / "mt-1" 此前没有定义，全部是空转，
+   导致卡片间距、按钮间隔只能靠各自 scoped 样式兜底。这里按 4px 基数补齐。 */
+.mt-1 { margin-top: 4px !important; }
+.mt-2 { margin-top: 8px !important; }
+.mt-4 { margin-top: 16px !important; }
+.mt-6 { margin-top: 24px !important; }
+.mr-1 { margin-right: 4px !important; }
+.mr-2 { margin-right: 8px !important; }
+.mr-4 { margin-right: 16px !important; }
+.mb-1 { margin-bottom: 4px !important; }
+.mb-2 { margin-bottom: 8px !important; }
+.mb-4 { margin-bottom: 16px !important; }
+.mb-6 { margin-bottom: 24px !important; }
+.mb-10 { margin-bottom: 40px !important; }
+.ml-2 { margin-left: 8px !important; }
+.ml-4 { margin-left: 16px !important; }
+.ml-6 { margin-left: 24px !important; }
+.my-2 { margin-top: 8px !important; margin-bottom: 8px !important; }
+.p-3 { padding: 12px !important; }
+.px-4 { padding-left: 16px !important; padding-right: 16px !important; }
+.py-16 { padding-top: 64px !important; padding-bottom: 64px !important; }
+.py-20 { padding-top: 80px !important; padding-bottom: 80px !important; }
+.pb-1 { padding-bottom: 4px !important; }
+
+/* ---------- 全站骨架类 ----------
+   这些 class 在各页面模板里大量使用，但此前没有任何一处全局定义，
+   只靠个别页面的 scoped 样式零散兜底，导致同样一个「页面头部」在不同页面长得不一样。
+   统一收到这里，各页面 scoped 若需微调仍可覆盖（scoped 选择器优先级更高）。 */
+
+/* 标题 + 状态脉冲点 */
+.title-with-dot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.title-with-dot h3 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.pulse-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--primary-color);
+  flex-shrink: 0;
+  position: relative;
+}
+
+.pulse-dot.small {
+  width: 6px;
+  height: 6px;
+}
+
+.pulse-dot.active {
+  box-shadow: 0 0 0 4px var(--primary-glow);
+}
+
+.pulse-dot.active::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1px solid var(--primary-glow);
+  animation: pulseRing 2s ease-out infinite;
+}
+
+@keyframes pulseRing {
+  0% { transform: scale(0.75); opacity: 1; }
+  100% { transform: scale(1.9); opacity: 0; }
+}
+
+.pulse-dot.offline {
+  background: var(--text-light);
+  box-shadow: none;
+}
+
+.subtitle-elite {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* 卡片头部 */
+.card-header-elite {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+
+.card-header-elite h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+/* 按钮族 */
+.elite-button {
+  border-radius: 14px !important;
+  font-weight: 700 !important;
+}
+
+/* plain 主色按钮（如「刷新」）：浅紫底 + 紫字，与实心的主操作形成层级 */
+.el-button--primary.is-plain:not(.is-link):not(.is-text) {
+  background: #EEF2FF !important;
+  color: var(--primary-color) !important;
+  border: 1px solid rgba(79, 70, 229, 0.22) !important;
+  box-shadow: none !important;
+}
+
+.el-button--primary.is-plain:not(.is-link):not(.is-text):hover {
+  background: #E0E7FF !important;
+  transform: translateY(-1px);
+}
+
+/* 三级按钮：中性灰底 */
+.elite-button.tertiary {
+  background: #F1F5F9 !important;
+  color: var(--text-secondary) !important;
+  border: 1px solid transparent !important;
+  box-shadow: none !important;
+}
+
+.elite-button.tertiary:hover {
+  background: #E2E8F0 !important;
+  color: var(--text-primary) !important;
+}
+
+.shadow-btn {
+  box-shadow: 0 8px 16px -4px rgba(79, 70, 229, 0.3) !important;
+}
+
+/* 表格 */
+.elite-table {
+  font-size: 13px;
+}
+
+.elite-table .el-table__inner-wrapper::before {
+  display: none;
+}
+
+/* 对话框（teleport 到 body，必须用非 scoped 样式才能命中） */
+.elite-dialog {
+  border-radius: 20px !important;
+  overflow: hidden;
+}
+
+.elite-dialog .el-dialog__header {
+  padding: 24px 28px 10px;
+  margin-right: 0;
+}
+
+.elite-dialog .el-dialog__title {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.elite-dialog .el-dialog__body {
+  padding: 10px 28px 18px;
+}
+
+.elite-dialog .el-dialog__footer {
+  padding: 4px 28px 24px;
+}
+
+.elite-form .el-form-item {
+  margin-bottom: 18px;
+}
+
+.elite-form .el-form-item:last-child {
+  margin-bottom: 0;
 }
 
 /* Status Dot refinement */

@@ -21,10 +21,11 @@
       </div>
     </div>
 
-    <!-- Main Layout Grid -->
+    <!-- Main Layout：原先两栏各占 12，表格只有 ~500px 放不下 5 列，
+         导致列标题互相重叠、fixed 操作列浮在内容上。改为纵向堆叠，表格吃满宽度。 -->
     <el-row :gutter="24">
       <!-- Upgrade Repository -->
-      <el-col :span="12">
+      <el-col :span="24" class="mb-6">
         <div class="bento-card">
           <div class="card-header-elite border-header">
             <h3>升级包中心</h3>
@@ -33,32 +34,33 @@
 
           <div class="table-wrapper-elite">
             <el-table :data="packages" v-loading="loading" class="elite-table no-border-table">
-              <el-table-column prop="version" label="版本号" width="96">
+              <el-table-column prop="version" label="版本号" width="110">
                 <template #default="{ row }">
                   <div class="version-tag-elite">v{{ row.version }}</div>
                 </template>
               </el-table-column>
-              <el-table-column label="平台/架构" width="130">
+              <el-table-column label="平台 / 架构" width="190">
                 <template #default="{ row }">
                   <span class="text-primary-bold">{{ row.platform || '-' }}</span>
                   <span class="text-muted-sm"> / {{ row.arch || '-' }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="大小" width="90">
+              <el-table-column label="大小" width="110">
                 <template #default="{ row }">
                   <span class="text-muted-sm">{{ formatSize(row.fileSize) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="releaseNotes" label="变更说明" min-width="120" show-overflow-tooltip>
+              <el-table-column label="变更说明" min-width="320">
                 <template #default="{ row }">
-                  <span class="text-muted-sm">{{ row.releaseNotes || row.fileName }}</span>
+                  <div class="notes-cell" :title="row.releaseNotes || row.fileName">
+                    {{ row.releaseNotes || row.fileName }}
+                  </div>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="190" fixed="right">
+              <el-table-column label="操作" width="180" align="right">
                 <template #default="{ row }">
-                  <el-button link type="primary" class="op-btn" @click="handleVerify(row)">校验</el-button>
-                  <el-divider direction="vertical" />
-                  <el-button link type="primary" class="op-btn" @click="handleRollout(row)">灰度下发</el-button>
+                  <el-button size="small" class="row-btn" @click="handleVerify(row)">校验</el-button>
+                  <el-button size="small" type="primary" class="row-btn" @click="handleRollout(row)">灰度下发</el-button>
                 </template>
               </el-table-column>
             </el-table>
@@ -67,7 +69,7 @@
       </el-col>
 
       <!-- Mission Monitoring -->
-      <el-col :span="12">
+      <el-col :span="24">
         <div class="bento-card">
           <div class="card-header-elite border-header">
             <div class="header-labels-flex">
@@ -91,13 +93,13 @@
 
           <div class="table-wrapper-elite">
             <el-table :data="tasks" v-loading="taskLoading" class="elite-table no-border-table" empty-text="暂无升级任务">
-              <el-table-column prop="agentId" label="计算终端 ID" width="180">
+              <el-table-column prop="agentId" label="计算终端 ID" width="220">
                 <template #default="{ row }">
-                  <span class="text-primary-bold">{{ row.agentId }}</span>
+                  <span class="text-primary-bold mono">{{ row.agentId }}</span>
                 </template>
               </el-table-column>
 
-              <el-table-column label="分发进度" min-width="220">
+              <el-table-column label="分发进度" min-width="340">
                 <template #default="{ row }">
                   <div class="elite-progress-box">
                     <div class="progress-info-elite">
@@ -116,9 +118,9 @@
                 </template>
               </el-table-column>
 
-              <el-table-column prop="updatedAt" label="最近更新" width="170">
+              <el-table-column prop="updatedAt" label="最近更新" width="180">
                 <template #default="{ row }">
-                  <span class="text-muted-sm">{{ row.updatedAt || '-' }}</span>
+                  <span class="text-muted-sm">{{ formatDateTime(row.updatedAt) }}</span>
                 </template>
               </el-table-column>
             </el-table>
@@ -315,6 +317,12 @@ function formatSize(size?: number) {
   return `${(size / 1024 / 1024).toFixed(1)} MB`
 }
 
+/** 后端返回 ISO 串（T 分隔），直接展示会挤成一行，统一成 YYYY-MM-DD HH:mm */
+function formatDateTime(val?: string) {
+  if (!val) return '-'
+  return String(val).replace('T', ' ').slice(0, 16)
+}
+
 function getProgressStatus(status: string) {
   if (status === 'SUCCESS') return 'success'
   if (status === 'FAILED') return 'exception'
@@ -341,27 +349,42 @@ function statusLabel(status: string) {
 .mr-2 { margin-right: 8px; }
 
 .border-header { padding: 20px 32px; border-bottom: 1px solid var(--card-border); }
-.header-labels-flex { display: flex; justify-content: space-between; align-items: center; }
-.header-right-actions { display: flex; align-items: center; }
+.header-labels-flex { display: flex; justify-content: space-between; align-items: center; gap: 24px; flex-wrap: wrap; width: 100%; }
+.header-right-actions { display: flex; align-items: center; gap: 10px; }
 
 .count-badge { font-size: 12px; color: var(--text-muted); font-weight: 700; background: var(--bg-pale); padding: 4px 12px; border-radius: 20px; }
 
 .active-tasks-pill { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--primary-color); font-weight: 800; background: var(--bg-pale); padding: 4px 12px; border-radius: 20px; }
 
-.table-wrapper-elite { padding: 8px 16px; }
-.version-tag-elite { display: inline-block; padding: 2px 8px; background: #F1F5F9; border-radius: 6px; font-size: 11px; font-weight: 800; color: #64748B; }
+.table-wrapper-elite { padding: 8px 16px 16px; }
+.version-tag-elite { display: inline-block; padding: 3px 9px; background: #EEF2FF; border-radius: 6px; font-size: 11px; font-weight: 800; color: #4F46E5; }
 
 .text-primary-bold { font-weight: 700; color: var(--text-primary); }
 .text-muted-sm { font-size: 12px; color: var(--text-muted); }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 
-.elite-progress-box { padding: 8px 0; }
-.progress-info-elite { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-.status-label-elite { font-size: 11px; font-weight: 800; color: var(--text-primary); text-transform: uppercase; }
-.version-target { font-size: 11px; font-weight: 600; color: var(--text-muted); }
+/* 变更说明：最多两行，超出省略，完整内容走 title 悬浮 */
+.notes-cell {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.row-btn { font-weight: 700 !important; border-radius: 9px !important; }
+.row-btn + .row-btn { margin-left: 8px !important; }
+
+.elite-progress-box { padding: 6px 0; }
+.progress-info-elite { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 8px; }
+.status-label-elite { font-size: 12px; font-weight: 700; color: var(--text-primary); }
+.version-target { font-size: 11px; font-weight: 600; color: var(--text-muted); white-space: nowrap; }
 .task-error { margin-top: 6px; font-size: 11px; color: #DC2626; }
 
 .elite-progress-bar-thick :deep(.el-progress-bar__outer) { background: #F1F5F9 !important; border-radius: 6px; overflow: hidden; height: 10px !important; }
 
-.op-btn { font-weight: 700; font-size: 13px; }
 .upload-tip { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
 </style>

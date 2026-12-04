@@ -2,6 +2,10 @@
 -- XDR平台数据库初始化脚本
 -- =============================================
 
+-- 必须显式声明连接字符集：库表虽然是 utf8mb4，但客户端默认可能是 latin1，
+-- 用 `mysql -e "source init.sql"` 执行时中文会被双重编码（存进库变成 ç³»ç»Ÿ…）。
+SET NAMES utf8mb4;
+
 -- 认证服务数据库
 CREATE DATABASE IF NOT EXISTS xdr_auth DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE xdr_auth;

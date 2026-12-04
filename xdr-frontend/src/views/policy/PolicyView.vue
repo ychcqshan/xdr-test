@@ -248,8 +248,9 @@ onMounted(() => {
 
 <style scoped>
 .page-header-elite { padding: 32px; }
-.header-main { display: flex; justify-content: space-between; align-items: center; }
-.sync-status { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); margin-right: 24px; font-weight: 600; }
+.header-main { display: flex; justify-content: space-between; align-items: center; gap: 24px; flex-wrap: wrap; }
+.header-actions { display: flex; align-items: center; gap: 20px; flex-shrink: 0; }
+.sync-status { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); font-weight: 600; white-space: nowrap; }
 
 .header-with-icon { display: flex; align-items: center; gap: 16px; }
 .icon-box {
