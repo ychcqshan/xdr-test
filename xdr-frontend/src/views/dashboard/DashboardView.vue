@@ -125,11 +125,12 @@ let charts: echarts.ECharts[] = []
 let trendChart: echarts.ECharts | null = null
 let levelChart: echarts.ECharts | null = null
 
+// trend 为 null 表示服务端未提供环比数据；不要填假数字，否则会误导判断态势走向
 const statCards = ref([
-  { label: '资产总数', value: 0, icon: markRaw(Platform), color: '#3B82F6', bgColor: '#EEF2FF', trend: 2.1 },
-  { label: '在线防御', value: 0, icon: markRaw(CircleCheck), color: '#10B981', bgColor: '#ECFDF5', trend: 0.5 },
-  { label: '待处理威胁', value: 0, icon: markRaw(Warning), color: '#EF4444', bgColor: '#FEF2F2', trend: -12.4 },
-  { label: '情报事件流', value: 0, icon: markRaw(Monitor), color: '#F59E0B', bgColor: '#FFFBEB', trend: 8.7 },
+  { label: '资产总数', value: 0, icon: markRaw(Platform), color: '#3B82F6', bgColor: '#EEF2FF', trend: null as number | null },
+  { label: '在线防御', value: 0, icon: markRaw(CircleCheck), color: '#10B981', bgColor: '#ECFDF5', trend: null as number | null },
+  { label: '待处理威胁', value: 0, icon: markRaw(Warning), color: '#EF4444', bgColor: '#FEF2F2', trend: null as number | null },
+  { label: '情报事件流', value: 0, icon: markRaw(Monitor), color: '#F59E0B', bgColor: '#FFFBEB', trend: null as number | null },
 ])
 
 function translateLevel(level: string) {
@@ -378,6 +379,8 @@ function updateLevelChart(byLevel: any[]) {
   color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.05em;
+  /* 卡片变窄时不允许折行，否则「待处理威胁」会被拆成两行 */
+  white-space: nowrap;
 }
 
 .stat-value-group {

@@ -223,6 +223,7 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
+import dayjs from 'dayjs'
 import { getAssets, exportAssets } from '@/api/asset'
 import { Platform, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -277,9 +278,14 @@ function getRiskColor(score: number) {
   return '#EF4444'
 }
 
+/**
+ * 后端返回的是 ISO 串（2026-12-04T17:41:49），没有空格，
+ * 原先 split(' ')[1] 取不到值会原样输出整串，卡片上就成了未格式化的时间。
+ */
 function formatTime(time: string) {
   if (!time) return '--'
-  return time.split(' ')[1] || time // Just show time for brevity
+  const d = dayjs(time)
+  return d.isValid() ? d.format('MM-DD HH:mm') : time
 }
 
 function osLabel(os: string) {

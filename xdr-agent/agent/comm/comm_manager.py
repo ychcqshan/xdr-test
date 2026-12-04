@@ -15,13 +15,13 @@ import requests
 
 from agent.core.config import (
     get_server_url, get_agent_id, get_agent_token, set_agent_token, set_agent_id,
-    get_int, get_bool,
+    get_int, get_bool, get_value,
 )
 
 logger = logging.getLogger('xdr-agent')
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'cache.db')
 
-AGENT_VERSION = '2.1.0'
+AGENT_VERSION = '2.2.1'
 AUTH_RETRY_INTERVAL = 60  # 401 重注册最小间隔（秒）
 FLUSH_BATCH_SIZE = 100    # 单轮补传上限，避免长时间占用网络
 
@@ -40,6 +40,26 @@ class CommManager:
         self.retry_delay = get_int('comm.retry_delay', minimum=0)
         self.compress_enabled = get_bool('comm.compress')
         self.cache_days = get_int('comm.cache_days', minimum=1)
+        self.timeout = get_int('comm.timeout', minimum=1)
+
+        # 管控流量默认直连：requests 默认 trust_env=True 会读取 HTTP_PROXY / HTTPS_PROXY
+        # 以及 Windows 注册表代理。终端上装了 Clash 之类代理软件时，上报会被劫持到
+        # 127.0.0.1:7897，现象是 Read timed out（连接建得起来但拿不到响应），
+        # 而补传/重试只会把事件堆在本地库里。需要走代理时显式配 comm.proxy。
+        self.session.trust_env = get_bool('comm.trust_env')
+        proxy = (get_value('comm.proxy') or '')
+        proxy = proxy.strip() if isinstance(proxy, str) else ''
+        if proxy:
+            self.session.proxies = {'http': proxy, 'https': proxy}
+            logger.info(f"Agent 使用显式代理: {proxy} -> {self.base_url}")
+        elif not self.session.trust_env:
+            env_proxy = (os.environ.get('HTTP_PROXY') or os.environ.get('http_proxy')
+                         or os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy'))
+            if env_proxy:
+                logger.info(
+                    f"检测到系统代理 {env_proxy}，Agent 管控流量改为直连 {self.base_url}"
+                    f"（确需代理请在 config.yaml 配置 comm.proxy）"
+                )
 
         self._auth_lock = threading.Lock()
         self._flush_lock = threading.Lock()
@@ -94,7 +114,7 @@ class CommManager:
             resp = self.session.post(
                 f"{self.base_url}/api/v1/auth/agent/register",
                 json=payload,
-                timeout=10
+                timeout=self.timeout
             )
             resp.raise_for_status()
             body = resp.json()
@@ -131,7 +151,7 @@ class CommManager:
     def _request(self, method: str, endpoint: str, **kwargs):
         """统一请求入口：自动附带 Bearer Token，401 时重注册并重试一次"""
         url = f"{self.base_url}{endpoint}"
-        timeout = kwargs.pop('timeout', 10)
+        timeout = kwargs.pop('timeout', self.timeout)
         extra_headers = kwargs.pop('headers', None)
 
         resp = self.session.request(
@@ -262,7 +282,7 @@ class CommManager:
             for row_id, endpoint, payload in rows:
                 try:
                     data = json.loads(payload)
-                    resp = self._request('POST', endpoint, json=data, timeout=10)
+                    resp = self._request('POST', endpoint, json=data, timeout=self.timeout)
                     if resp.status_code < 400:
                         success_ids.append(row_id)
                 except Exception:

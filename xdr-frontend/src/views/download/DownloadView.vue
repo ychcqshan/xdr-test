@@ -17,7 +17,7 @@
               <h3 class="agent-title">Windows 探针 (x64)</h3>
               <p class="agent-desc">支持 Windows 10/11, Windows Server 2016 及以上版本。内置自保护与内核级采集模块。</p>
               <div class="meta">
-                <el-tag size="small" type="info">v2.1.0</el-tag>
+                <el-tag size="small" type="info">{{ agentVersion }}</el-tag>
                 <span class="size">约 25 MB</span>
               </div>
             </div>
@@ -47,7 +47,7 @@
               <h3 class="agent-title">Linux 探针 (x64)</h3>
               <p class="agent-desc">支持 Ubuntu 20.04+, CentOS 7+, Debian 11+。包含 eBPF 高级检测特性。</p>
               <div class="meta">
-                <el-tag size="small" type="info">v2.1.0</el-tag>
+                <el-tag size="small" type="info">{{ agentVersion }}</el-tag>
                 <span class="size">需单独打包</span>
               </div>
             </div>
@@ -76,6 +76,9 @@ import { Download, Monitor, Platform } from '@element-plus/icons-vue'
 import { downloadAgentPackage } from '@/api/upgrade'
 
 const downloading = ref('')
+
+// 探针版本号：与 xdr-agent/agent/comm/comm_manager.py 的 AGENT_VERSION 保持一致
+const agentVersion = 'v2.2.1'
 
 /**
  * 走后端接口下载（带鉴权），不再依赖 nginx 静态目录。

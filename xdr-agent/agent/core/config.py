@@ -173,6 +173,10 @@ DEFAULTS = {
     'comm.retry_delay': 5,
     'comm.compress': True,
     'comm.cache_days': 7,
+    # 管控流量的代理策略：默认直连（不读系统代理），需要时显式指定 comm.proxy
+    'comm.timeout': 15,
+    'comm.trust_env': False,
+    'comm.proxy': '',
     'logging.level': 'INFO',
     'baseline.enabled': True,
     'baseline.refresh_interval': 1800,

@@ -11,8 +11,8 @@ agent:
   agent_id: ""
   # 置 true 会清除本地缓存并重新申请 ID（换服务端时使用）
   re_register: false
-  # 服务端网关地址；本地测试改为 http://localhost:8000
-  server_url: "http://111.229.201.185"
+  # 服务端网关地址；本地测试用 http://127.0.0.1:8000，装到终端指向服务端内网/公网地址
+  server_url: "http://127.0.0.1:8000"
   # 指令拉取间隔（秒）
   command_interval: 10
 
@@ -42,6 +42,14 @@ comm:
   flush_interval: 60
   retry_times: 3
   retry_delay: 5
+  # 单次请求超时（秒）
+  timeout: 15
+  # 是否沿用系统代理（HTTP_PROXY / HTTPS_PROXY / 注册表代理）。
+  # 默认 false：终端装了 Clash、公司上网代理等软件时，沿用会把上报劫持到
+  # 127.0.0.1:7897 之类的本地端口，现象是 Read timed out、事件无限堆在本地缓存。
+  trust_env: false
+  # 确实需要经代理访问服务端时才填，例如 http://127.0.0.1:7897；留空表示直连
+  proxy: ''
 
 detector:
   command:
