@@ -118,7 +118,7 @@
                       <el-dropdown-item v-if="row.status !== 'RESOLVED'" @click="handleAlert(row.id, 'RESOLVED')">
                         <el-icon><Select /></el-icon>标记已解决
                       </el-dropdown-item>
-                      <el-dropdown-item class="text-danger">
+                      <el-dropdown-item class="text-danger" @click="handleAlert(row.id, 'IGNORED')">
                         <el-icon><Warning /></el-icon>误报忽略
                       </el-dropdown-item>
                     </el-dropdown-menu>
@@ -165,12 +165,62 @@
               <div class="description-box">{{ currentAlert.description }}</div>
             </el-descriptions-item>
           </el-descriptions>
+
+          <!-- 证据明细：直接渲染 alert.raw_event，避免详情只剩一句固定文案 -->
+          <div class="evidence-block mt-6">
+            <div class="evidence-title">
+              <el-icon><Document /></el-icon>
+              <span>证据明细</span>
+              <el-tag v-if="findings.length" size="small" type="warning" effect="plain">
+                {{ findings.length }} 项异常
+              </el-tag>
+            </div>
+
+            <div v-if="detailLoading" class="evidence-empty">正在读取原始事件…</div>
+
+            <template v-else-if="rawEventObj">
+              <!-- 取证报告：把 isSuspicious 的条目抽出来，这是"具体日志"的核心 -->
+              <div v-if="findings.length" class="evidence-section">
+                <div class="evidence-section-title">异常条目</div>
+                <div v-for="(f, i) in findings" :key="i" class="finding-item">
+                  <span class="finding-dim">{{ f.dim }}</span>
+                  <div class="finding-body">
+                    <div class="finding-name">{{ f.name }}</div>
+                    <div v-if="f.desc" class="finding-desc">{{ f.desc }}</div>
+                  </div>
+                </div>
+                <div v-if="findingsTruncated" class="evidence-more">
+                  共 {{ findingsTotal }} 项，已展示前 {{ findings.length }} 项，完整内容见下方原始 JSON
+                </div>
+              </div>
+
+              <!-- 运行时告警：命令行/进程/用户等关键字段 -->
+              <el-descriptions v-if="eventFacts.length" :column="1" size="small" border class="fact-table">
+                <el-descriptions-item v-for="f in eventFacts" :key="f.label" :label="f.label">
+                  <span class="fact-value">{{ f.value }}</span>
+                </el-descriptions-item>
+              </el-descriptions>
+
+              <el-collapse class="raw-collapse mt-3">
+                <el-collapse-item title="原始事件 JSON" name="raw">
+                  <pre class="raw-json">{{ rawJson }}</pre>
+                </el-collapse-item>
+              </el-collapse>
+            </template>
+
+            <div v-else class="evidence-empty">
+              该告警未携带原始事件数据（历史数据或 Agent 未上报 rawEvent），仅能依据上方描述判断。
+            </div>
+          </div>
         </div>
       </template>
       <template #footer>
         <div class="dialog-footer">
-          <el-button @click="dialogVisible = false">取消</el-button>
-          <el-button type="primary" @click="dialogVisible = false">调查取证</el-button>
+          <el-button @click="dialogVisible = false">关闭</el-button>
+          <el-button type="primary" :loading="triggering" @click="handleForensics">
+            <el-icon class="mr-1"><Aim /></el-icon>
+            调查取证
+          </el-button>
         </div>
       </template>
     </el-dialog>
@@ -178,13 +228,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
-import { getAlerts, updateAlertStatus } from '@/api/alert'
+import { ref, reactive, computed, onMounted } from 'vue'
+import { getAlerts, getAlertDetail, updateAlertStatus } from '@/api/alert'
+import { triggerForensics } from '@/api/asset'
+import {
+  parseRawEvent, extractEventFacts, extractForensicsFindings, FINDING_MAX,
+  type RawEvent,
+} from '@/utils/alertEvidence'
 import { 
   Refresh, ArrowDown, Check, Select, Warning, 
-  WarningFilled, Monitor, MoreFilled 
+  WarningFilled, Monitor, MoreFilled, Document, Aim
 } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElNotification } from 'element-plus'
 
 const alerts = ref<any[]>([])
 const total = ref(0)
@@ -193,6 +248,62 @@ const pageSize = ref(20)
 const loading = ref(false)
 const dialogVisible = ref(false)
 const currentAlert = ref<any>(null)
+const detailLoading = ref(false)
+const triggering = ref(false)
+
+/** rawEvent 解析逻辑集中在 utils/alertEvidence，便于单测与复用 */
+const rawEventObj = computed<RawEvent | null>(() => parseRawEvent(currentAlert.value?.rawEvent))
+
+const rawJson = computed(() => {
+  const o = rawEventObj.value
+  return o ? JSON.stringify(o, null, 2) : String(currentAlert.value?.rawEvent || '')
+})
+
+const eventFacts = computed(() => extractEventFacts(rawEventObj.value))
+
+const findingsAll = computed(() => extractForensicsFindings(rawEventObj.value))
+const findings = computed(() => findingsAll.value.slice(0, FINDING_MAX))
+const findingsTotal = computed(() => findingsAll.value.length)
+const findingsTruncated = computed(() => findingsTotal.value > FINDING_MAX)
+
+function showDetail(row: any) {
+  currentAlert.value = row
+  dialogVisible.value = true
+  // 列表接口为了体积可能不带 rawEvent，打开时补一次详情
+  detailLoading.value = true
+  getAlertDetail(row.id)
+    .then((res: any) => {
+      if (res?.code === 200 && res.data) currentAlert.value = res.data
+    })
+    .catch(() => { /* 失败则沿用列表行数据 */ })
+    .finally(() => { detailLoading.value = false })
+}
+
+/** 下发 INTRUSION_SCAN 指令，报告随后可在「资产详情 → 入侵排查」查看 */
+async function handleForensics() {
+  const agentId = currentAlert.value?.agentId
+  if (!agentId) {
+    ElMessage.warning('该告警缺少终端标识，无法下发取证指令')
+    return
+  }
+  triggering.value = true
+  try {
+    const res: any = await triggerForensics(agentId)
+    if (res?.code === 200) {
+      ElNotification({
+        title: '取证指令已下发',
+        message: `终端 ${agentId} 将执行深度排查，通常 30–60 秒完成，报告在「资产管理 → 该终端 → 入侵排查」查看。`,
+        type: 'success',
+        duration: 8000,
+      })
+      dialogVisible.value = false
+    }
+  } catch {
+    /* 错误提示由请求拦截器统一处理 */
+  } finally {
+    triggering.value = false
+  }
+}
 
 const filters = reactive({ 
   level: '', 
@@ -220,11 +331,6 @@ function resetFilters() {
   filters.status = ''
   filters.threatType = ''
   loadData()
-}
-
-function showDetail(row: any) {
-  currentAlert.value = row
-  dialogVisible.value = true
 }
 
 async function handleAlert(id: string, status: string) {
@@ -411,5 +517,131 @@ function statusLabel(status: string) {
 :deep(.elite-descriptions .el-descriptions__content) {
   color: var(--text-primary);
   font-weight: 700;
+}
+
+/* ---------- 证据明细 ---------- */
+.evidence-block {
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  padding: 16px;
+  background: var(--bg-pale);
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.evidence-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 12px;
+}
+
+.evidence-title .el-icon {
+  color: var(--primary-color, #4f46e5);
+}
+
+.evidence-empty {
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.6;
+  padding: 8px 0;
+}
+
+.evidence-section {
+  margin-bottom: 12px;
+}
+
+.evidence-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: .3px;
+  margin-bottom: 8px;
+}
+
+.finding-item {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  background: #fff;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.finding-dim {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: #fef3c7;
+  color: #b45309;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.finding-body {
+  min-width: 0;
+}
+
+.finding-name {
+  color: var(--text-primary);
+  font-weight: 600;
+  word-break: break-all;
+  line-height: 1.5;
+}
+
+.finding-desc {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin-top: 2px;
+  word-break: break-all;
+}
+
+.evidence-more {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 4px 2px;
+}
+
+.fact-table {
+  background: #fff;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.fact-value {
+  word-break: break-all;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 12px;
+}
+
+:deep(.raw-collapse .el-collapse-item__header) {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: transparent;
+}
+
+:deep(.raw-collapse .el-collapse-item__wrap) {
+  background: transparent;
+}
+
+.raw-json {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 </style>

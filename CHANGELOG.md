@@ -2,6 +2,126 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.3.0（2026-12-06）探针改为 zip 分发，内置开机自启与故障重启
+
+下载中心原来只下发一个 `xdr-agent-win.exe`，终端侧拿到后还得自己找 `config.yaml`、自己想办法做开机自启，部署动作完全无法标准化，现场很容易出现"exe 拷出来单独跑，配置没带过去"的情况。
+
+**分发形态改为 zip**（与 Linux 侧一致）
+
+- 新增 `xdr-agent/build_release.py`：把 exe、config、安装脚本、说明打成 `xdr-agent-win.zip`；打包时清空 `agent_id` 并写入服务端地址，避免把本机身份带进分发包
+- `UpgradeService.loadAgentPackage` / `agentFileName`：windows 从 `xdr-agent-win.exe` 改为 `xdr-agent-win.zip`，接口路径不变
+- 下载页文案与文件名改为 ZIP，顺手把写死在页面上的 `v2.2.1` 版本号常量修正（此前已落后两个版本）
+
+**开机自启 + 故障重启**
+
+- `install-service.bat`（UAC 自提权）→ `service.ps1`：注册计划任务 `XDR-Agent`，以 SYSTEM 身份开机启动，进程异常退出后 1 分钟自动拉起（最多 999 次），不限执行时长，单实例
+- 未使用 `sc create`：本程序是 PyInstaller 单文件控制台程序，注册成服务后启动会返回 1053（未及时响应控制请求），计划任务能达到同样效果且不引入 nssm 等第三方依赖
+- 安装时把文件复制到 `C:\Program Files\XDR-Agent`，并给 Users 组授写权限（登记窗口以普通用户身份运行，需要写 `cache.db` 与日志）
+- `uninstall-service.bat`：停任务、结束进程、删任务、删桌面快捷方式
+- `service.ps1 -Action dumpxml`：只打印将要注册的任务 XML，便于现场排查环境问题
+
+**新增 `--collect-user` 独立登记模式**
+
+服务化之后 Agent 跑在会话 0，tkinter 界面弹不到用户桌面——如果不管，登记功能等于废掉。因此新增独立入口：`xdr-agent-win.exe --collect-user`，只读配置与已注册令牌，弹窗、上报、退出，不启动采集与调度。安装脚本会在公共桌面创建「XDR 终端登记」快捷方式，未注册终端运行时会明确提示"请先安装服务"。
+
+**踩坑记录**
+
+- `service.ps1` 必须带 UTF-8 BOM，否则 PowerShell 5.1 按 GBK 解读，中文乱码直接导致语法解析失败（`字符串缺少终止符`）
+- `.bat` 交给 cmd.exe，中文必须是 GBK，否则窗口里显示乱码
+- 二者由 `build_release.py` 在打包时统一转码，源文件保留 UTF-8
+
+**验证**
+
+- 打包产物解压后逐个校验：`service.ps1` / `README.txt` 带 BOM、`collect-user-info.bat` 可被 GBK 正确解码、行尾为 CRLF
+- `service.ps1` 语法解析 0 错误；`-Action dumpxml` 输出的 XML 逐项断言通过（SYSTEM、BootTrigger、PT1M×999、PT0S、IgnoreNew、电池不停止）
+- exe 行为实测：未注册身份运行 `--collect-user` 弹出提示框「XDR 终端登记」；写入身份后运行弹出登记表单「XDR 终端安全 · 资产登记」
+- 新 exe 常驻运行后，服务端 `asset.agent_version` 记录为 `2.3.0`
+- **未能在本机实测任务注册与故障重启**：当前环境的安全策略禁止 `schtasks.exe` 运行（Program Blacklist），无法注册计划任务。脚本语法与任务 XML 已校验，但"重启后是否自动拉起"需在未装该策略的终端上确认一次
+
+Agent 版本号与前端展示版本同步升至 `2.3.0`。
+
+## v2.2.5（2026-12-06）修复看门狗把正常采集器误判为"僵死"
+
+实机跑 v2.2.4 时日志每 30 秒刷一批 ERROR：
+
+```
+Watchdog: 模块 [Collector_PROCESS/HOST/NETWORK/EXTRA/TRAFFIC] 疑似僵死
+```
+
+但同一时间增量采集是正常完成的（PROCESS 26 项 / NETWORK 33 项 / USB 9 项均已上报）。
+
+**根因**：`AgentWatchdog` 的僵死阈值硬编码为 `check_interval * 3` = 90 秒，而采集周期 `collector.asset_interval` 是 300 秒。启动后必然经过一段"上一轮采集已结束、下一轮还没到"的窗口，所有采集器被整批判死；且告警没有去重，每 30 秒重复一条，日志迅速膨胀，运维会误判 Agent 故障。
+
+- `core/watchdog.py`：新增 `stale_after` 参数（默认仍保持 `check_interval * 3`，向后兼容）；新增 `_stale_reported` 集合做告警去重，`heartbeat()` 收到心跳时清除标记，实现自动恢复
+- `main.py`：构造时传入 `max(180, asset_interval × 1.5)`（当前配置即 450 秒），确保阈值大于一个完整采集周期
+
+**验证**：压缩时间尺度（check_interval=0.2s / stale_after=0.3s）跑 1.4 秒，同一僵死窗口只输出 1 条 ERROR；补一次 heartbeat 后 `_stale_reported` 清空，恢复正常。
+
+**前端 · 告警详情补全证据链，"调查取证"接上真链路**
+
+告警详情弹窗原来只渲染等级/状态/时间/描述四个字段，而 `alert.raw_event`（Agent 上报的完整事件 JSON）一直存在库里没人读；"调查取证"按钮的点击事件是 `dialogVisible = false`，点它等于点取消。
+
+- 详情弹窗新增「证据明细」：取证报告按维度抽出 `isSuspicious` 条目（持久化/Run、进程伪装、反弹 Shell、文件残留），展示对象与判定依据；运行时告警展示命令行、进程、用户、MITRE 等字段；底部提供可折叠的原始 JSON（非法或缺失时给降级文案）
+- 解析逻辑抽到 `src/utils/alertEvidence.ts`，用 16 条断言覆盖两类真实结构（含同义字段去重、正常项过滤、空值/非法 JSON 降级），`node --experimental-strip-types` 直接跑通
+- "调查取证"改为调用 `POST /assets/{agentId}/trigger-forensics` 下发 `INTRUSION_SCAN` 指令，提示报告在「资产详情 → 入侵排查」查看（该链路后端与 Agent 侧早已实现，仅前端未接）
+- 顺手修掉「误报忽略」下拉项同样没有点击事件的问题（改为置 `IGNORED`）
+
+**发布包按版本隔离**
+
+以往 `v2.2.1`–`v2.2.4` 的产物都塞在 `xdr-release-v2.2.3/` 里，旧目录混着新 exe，回滚时无法判断哪份是哪个版本。自本版起一版一目录：
+
+- 新建 `xdr-release-v2.2.5/`，含 `agent`（2.2.5 exe + 服务器 config）`backend` `frontend` `deploy.sh` `nginx.conf` `部署说明.md`
+- `xdr-frontend/vite.config.ts` 的 `build.outDir` 指向该目录，`npm run build` 实测输出正确、旧目录未被改写
+- `.gitignore` 由逐版本枚举改为通配 `xdr-release-v*/`、`xdr-releases-*/`，新建发布目录不再需要手工补行
+
+**`init.sql` 补齐 7 库应用账号授权**
+
+线上恢复数据库后出现过「`xdr_asset` 写得进、`xdr_threat` 报 `INSERT command denied`」：`root@'%'` 在历史环境里被单独授权过某个库，而 `DROP DATABASE` 不会清除 `mysql.db` 里的授权行，重建库时不会自动补回来。`init.sql` 此前只有建库建表，没有任何 `GRANT`，全新环境依赖镜像默认授权，一旦账号被局部授权过就会复现。
+
+- 脚本末尾新增授权段：对 `xdr_auth` / `xdr_asset` / `xdr_baseline` / `xdr_threat` / `xdr_policy` / `xdr_upgrade` / `xdr_compliance` 逐库 `GRANT ALL PRIVILEGES TO 'root'@'%'` + `FLUSH PRIVILEGES`，幂等可重复执行
+- 注释写明两个易踩前提：`root@'%'` 由 mysql:8.0 镜像 entrypoint 默认创建（报 1410 需先手工建账号）；`docker-entrypoint-initdb.d` 只在数据目录为空时执行，**已上线环境必须手工执行该段**
+
+**验证**：在服务器上以空数据目录起临时 `mysql:8.0` 容器（`--tmpfs /var/lib/mysql`）挂载新脚本执行，结果 7 库 17 表齐备、`SHOW GRANTS` 列出 7 条库级授权、以 `-h 127.0.0.1`（命中 `root@'%'`）向 `xdr_threat.alert` 写入成功无 1142；种子数据用 `HEX()` 核对为合法 UTF-8。临时容器验证后已删除。
+
+Agent 版本号同步升至 `2.2.5`。
+
+## v2.2.4（2026-12-06）Agent 填报数据丢失、登录时间偏移与采集窗口重做
+
+本轮三个现象背后是四个独立缺陷，其中两个只在**打包成 exe** 后才会暴露，源码运行看不出来。
+
+**修复 · 打包后数据文件写进临时目录（填报信息"消失"的根因）**
+
+`comm_manager.py` 与 `user_info/manager.py` 用 `__file__` 推导 `cache.db` / `.secret` 路径。PyInstaller 单文件模式下 `__file__` 指向 `_MEIxxxx` 临时解压目录，进程退出即被清理 —— 用户填写的单位、责任人只存在于那个临时目录里，重启就没了；补传缓存同样丢失，断网后重启无法续传。
+
+- 统一改用 `config.get_base_path()`，与 `config.yaml` / `.agent_token` 口径一致，落在 exe 同级目录
+- 实测：exe 目录下正确生成 `cache.db`(20KB) 与 `.secret`
+
+**修复 · 用户信息上报失败后无补报**
+
+`main.py` 只在 `need_register` 时调用 `check_and_collect()`，已注册终端永远不会再检查/补报；`check_and_collect()` 发现本地有记录也只打 debug 日志。首次上报一旦失败（断网、服务端异常），该终端的单位与责任人信息就永久缺失。
+
+- `check_and_collect()` 改为启动时无条件调用
+- 本地已有记录时主动补报一次（服务端按 agentId 幂等覆盖）
+
+**修复 · 登录审计时间偏 8 小时**
+
+两个独立原因叠加：
+
+1. `extra_collectors.py` 读 Windows 安全日志 4624 时，直接把 `wevtutil /f:text` 的 `Date:` 原字符串当 `loginTime` 上报。该字段是**本地时间**却带 .NET 的 7 位小数 + `Z` 后缀（`2026-12-06T14:52:40.0120000Z`），前端按 UTC 解析后又 +8 小时。新增 `normalize_event_time()` 统一裁掉时区后缀。
+2. 全部容器（mysql + 8 个 Java 服务）默认 `TZ=UTC`，`created_at` 写入的是 UTC，页面显示比实际早 8 小时。compose 中 10 个服务统一补 `TZ=Asia/Shanghai`，历史数据一次性 `+8 HOUR` 修正（41 条 UPDATE，覆盖 7 个库所有 datetime 列）。
+
+**修复 · 资产上报的版本号硬编码**
+
+`main.py` 心跳里写死 `'agentVersion': '2.1.0'`，导致页面始终显示 2.1.0。改为引用 `AGENT_VERSION`（现为 2.2.4）。
+
+**重做 · 用户信息采集窗口**
+
+原实现是裸 tkinter 控件堆叠，且 `save_and_report` 在 Tk 主线程同步调用 `comm.post()` —— 断网时 HTTP 超时 3 次 ×15s 让窗口"未响应"。
+
+- 分组表单（组织信息 / 使用人信息）+ 品牌色头部 + 必填红星 + 灰色占位提示 + 手机号/邮箱格式校验
+- 上报移至后台线程，窗口显示「正在上报...」并保持可交互；失败提示"已存本地，恢复后自动补传"
+- 弹窗整体改为**后台线程启动**：用户未填写时 Agent 照常采集、心跳、上报，不再卡住启动流程
+
 ## v2.2.3（2026-12-04）前端显示错乱修复与 UI 底座补齐
 
 本轮问题大多不是单个页面的写法问题，而是**全局样式缺失或过度覆盖**导致的全站性缺陷，修在 `style.css` 后多个页面同时受益。

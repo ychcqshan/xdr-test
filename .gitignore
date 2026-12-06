@@ -41,14 +41,10 @@ all.sql
 # Local workspace data
 .workbuddy/
 
-# Releases
+# Releases（一版一目录：xdr-release-vX.Y.Z，整体不进 Git，避免 300M+ 产物被 git add -A 带入）
 xdr-agent/build/
-xdr-release-v1.0/
-xdr-release-v1.1/
-xdr-release-v2.1.0/
-xdr-release-v2.2.0/
-xdr-release-v2.2.3/
-xdr-releases-2.0/
+xdr-release-v*/
+xdr-releases-*/
 *.rar
 
 # Env & Build artifacts
@@ -64,6 +60,8 @@ bin/
 # Temporary Workspace Files
 *.txt
 *.sql
+# 例外：探针分发包里的终端说明是打包必需素材，必须入库（init.sql 已被跟踪，不受 *.sql 影响）
+!xdr-agent/packaging/README.txt
 BcryptTest.java
 generate_pw.py
 test_hash.py
@@ -74,3 +72,4 @@ check_api.py
 .agents/
 .context/
 artifacts/
+.tmp-run/

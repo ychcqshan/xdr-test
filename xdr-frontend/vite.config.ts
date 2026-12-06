@@ -19,8 +19,9 @@ export default defineConfig({
     },
   },
   build: {
-    // 构建产物直接输出到当前发布目录，保证发布包与源码同版本
-    outDir: '../xdr-release-v2.2.3/frontend',
+    // 构建产物直接输出到当前版本发布目录（约定：一次发布一个 xdr-release-vX.Y.Z 目录）
+    // 升版本时必须同步改这里 + .gitignore，避免把产物写进上一个版本目录
+    outDir: '../xdr-release-v2.3.0/frontend',
     emptyOutDir: true,
   },
 })

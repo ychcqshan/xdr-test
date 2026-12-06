@@ -345,3 +345,25 @@ INSERT IGNORE INTO policy (id, name, scope, target_id, content, version, status)
 ('policy-global-default', '终端安全默认策略', 'GLOBAL', NULL,
 '{"ransomware":{"enabled":true,"threshold":15,"actions":["ALERT"]},"usb":{"enabled":false,"mode":"READ_ONLY","scope":["DISK_DRIVE","CD_ROM"]},"commands":{"minLevel":"HIGH","rules":[{"name":"Mimikatz 执行","pattern":"mimikatz|sekurlsa","severity":"CRITICAL","action":"BLOCK"},{"name":"编码 PowerShell","pattern":"powershell.*-enc","severity":"HIGH","action":"ALERT"}]},"alert":{"minLevel":"MEDIUM"}}',
 1, 1);
+
+-- =============================================
+-- 应用账号授权（2026-12-06 补）
+-- 背景：容器镜像 entrypoint 默认创建 'root'@'%'（MYSQL_ROOT_HOST 未指定时即为 %），
+-- 但该账号可能历史上被单独授权过某个库；DROP DATABASE 不会清除 mysql.db 中的授权行，
+-- 于是会出现「xdr_asset 能写、xdr_threat 报 1142 INSERT command denied」的诡异现象。
+-- 这里对 7 个业务库统一补齐，避免新环境或恢复环境踩同一个坑。
+-- 前提：'root'@'%' 已存在（mysql:8.0 官方镜像默认创建）。
+-- 若报 1410 说明该环境没有这个账号，先手工创建再重跑本段：
+--   CREATE USER 'root'@'%' IDENTIFIED BY '<与 MYSQL_ROOT_PASSWORD 一致>';
+-- 注意：docker-entrypoint-initdb.d 只在数据目录为空时执行，已上线的库需手工执行本段。
+-- =============================================
+
+GRANT ALL PRIVILEGES ON xdr_auth.*       TO 'root'@'%';
+GRANT ALL PRIVILEGES ON xdr_asset.*      TO 'root'@'%';
+GRANT ALL PRIVILEGES ON xdr_baseline.*   TO 'root'@'%';
+GRANT ALL PRIVILEGES ON xdr_threat.*     TO 'root'@'%';
+GRANT ALL PRIVILEGES ON xdr_policy.*     TO 'root'@'%';
+GRANT ALL PRIVILEGES ON xdr_upgrade.*    TO 'root'@'%';
+GRANT ALL PRIVILEGES ON xdr_compliance.* TO 'root'@'%';
+
+FLUSH PRIVILEGES;

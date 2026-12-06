@@ -1,10 +1,78 @@
 import os
 import platform
+import re
 import psutil
 import subprocess
 from datetime import datetime
 from .base import BaseCollector
 from agent.core.procutil import run_text
+
+_ISO_PREFIX = re.compile(r'(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})')
+
+
+def normalize_event_time(raw: str) -> str:
+    """把 wevtutil 的 Date 字段归一化为本地时间的 ISO 字符串。
+
+    坑：`wevtutil /f:text` 输出的 Date 是**本地时间**，但常常带 .NET 的
+    7 位小数 + `Z` 后缀（如 2026-12-06T14:52:40.0120000Z）。直接透传给前端，
+    会被当成 UTC 再 +8 小时，登录审计时间就偏了。这里统一裁掉时区后缀。
+    """
+    if not raw:
+        return raw
+    m = _ISO_PREFIX.search(raw)
+    if m:
+        return '%sT%s' % (m.group(1), m.group(2))
+    return raw
+
+
+def parse_4624_text(text: str):
+    """解析 `wevtutil /f:text` 的 4624 文本输出。
+
+    注意：文本输出没有 TargetUserName/IpAddress 这类 ASCII 字段名，
+    而是本地化的“描述块”（新登录 / 网络信息），字段名随系统语言变化。
+    早期实现按 TargetUserName 找，导致账户名与源 IP 恒为空。
+    """
+    events = []
+    cur = None
+    section = ''
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+
+        if line.startswith('Event['):
+            if cur and (cur.get('loginTime') or cur.get('userName')):
+                events.append(cur)
+            cur = {'status': 'HISTORICAL'}
+            section = ''
+            continue
+
+        if cur is None:
+            continue
+
+        if line.startswith('Date:'):
+            cur['loginTime'] = normalize_event_time(line.split(':', 1)[1].strip())
+        elif line.startswith(('新登录', 'New Logon')):
+            section = 'logon'
+        elif line.startswith(('进程信息', 'Process Information')):
+            section = 'process'
+        elif line.startswith(('网络信息', 'Network Information')):
+            section = 'network'
+        elif section == 'logon' and ':' in line and (
+                '账户名称' in line or 'Account Name' in line):
+            # setdefault：网络账户名称 等字段排在后面，不能覆盖首个账户名称
+            cur.setdefault('userName', line.split(':', 1)[-1].strip())
+        elif section == 'network' and ':' in line and (
+                '源网络地址' in line or 'Source Network Address' in line):
+            value = line.split(':', 1)[-1].strip()
+            if value and value != '-':
+                cur['host'] = value
+
+    if cur and (cur.get('loginTime') or cur.get('userName')):
+        events.append(cur)
+
+    return events
 
 class ExtraCollector(BaseCollector):
     """
@@ -163,25 +231,7 @@ class ExtraCollector(BaseCollector):
             try:
                 cmd = 'wevtutil qe Security /q:"*[System[(EventID=4624)]]" /f:text /rd:true /c:10'
                 output = run_text(cmd, shell=True)
-                # 简单解析文本格式输出
-                current_event = {}
-                for line in output.splitlines():
-                    line = line.strip()
-                    if "Event[" in line: 
-                        if current_event: logins.append(current_event)
-                        current_event = {"status": "HISTORICAL"}
-                    elif "Date:" in line:
-                        dt_str = line.replace("Date:", "").strip()
-                        try:
-                            # 转换格式或直接保留
-                            current_event["loginTime"] = dt_str
-                        except: pass
-                    elif "TargetUserName:" in line:
-                        current_event["userName"] = line.split(":")[-1].strip()
-                    elif "IpAddress:" in line:
-                        current_event["host"] = line.split(":")[-1].strip()
-                if current_event and "userName" in current_event:
-                    logins.append(current_event)
+                logins.extend(parse_4624_text(output or ''))
             except Exception:
                 pass
         else:

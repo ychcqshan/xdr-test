@@ -35,7 +35,7 @@ from agent.collector.port_collector import PortCollector
 from agent.collector.extra_collectors import ExtraCollector
 from agent.collector.traffic_collector import TrafficCollector
 from agent.collector.forensic_collector import ForensicCollector
-from agent.comm.comm_manager import CommManager
+from agent.comm.comm_manager import CommManager, AGENT_VERSION
 from agent.core.incremental_manager import IncrementalManager
 from agent.comparator.baseline_reporter import BaselineReporter
 from agent.policy.policy_sync import PolicySync
@@ -265,11 +265,85 @@ def send_heartbeat():
         'memoryTotal': mem.total,
         'ipAddress': ip_addr,
         'macAddress': mac_addr,
-        'agentVersion': '2.1.0',
+        'agentVersion': AGENT_VERSION,
     }
     comm.heartbeat(data)
 
+def _popup_error(msg):
+    """collect-user 模式隐藏了控制台，错误必须用弹窗告诉用户"""
+    try:
+        import tkinter
+        from tkinter import messagebox
+        root = tkinter.Tk()
+        root.withdraw()
+        messagebox.showerror('XDR 终端登记', msg, parent=root)
+        root.destroy()
+    except Exception:
+        print('[-] ' + msg, file=sys.stderr)
+
+
+def run_collect_user():
+    """单独运行一次「终端登记」窗口（--collect-user）。
+
+    服务化后主进程以 SYSTEM 身份运行在会话 0，tkinter 界面弹不到用户桌面，
+    因此登记改由用户双击桌面快捷方式触发：本模式只读 config.yaml 与已注册令牌，
+    弹窗、上报，然后退出，不启动采集、心跳、看门狗等任何后台线程。
+    """
+    # 隐藏自带的控制台窗口，只留登记界面
+    if sys.platform == 'win32':
+        try:
+            import ctypes
+            hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+            if hwnd:
+                ctypes.windll.user32.ShowWindow(hwnd, 0)
+        except Exception:
+            pass
+
+    try:
+        load_config()
+    except Exception as e:
+        _popup_error('配置文件加载失败，请确认 config.yaml 与程序在同一目录。\n\n%s' % e)
+        return 2
+
+    from agent.core.config import get_agent_id
+    from agent.comm.comm_manager import CommManager
+    from agent.user_info.collector_gui import UserInfoCollectorGUI
+
+    agent_id = get_agent_id()
+    if not agent_id:
+        _popup_error('本终端尚未完成注册。\n\n请先运行 install-service.bat 安装服务，'
+                     '等待 1 分钟后（Agent 会自动注册）再打开本窗口。')
+        return 3
+
+    try:
+        comm = CommManager()
+    except Exception as e:
+        _popup_error('初始化通信失败。\n\n%s' % e)
+        return 4
+
+    # 优先走 UserInfoManager：先加密落本地库再上报，断网也不会白填一次
+    try:
+        from agent.user_info.manager import UserInfoManager
+        manager = UserInfoManager(comm)
+
+        def on_submit(data):
+            manager.save_and_report(data, block=True)
+    except Exception as e:
+        # 目录不可写时降级为直接上报（不落库）
+        logging.getLogger('xdr-agent').warning(f'本地存储不可用，改为直接上报: {e}')
+
+        def on_submit(data):
+            comm.post(f'/api/v1/assets/{agent_id}/asset-user', data, compress=False)
+
+    UserInfoCollectorGUI(on_submit).run()
+    return 0
+
+
 def main():
+    # 终端登记模式：独立进程，只弹窗上报，不进入常驻采集流程
+    if '--collect-user' in sys.argv:
+        sys.exit(run_collect_user())
+
     # baseline_reporter 必须在此声明：collect_and_report 读的是模块级变量，
     # 漏声明会让 main 里的赋值变成局部变量，上报器永远不会被调用（基线闭环静默失效）
     global logger, comm, collectors, incremental, traffic_collector, matcher, forensic_collector, watchdog, baseline_reporter
@@ -301,7 +375,9 @@ def main():
 
         # 启动自保护看门狗
         config_path = os.path.join(base_dir, "config.yaml")
-        watchdog = AgentWatchdog(config_path)
+        # 僵死阈值取 1.5 倍采集周期（至少 180s），否则采集间隔内必然误判"僵死"
+        collect_sec = get_int('collector.asset_interval', minimum=10)
+        watchdog = AgentWatchdog(config_path, stale_after=max(180, int(collect_sec * 1.5)))
         watchdog.start()
 
         # ====== 初始化通信（先于注册，用于换取 Agent JWT）======
@@ -357,15 +433,15 @@ def main():
             if not comm.register_agent():
                 logger.warning("凭证获取失败，将在请求返回 401 时自动重试")
 
-        # 4. 弹窗采集用户信息（新注册 或 本地无记录时触发）
-        if need_register:
-            logger.info("弹出用户信息采集窗口...")
-            try:
-                from agent.user_info.manager import UserInfoManager
-                user_mgr = UserInfoManager(comm)
-                user_mgr.check_and_collect()
-            except Exception as e:
-                logger.error(f"用户信息采集窗口弹出失败 (可能是无界面环境): {e}")
+        # 4. 用户信息采集：本地无记录时弹窗；有记录则启动时补报一次
+        #    注意：不能只在 need_register 时执行，否则已注册的终端永远不会补报，
+        #    首次上报一旦失败（断网/服务端异常）该终端的单位与使用人信息就永久缺失。
+        try:
+            from agent.user_info.manager import UserInfoManager
+            user_mgr = UserInfoManager(comm)
+            user_mgr.check_and_collect()
+        except Exception as e:
+            logger.error(f"用户信息采集窗口弹出失败 (可能是无界面环境): {e}")
         
         # 规则引擎 (可选加载)
         rules_path = os.path.join(base_dir, "agent/rules/attack_features.yaml")

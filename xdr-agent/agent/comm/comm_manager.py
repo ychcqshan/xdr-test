@@ -15,13 +15,15 @@ import requests
 
 from agent.core.config import (
     get_server_url, get_agent_id, get_agent_token, set_agent_token, set_agent_id,
-    get_int, get_bool, get_value,
+    get_int, get_bool, get_value, get_base_path,
 )
 
 logger = logging.getLogger('xdr-agent')
-DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'cache.db')
+# 必须用 get_base_path()：打包后 __file__ 指向 PyInstaller 的临时解压目录，
+# 补传缓存会随进程退出一起消失。
+DB_PATH = os.path.join(get_base_path(), 'cache.db')
 
-AGENT_VERSION = '2.2.1'
+AGENT_VERSION = '2.3.0'
 AUTH_RETRY_INTERVAL = 60  # 401 重注册最小间隔（秒）
 FLUSH_BATCH_SIZE = 100    # 单轮补传上限，避免长时间占用网络
 

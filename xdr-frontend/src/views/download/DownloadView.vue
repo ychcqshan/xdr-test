@@ -15,10 +15,10 @@
             </div>
             <div class="info">
               <h3 class="agent-title">Windows 探针 (x64)</h3>
-              <p class="agent-desc">支持 Windows 10/11, Windows Server 2016 及以上版本。内置自保护与内核级采集模块。</p>
+              <p class="agent-desc">支持 Windows 10/11, Windows Server 2016 及以上版本。压缩包内含配置文件、开机自启与故障重启安装脚本，双击 install-service.bat 即可完成部署。</p>
               <div class="meta">
                 <el-tag size="small" type="info">{{ agentVersion }}</el-tag>
-                <span class="size">约 25 MB</span>
+                <span class="size">约 23 MB</span>
               </div>
             </div>
           </div>
@@ -26,7 +26,7 @@
             <div class="actions">
               <el-button type="primary" class="elite-button" :loading="downloading === 'windows'" @click="downloadAgent('windows')">
                 <el-icon class="mr-1"><Download /></el-icon>
-                立即下载 (EXE)
+                立即下载 (ZIP)
               </el-button>
               <el-button class="elite-button secondary" @click="copyCommand('windows')">
                 复制下载命令
@@ -78,7 +78,7 @@ import { downloadAgentPackage } from '@/api/upgrade'
 const downloading = ref('')
 
 // 探针版本号：与 xdr-agent/agent/comm/comm_manager.py 的 AGENT_VERSION 保持一致
-const agentVersion = 'v2.2.1'
+const agentVersion = 'v2.3.0'
 
 /**
  * 走后端接口下载（带鉴权），不再依赖 nginx 静态目录。
@@ -97,7 +97,7 @@ const downloadAgent = async (os: 'windows' | 'linux') => {
       return
     }
 
-    const fileName = os === 'windows' ? 'xdr-agent-win.exe' : 'xdr-agent-linux.zip'
+    const fileName = os === 'windows' ? 'xdr-agent-win.zip' : 'xdr-agent-linux.zip'
     const blob = new Blob([res.data], { type: 'application/octet-stream' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -120,7 +120,7 @@ const copyCommand = (os: string) => {
   const base = window.location.origin
   const token = localStorage.getItem('accessToken') || '<登录后的Token>'
   const platform = os === 'windows' ? 'windows' : 'linux'
-  const fileName = os === 'windows' ? 'xdr-agent-win.exe' : 'xdr-agent-linux.zip'
+  const fileName = os === 'windows' ? 'xdr-agent-win.zip' : 'xdr-agent-linux.zip'
 
   const cmd = `curl -L -o ${fileName} "${base}/api/v1/upgrades/agent/${platform}" -H "Authorization: Bearer ${token}"`
 

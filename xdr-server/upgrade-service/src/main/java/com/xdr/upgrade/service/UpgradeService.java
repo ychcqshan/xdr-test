@@ -49,11 +49,14 @@ public class UpgradeService {
     /**
      * 探针下发：读取打包产物直接返回，前端不再依赖 nginx 的静态目录。
      * 文件缺失时给出明确路径提示，避免前端只看到 404。
+     *
+     * Windows 与 Linux 都下发 zip：只给 exe 的话终端侧还要自己找 config.yaml、
+     * 自己配开机自启，部署动作无法标准化；zip 内含配置、自启脚本与说明。
      */
     public Resource loadAgentPackage(String platform) {
         String name;
         if ("windows".equalsIgnoreCase(platform) || "win".equalsIgnoreCase(platform)) {
-            name = "xdr-agent-win.exe";
+            name = "xdr-agent-win.zip";
         } else if ("linux".equalsIgnoreCase(platform)) {
             name = "xdr-agent-linux.zip";
         } else {
@@ -63,13 +66,13 @@ public class UpgradeService {
         Path file = Paths.get(agentDir).toAbsolutePath().normalize().resolve(name);
         if (!Files.exists(file)) {
             throw new BusinessException("探针文件不存在: " + file
-                    + "，请先执行 PyInstaller 打包，或用 XDR_AGENT_DIR 指定产物目录");
+                    + "，请先执行 build_release.py 打包，或用 XDR_AGENT_DIR 指定产物目录");
         }
         return new FileSystemResource(file);
     }
 
     public String agentFileName(String platform) {
-        return "linux".equalsIgnoreCase(platform) ? "xdr-agent-linux.zip" : "xdr-agent-win.exe";
+        return "linux".equalsIgnoreCase(platform) ? "xdr-agent-linux.zip" : "xdr-agent-win.zip";
     }
 
     public List<UpgradePackage> listPackages() {
