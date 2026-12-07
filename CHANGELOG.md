@@ -2,6 +2,23 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.4.1（2026-12-07）修复刷新资产页 403，补充真实浏览器端到端脚本
+
+**刷新或直接打开 `/assets` 会 403**
+
+前端静态资源目录叫 `/assets`，资产列表页的 SPA 路由也叫 `/assets`，两者撞名。nginx 只有 `try_files $uri $uri/ /index.html` 时，请求 `/assets` 会被 301 到 `/assets/`，命中真实目录且无 index.html，最终 403 —— 表现是浏览器刷新资产页就白屏。
+
+- 新增 `location = /assets/`（精确）→ 直接返回 `index.html`
+- 新增 `location ^~ /assets/`（前缀）→ `try_files $uri /index.html`，静态 JS/CSS 仍按文件命中，其余回退给路由
+- 验证：`/assets` 301 → `/assets/` 200、`/assets/index-*.js` 200、`/assets/abc` 200
+- 已同步到 `xdr-release-v2.3.0/nginx.conf`，线上 `/etc/nginx/conf.d/default.conf` 已生效（备份 `.bak-20261207b`）
+
+**新增 `scripts/web_e2e.mjs`：真实浏览器端到端验证**
+
+CDP 驱动一个带 `--remote-debugging-port` 的独立 Chrome，覆盖登录、探针下载、令牌续期、九个页面巡检，采 `Browser.downloadProgress` 与 `Network.responseReceived` 做断言。线上实测 19/19 通过。
+
+已知：Chrome 158 的 `chrome://inspect` 「Allow remote debugging for this browser instance」只暴露受限通道（`/json/*` 全 404、WS 不回应），标准 CDP 客户端连不上，必须另起带端口的实例。
+
 ## v2.4.0（2026-12-07）探针下载改直链、登录凭证自动续期、修复网关白名单越权
 
 **探针下载：从 blob 改为一次性票据直链**
