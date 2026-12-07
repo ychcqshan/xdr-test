@@ -2,6 +2,17 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.4.2（2026-12-07）静态资源目录改名 static，从根上消除与 /assets 路由撞名
+
+v2.4.1 用两条 nginx 规则绕开了 `/assets` 目录与资产页路由的冲突，属于治标。这次改构建配置治本。
+
+- `xdr-frontend/vite.config.ts` 增加 `build.assetsDir: 'static'`，产物从 `assets/` 迁到 `static/`
+- 线上切换为原子操作：旧目录整体移到 `/root/assets-retired-151729` 保留回滚，新 `static/` 就位后再替换 `index.html`
+- nginx 的 `location = /assets/` 与 `location ^~ /assets/` 两条临时规则已撤除，恢复单条 `location /`，配置里只留说明性注释
+- 验证：`/`、`/assets`、`/assets/`、`/assets/{id}`、`/dashboard`、`/users`、`/static/index-*.js` 全部 200；`index.html` 引用的 js/css 与懒加载 chunk（DashboardView / asset / AppLayout）均 200
+
+**升级注意**：旧页面若仍缓存着改造前的 `index.html`，会去请求已删除的 `/assets/*.js`，浏览器会回退到 SPA 的 `index.html` 导致白屏，刷新一次即恢复。
+
 ## v2.4.1（2026-12-07）修复刷新资产页 403，补充真实浏览器端到端脚本
 
 **刷新或直接打开 `/assets` 会 403**
