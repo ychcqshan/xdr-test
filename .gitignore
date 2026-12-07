@@ -73,3 +73,7 @@ check_api.py
 .context/
 artifacts/
 .tmp-run/
+
+# 本地测试用的探针包，不入库
+test/*.exe
+test/*.zip

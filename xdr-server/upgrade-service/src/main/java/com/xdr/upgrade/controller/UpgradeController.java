@@ -59,6 +59,27 @@ public class UpgradeController {
         return ResponseEntity.ok().headers(headers).body(resource);
     }
 
+    /**
+     * 换取一次性下载票据（需管理端登录）。
+     * 前端把返回的 url 交给浏览器做原生下载，避免 22MB 先读进内存再保存。
+     */
+    @GetMapping("/agent/{platform}/ticket")
+    public ApiResponse<Map<String, Object>> agentDownloadTicket(@PathVariable String platform) {
+        return ApiResponse.ok(upgradeService.createAgentDownloadTicket(platform));
+    }
+
+    /** 凭票据下载（网关白名单，票据本身即凭证，5 分钟一次性） */
+    @GetMapping("/agent-download/{ticket}")
+    public ResponseEntity<Resource> downloadAgentByTicket(@PathVariable String ticket) {
+        UpgradeService.AgentDownload dl = upgradeService.consumeAgentTicket(ticket);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_OCTET_STREAM);
+        headers.setContentDisposition(ContentDisposition.attachment()
+                .filename(dl.fileName(), StandardCharsets.UTF_8)
+                .build());
+        return ResponseEntity.ok().headers(headers).body(dl.resource());
+    }
+
     @GetMapping("/packages/{id}/download")
     public ResponseEntity<Resource> downloadPackage(@PathVariable String id) {
         Resource resource = upgradeService.loadPackageFile(id);

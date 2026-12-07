@@ -2,6 +2,41 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.4.0（2026-12-07）探针下载改直链、登录凭证自动续期、修复网关白名单越权
+
+**探针下载：从 blob 改为一次性票据直链**
+
+旧实现是 axios 把 22MB 整包读进内存再生成 blob 存盘，公网要 60 多秒，这期间没有任何进度，用户看到的是"下完了才弹保存框"，中途刷新前功尽弃。
+
+- 新增 `GET /api/v1/upgrades/agent/{platform}/ticket`：管理端令牌换票据，24 字节 `SecureRandom`、5 分钟有效、一次性，顺手清理过期票据
+- 新增 `GET /api/v1/upgrades/agent-download/{ticket}`：凭票据下发文件，`exclude-paths` 放行（票据即凭证，JWT 不进 URL）
+- 前端改为 `a.href` 直链，浏览器接管下载：立即出进度、不占内存、断点续传可用；是否弹"另存为"由浏览器设置决定
+- 票据用后即删，重复使用返回「下载链接无效或已使用」，过期提示重新点击
+
+**登录凭证：把 refreshToken 接上**
+
+后端一直是 access 2h / refresh 7d / 登出拉黑 / 网关拒绝 refresh 访问业务接口，机制完整；但前端从未调用 `/auth/refresh`，401 直接 `localStorage.clear()` 跳登录页，结果每用满 2 小时必掉线。
+
+- `request.ts` 增加 401 自动续期：refreshToken 换新令牌后重放原请求，只重试一次
+- 并发请求共享同一个刷新 Promise，避免多请求同时刷新把令牌轮换掉
+- 刷新失败才清空并跳登录；刷新接口自身不走该逻辑，避免递归
+
+**安全：修复线上网关白名单越权**
+
+线上 `/root/xdr/backend/application.yml` 的 `exclude-paths` 停留在旧版，把 `/api/v1/assets/**` 与 `/api/v1/policies/**` 整段放开——不带任何凭证请求 `GET /api/v1/assets`、`GET /api/v1/policies` 均返回 200，资产与策略数据可被匿名读取。
+
+- 收紧为 `/api/v1/auth/login`、`/api/v1/auth/refresh`、`/api/v1/auth/agent/register`、`/api/v1/upgrades/agent-download/*`
+- Agent 上报路径改由 `isAgentOnlyPath` + Agent 令牌控制（v2.0.0 起探针已带 JWT，无需白名单）
+- 实测：assets / policies / alerts 未授权访问全部 401，首页 200
+- 注意该文件挂载到容器 `/app/application.yml`，与仓库 `resources/application.yml` 是两份，改动必须同时同步，否则会被下次重启覆盖或长期漂移
+
+**部署与验证**
+
+- 替换 `upgrade-service`、`api-gateway` 两个 jar（旧包备份 `*.jar.bak-20261207`），前端 assets 原子切换（旧目录 `/root/assets-before-ticket-*`）
+- 票据签发 200；直链下载 200 / 22,521,440 B / ZIP 头 `PK\x03\x04`；同一票据二次使用 400
+- 线上入口 `index-DhwshGvS.js`，下载页走 `/upgrades/agent/{platform}/ticket`，`createObjectURL` 已从产物中消失
+- 排障提示：若带令牌仍 401，先查 Redis `token:blacklist:*`——登出过的令牌会被拉黑 2 小时
+
 ## v2.3.1（2026-12-07）修复探针下载失败与下载中断
 
 v2.3.0 上线后做全站接口巡检，17 项里 2 项失败，都在探针下载，根因是两处独立问题。

@@ -73,7 +73,7 @@
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Download, Monitor, Platform } from '@element-plus/icons-vue'
-import { downloadAgentPackage } from '@/api/upgrade'
+import { getAgentDownloadTicket } from '@/api/upgrade'
 
 const downloading = ref('')
 
@@ -81,50 +81,29 @@ const downloading = ref('')
 const agentVersion = 'v2.3.0'
 
 /**
- * 走后端接口下载（带鉴权），不再依赖 nginx 静态目录。
- * 原先指向 /downloads/*.exe，本地与发布包都没有该目录，点击必然 404。
+ * 先换一次性票据，再把 URL 交给浏览器做原生下载。
+ *
+ * 旧做法是 axios 把整个包读成 blob 再存盘：22MB 公网要 60 多秒，
+ * 这期间页面没有任何下载进度，用户看到的是"下完了才弹保存框"，
+ * 中途刷新还会前功尽弃。改走直链后由浏览器接管，立即出进度、内存不占、
+ * 也顺带支持了浏览器的断点续传。
  */
-/** 从响应体里尽量取出后端 message：responseType=blob 时错误体也是 Blob，直接读拿不到 */
-const readErrorMessage = async (data: any, fallback: string): Promise<string> => {
-  if (!(data instanceof Blob)) return fallback
-  try {
-    const text = await data.text()
-    const body = JSON.parse(text || '{}')
-    return body.message || body.msg || fallback
-  } catch {
-    return fallback
-  }
-}
-
 const downloadAgent = async (os: 'windows' | 'linux') => {
   downloading.value = os
   try {
-    const res: any = await downloadAgentPackage(os)
-    // 以 Blob 自带的 MIME 为准：后端出错时返回 JSON，成功时是 octet-stream
-    const blob: Blob = res.data
-    const contentType = blob.type || res.headers?.['content-type'] || ''
+    const res: any = await getAgentDownloadTicket(os)
+    const url = res?.data?.url
+    if (!url) throw new Error('未获取到下载地址')
 
-    if (contentType.includes('json')) {
-      ElMessage.error(await readErrorMessage(blob, '探针文件不存在，请先打包'))
-      return
-    }
-
-    const fileName = os === 'windows' ? 'xdr-agent-win.zip' : 'xdr-agent-linux.zip'
-    const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = fileName
+    link.rel = 'noopener'
     document.body.appendChild(link)
     link.click()
     link.remove()
-    // 20MB+ 的文件同步 revoke 会让部分浏览器下载中断（表现为"失败-网络错误"），延迟回收
-    setTimeout(() => URL.revokeObjectURL(url), 120000)
-    ElMessage.success('探针已开始下载')
+    ElMessage.success('已开始下载，可在浏览器下载列表中查看进度')
   } catch (e: any) {
-    const status = e?.response?.status
-    const fallback = status ? `HTTP ${status}` : (e?.message || '网络异常')
-    const msg = await readErrorMessage(e?.response?.data, fallback)
-    ElMessage.error('下载失败：' + msg)
+    ElMessage.error('下载失败：' + (e?.message || '网络异常'))
   } finally {
     downloading.value = ''
   }

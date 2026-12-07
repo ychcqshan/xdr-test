@@ -36,12 +36,9 @@ export function getPendingUpgradeTask(agentId: string) {
 }
 
 /**
- * 探针下载：走后端接口而非静态目录，避免部署时漏配 nginx 导致 404
- * 返回二进制流，由调用方处理保存
+ * 探针下载：先换一次性票据，再把 URL 交给浏览器原生存盘。
+ * 不走 blob，大文件才有进度条与断点续传。
  */
-export function downloadAgentPackage(platform: 'windows' | 'linux') {
-    return request.get(`/upgrades/agent/${platform}`, {
-        responseType: 'blob',
-        timeout: 300000
-    })
+export function getAgentDownloadTicket(platform: 'windows' | 'linux') {
+    return request.get(`/upgrades/agent/${platform}/ticket`)
 }

@@ -22,11 +22,14 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @Service
@@ -35,6 +38,22 @@ public class UpgradeService {
 
     private final UpgradePackageMapper packageMapper;
     private final UpgradeTaskMapper taskMapper;
+
+    /** 下载票据有效期（秒）。够慢速网络点开，又不至于长期有效 */
+    private static final long TICKET_TTL_SECONDS = 300;
+
+    /**
+     * 一次性下载票据：ticket -> (平台, 过期时间)。
+     * 单实例部署，进程内保存即可；容器重启后票据失效，前端重新点一次就能拿新的。
+     */
+    private final Map<String, AgentTicket> agentTickets = new ConcurrentHashMap<>();
+
+    private record AgentTicket(String platform, long expireAt) {
+    }
+
+    /** 票据换来的文件描述 */
+    public record AgentDownload(Resource resource, String fileName) {
+    }
 
     @Value("${upgrade.upload-path:./upgrades}")
     private String uploadPath;
@@ -73,6 +92,53 @@ public class UpgradeService {
 
     public String agentFileName(String platform) {
         return "linux".equalsIgnoreCase(platform) ? "xdr-agent-linux.zip" : "xdr-agent-win.zip";
+    }
+
+    /**
+     * 生成一次性下载票据。
+     *
+     * 前端拿到的 URL 可以直接交给浏览器（a.href / location），走原生下载：
+     * 立即出进度条、不占内存、不依赖 JS 把整个包读进 blob，也不用把 JWT 拼进 URL。
+     * 鉴权发生在调用本方法时（管理端 JWT），票据本身 5 分钟、一次性。
+     */
+    public Map<String, Object> createAgentDownloadTicket(String platform) {
+        Resource file = loadAgentPackage(platform);
+
+        byte[] raw = new byte[24];
+        new SecureRandom().nextBytes(raw);
+        String ticket = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+
+        long now = System.currentTimeMillis();
+        long expireAt = now + TICKET_TTL_SECONDS * 1000;
+        agentTickets.put(ticket, new AgentTicket(platform, expireAt));
+        // 顺手清理过期票据，避免长期运行后 map 只增不减
+        agentTickets.entrySet().removeIf(e -> e.getValue().expireAt() < now);
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("url", "/api/v1/upgrades/agent-download/" + ticket);
+        body.put("file", agentFileName(platform));
+        body.put("expireSeconds", TICKET_TTL_SECONDS);
+        try {
+            body.put("size", file.contentLength());
+        } catch (IOException ignored) {
+            // 取不到大小不影响下载
+        }
+        return body;
+    }
+
+    /** 核销票据：一次性，取出即删 */
+    public AgentDownload consumeAgentTicket(String ticket) {
+        if (!StringUtils.hasText(ticket)) {
+            throw new BusinessException("下载链接无效");
+        }
+        AgentTicket t = agentTickets.remove(ticket);
+        if (t == null) {
+            throw new BusinessException("下载链接无效或已使用，请重新点击下载");
+        }
+        if (t.expireAt() < System.currentTimeMillis()) {
+            throw new BusinessException("下载链接已过期，请重新点击下载");
+        }
+        return new AgentDownload(loadAgentPackage(t.platform()), agentFileName(t.platform()));
     }
 
     public List<UpgradePackage> listPackages() {
