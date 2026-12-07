@@ -84,21 +84,32 @@ const agentVersion = 'v2.3.0'
  * 走后端接口下载（带鉴权），不再依赖 nginx 静态目录。
  * 原先指向 /downloads/*.exe，本地与发布包都没有该目录，点击必然 404。
  */
+/** 从响应体里尽量取出后端 message：responseType=blob 时错误体也是 Blob，直接读拿不到 */
+const readErrorMessage = async (data: any, fallback: string): Promise<string> => {
+  if (!(data instanceof Blob)) return fallback
+  try {
+    const text = await data.text()
+    const body = JSON.parse(text || '{}')
+    return body.message || body.msg || fallback
+  } catch {
+    return fallback
+  }
+}
+
 const downloadAgent = async (os: 'windows' | 'linux') => {
   downloading.value = os
   try {
     const res: any = await downloadAgentPackage(os)
-    const contentType = res.headers?.['content-type'] || ''
+    // 以 Blob 自带的 MIME 为准：后端出错时返回 JSON，成功时是 octet-stream
+    const blob: Blob = res.data
+    const contentType = blob.type || res.headers?.['content-type'] || ''
 
-    if (contentType.includes('application/json')) {
-      const text = await (res.data as Blob).text()
-      const err = JSON.parse(text || '{}')
-      ElMessage.error(err.message || '探针文件不存在，请先打包')
+    if (contentType.includes('json')) {
+      ElMessage.error(await readErrorMessage(blob, '探针文件不存在，请先打包'))
       return
     }
 
     const fileName = os === 'windows' ? 'xdr-agent-win.zip' : 'xdr-agent-linux.zip'
-    const blob = new Blob([res.data], { type: 'application/octet-stream' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
@@ -106,10 +117,14 @@ const downloadAgent = async (os: 'windows' | 'linux') => {
     document.body.appendChild(link)
     link.click()
     link.remove()
-    URL.revokeObjectURL(url)
+    // 20MB+ 的文件同步 revoke 会让部分浏览器下载中断（表现为"失败-网络错误"），延迟回收
+    setTimeout(() => URL.revokeObjectURL(url), 120000)
     ElMessage.success('探针已开始下载')
   } catch (e: any) {
-    ElMessage.error('下载失败：' + (e?.message || '网络异常'))
+    const status = e?.response?.status
+    const fallback = status ? `HTTP ${status}` : (e?.message || '网络异常')
+    const msg = await readErrorMessage(e?.response?.data, fallback)
+    ElMessage.error('下载失败：' + msg)
   } finally {
     downloading.value = ''
   }

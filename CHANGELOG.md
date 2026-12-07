@@ -2,6 +2,38 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.3.1（2026-12-07）修复探针下载失败与下载中断
+
+v2.3.0 上线后做全站接口巡检，17 项里 2 项失败，都在探针下载，根因是两处独立问题。
+
+**线上下载 400：部署目录错位**
+
+`GET /api/v1/upgrades/agent/windows` 返回 `探针文件不存在: /app/agent-dist/xdr-agent-win.zip`。容器把宿主 `/root/xdr/agent` 挂到 `/app/agent-dist`，而 v2.3.0 的 zip 没有同步到该目录（`agent-dist` 是 v2.2.3 时期沿用的挂载点），容器内目录为空。
+
+- 补入 `xdr-agent-win.zip`（22,521,440 B，md5 `b2d54568…`），容器内立即可见，无需重启
+- 该目录是绑定挂载，**后续每次换包都要同时更新宿主 `/root/xdr/agent/`**，否则页面报错只在下载时暴露
+- Linux 包仍未提供，接口按设计返回 400 与打包提示，页面文案已标注"需单独打包"
+
+**前端下载中断：错误文案丢失 + URL 过早回收**
+
+- 原代码 `link.click()` 之后同步 `URL.revokeObjectURL(url)`。实测公网拉 22MB 需 63 秒，这段时间内 URL 已被回收，Chrome/Safari 会直接中断下载并提示"失败 - 网络错误"→ 改为 120 秒后回收
+- `responseType: 'blob'` 时失败响应体也是 Blob，原 `catch` 分支读不到 message，只会显示"网络错误"→ 新增 `readErrorMessage` 解析 Blob 内 JSON，可直接看到后端原因
+- 去掉 `new Blob([res.data])` 的二次拷贝（22MB 内存翻倍）
+- 构建产物 `index-CWcVSXjr.js` / `DownloadView-BPNVcRNt.js` 已切到线上，旧 assets 备份在 `/root/assets-old-120846`
+
+**新增巡检工具**
+
+- `scripts/web_api_check.py`：用管理端令牌跑 17 项只读检查（资产/告警/基线/合规/策略/升级/用户 + 下载专项），下载项校验 ZIP 魔数与字节数，失败打印后端原始响应
+- `scripts/web_probe.mjs`：基于 CDP 的真实浏览器巡检（登录、逐页截图、收集 4xx 与 JS 异常、验证下载落盘）。本机浏览器网络沙箱受限未能跑通，代码保留，环境放开即可用
+
+**验证**
+
+- 巡检 16/17 通过（唯一失败项为 Linux 包未提供，属预期）
+- 端到端下载：`200`、22,521,440 字节、ZIP 头 `PK\x03\x04`、md5 与发布包一致
+- 线上入口指向 `index-CWcVSXjr.js`，下载页 chunk 内含 `setTimeout(()=>URL.revokeObjectURL(r),12e4)`
+
+探针二进制未变更，`AGENT_VERSION` 仍为 `2.3.0`。
+
 ## v2.3.0（2026-12-06）探针改为 zip 分发，内置开机自启与故障重启
 
 下载中心原来只下发一个 `xdr-agent-win.exe`，终端侧拿到后还得自己找 `config.yaml`、自己想办法做开机自启，部署动作完全无法标准化，现场很容易出现"exe 拷出来单独跑，配置没带过去"的情况。
