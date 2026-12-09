@@ -2,6 +2,19 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.5.0（2026-12-09）发布包重新基线到 xdr-release-v2.5.0
+
+此前 v2.4.0 - v2.4.2 只有代码提交，前端产物仍在往 `xdr-release-v2.3.0/` 里写，后端 jar 更是 12/3 的旧包（不含票据下载与网关白名单改动）。这版把发布包重新对齐到当前代码，作为后续迭代的基线。
+
+- 新建 `xdr-release-v2.5.0/`，`xdr-frontend/vite.config.ts` 的 `build.outDir` 指向新目录；`.gitignore` 的 `xdr-release-v*/` 通配已覆盖，无需再补规则
+- 后端 `mvn clean install -DskipTests` 重打 8 个服务 jar（1 分 11 秒，BUILD SUCCESS），校验结果：`api-gateway` 的 `exclude-paths` 已含 `/api/v1/upgrades/agent-download/*`，`upgrade-service` 含 `AgentTicket` / `AgentDownload` 内部类
+- 前端 `npm run build` 产物落到 `xdr-release-v2.5.0/frontend/`，静态资源目录为 `static/`，共 30 秒
+- 探针包无代码变更（`git log -- xdr-agent/` 最新一次仍是 v2.3.0），直接复用 `xdr-agent-win.zip`，SHA-256 与上版一致，终端无需重装
+- `部署说明.md` 版本头与路径更新为 v2.5.0，新增本版变化段，写明网关 `exclude-paths` 必须放行 `agent-download`、宿主机挂载的 `application.yml` 需同步、旧 `index.html` 缓存会导致一次白屏
+- `deploy.sh`、`nginx.conf`、`backend/docker-compose.yml`、`backend/init-sql/` 从上一版沿用（v2.4.x 无 DDL 与编排变更）
+
+**验证建议**：部署后按 `scripts/web_api_check.py` 跑一遍接口巡检，重点看探针下载项的 ZIP 魔数与非零字节数；再用真实浏览器确认 `/assets` 刷新 200、下载出现原生进度。
+
 ## v2.4.3（2026-12-09）补齐服务注册/远程升级/基线审计报告与三模块改进设计
 
 这一版只有文档，没有代码改动，目的是把前几次上线过程中口头讨论的结论固定下来，避免后续排期靠记忆。
