@@ -2,6 +2,19 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.4.3（2026-12-09）补齐服务注册/远程升级/基线审计报告与三模块改进设计
+
+这一版只有文档，没有代码改动，目的是把前几次上线过程中口头讨论的结论固定下来，避免后续排期靠记忆。
+
+- `docs/audit_agent_upgrade_baseline_20261209.md`（443 行）：从架构师与安全运营视角审计三块
+  - 服务注册：打包阶段把 `agent_id` 置空 + 安装脚本 `Copy-Item -Force` 覆盖 `config.yaml`，重装即变新资产（P0）；计划任务 `RestartOnFailure` 只在非零退出码触发，`taskkill /F`（0x41306）不会被拉起；安装目录授予 Users=Modify 可本地提权替换 exe
+  - Win7：exe 内嵌 `python312.dll` 且依赖 `PathCch*` / `api-ms-win-core-path-l1-1-0.dll`，打 KB2999226 也无效；4688 在 Win7 无 `CommandLine`，命令审计降级
+  - 远程升级：服务端票据/任务/包管理齐备，但 Agent 端无 `UPGRADE` 指令分支、不轮询 upgrades 任务，网关未放行，线上 0 包 0 任务；且校验和由服务端自算、包无签名，服务端失守即全网 RCE
+  - 基线：线上 0 条记录，PROCESS 项比对键带 pid 导致每轮恒判 `modified`
+- `docs/design_baseline_policy_compliance_v1.md`（351 行）：基线模板化、策略下发与合规映射的目标态设计，含数据模型、比对键规则、下发回执与合规证据链
+
+**结论**：P0 三项（config 覆盖保护、icacls 收紧、计划任务补 TimeTrigger 守护）尚未修改，列入 v2.5.x 实施项；远程升级 4 件事与包签名约 3.5 天工作量。
+
 ## v2.4.2（2026-12-07）静态资源目录改名 static，从根上消除与 /assets 路由撞名
 
 v2.4.1 用两条 nginx 规则绕开了 `/assets` 目录与资产页路由的冲突，属于治标。这次改构建配置治本。
