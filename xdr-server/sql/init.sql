@@ -346,7 +346,7 @@ CREATE TABLE IF NOT EXISTS chat_session (
     bound_id VARCHAR(64),
     bound_label VARCHAR(200),
     message_count INT NOT NULL DEFAULT 0,
-    last_active_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_active_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     deleted INT NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -362,15 +362,20 @@ CREATE TABLE IF NOT EXISTS chat_message (
     agent_role VARCHAR(32) COMMENT '回答角色，user 消息为空',
     content TEXT COMMENT '结论（一句话）',
     answer LONGTEXT COMMENT '正文段落',
-    payload LONGTEXT COMMENT 'JSON: evidence[], actions[], steps[], confidence, mode',
+    payload LONGTEXT COMMENT 'JSON: evidence[], actions[], steps[], confidence, mode, followUps',
     intent VARCHAR(32),
     mode VARCHAR(16) NOT NULL DEFAULT 'rule' COMMENT 'rule/hybrid',
     duration_ms INT DEFAULT 0,
     deleted INT NOT NULL DEFAULT 0,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '毫秒精度：同一轮问答的两条消息必须能分出先后',
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     INDEX idx_session_time (session_id, created_at)
 );
+
+-- 存量库升级：DATETIME 只有秒精度，同一轮的用户消息与回答会落到同一秒，
+-- 列表按时间排序时会出现"回答排在自己问题前面"。这里补成毫秒精度，可重复执行。
+ALTER TABLE chat_message MODIFY created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3);
+ALTER TABLE chat_message MODIFY updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3);
 
 -- Skill 启停（按用户维度，不影响其他人）
 CREATE TABLE IF NOT EXISTS insight_skill_pref (

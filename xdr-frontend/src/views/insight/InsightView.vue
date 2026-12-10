@@ -32,17 +32,28 @@
           @click="openSession(s.id)"
         >
           <div class="sess-top">
-            <span class="sess-title">{{ s.title }}</span>
-            <el-popconfirm
-              title="删除该会话？消息会保留在审计库"
-              confirm-button-text="删除"
-              cancel-button-text="取消"
-              @confirm="removeSession(s.id)"
-            >
-              <template #reference>
-                <span class="sess-del" @click.stop>×</span>
-              </template>
-            </el-popconfirm>
+            <span class="persp-dot" :class="rolePerspective(s.agentRole)"></span>
+            <span class="sess-title" :title="s.title">{{ s.title }}</span>
+            <span class="sess-tools">
+              <el-tooltip content="重命名" placement="top" :show-after="300">
+                <span class="sess-tool" @click.stop="renameSession(s)">
+                  <el-icon><EditPen /></el-icon>
+                </span>
+              </el-tooltip>
+              <el-popconfirm
+                title="删除该会话？消息会保留在审计库"
+                confirm-button-text="删除"
+                cancel-button-text="取消"
+                width="220"
+                @confirm="removeSession(s.id)"
+              >
+                <template #reference>
+                  <span class="sess-tool del" @click.stop>
+                    <el-icon><Delete /></el-icon>
+                  </span>
+                </template>
+              </el-popconfirm>
+            </span>
           </div>
           <div class="sess-meta">
             <span class="role-tag">{{ roleName(s.agentRole) }}</span>
@@ -58,19 +69,30 @@
           <p class="hint">输入一个问题会自动创建</p>
         </div>
       </div>
+
+      <div class="sess-foot">
+        <span>{{ sessions.length }} 个会话 · 保留 30 天</span>
+      </div>
     </aside>
 
     <!-- ============ 中：对话区 ============ -->
     <main class="pane chat">
       <div class="chat-head">
         <div class="ch-left">
-          <h3>{{ currentSession?.title || '新的分析会话' }}</h3>
+          <h3 :title="currentSession?.title || '新的分析会话'">
+            {{ currentSession?.title || '新的分析会话' }}
+          </h3>
           <div class="ch-sub">
+            <span class="persp-badge" :class="currentRole.perspective">
+              {{ currentPerspectiveName }}
+            </span>
             <span class="role-badge">{{ currentRoleName }}</span>
             <span v-if="boundLabel" class="bound-badge">
               <el-icon><Link /></el-icon> {{ boundLabel }}
             </span>
-            <span class="mode-badge" :title="modeTip">规则模式</span>
+            <el-tooltip :content="modeTip" placement="bottom">
+              <span class="mode-badge">规则模式</span>
+            </el-tooltip>
           </div>
         </div>
         <div class="ch-right">
@@ -80,141 +102,220 @@
         </div>
       </div>
 
-      <div class="chat-body" ref="bodyRef">
+      <div class="chat-body" ref="bodyRef" @scroll="onScroll">
         <!-- 欢迎态 -->
         <div v-if="!messages.length && !sending" class="welcome">
-          <div class="welcome-title">从哪开始？</div>
-          <p class="welcome-sub">
-            我不做自由聊天：每条回答都固定给出「结论 · 依据 · 动作」，并列出实际执行的查询。
-            所有处置动作只提方案，执行需人工确认。
-          </p>
+          <div class="welcome-kicker">{{ currentPerspectiveName }} · {{ currentRoleName }}</div>
+          <div class="welcome-title">{{ welcomeTitle }}</div>
+          <p class="welcome-sub">{{ welcomeSub }}</p>
+
           <div class="sugs">
             <button v-for="q in currentRole.suggestions" :key="q" class="sug" @click="send(q)">
-              {{ q }}
+              <span class="sug-icon"><el-icon><ArrowRight /></el-icon></span>
+              <span>{{ q }}</span>
             </button>
           </div>
-          <div class="welcome-tip">
-            <el-icon><InfoFilled /></el-icon>
-            当前角色：{{ currentRoleName }}。{{ currentRole.scope }}
+
+          <div class="welcome-grid">
+            <div class="wg-item">
+              <div class="wg-title">为什么有视角之分</div>
+              <div class="wg-text">
+                管理视角算影响面、工作量、决策项与汇报口径；运营视角给复核入口、验证方式与操作顺序。
+                事实层完全共用，不会出现两套数字。
+              </div>
+            </div>
+            <div class="wg-item">
+              <div class="wg-title">回答为什么这么长</div>
+              <div class="wg-text">
+                每条回答固定四段：结论 · 依据 · 动作 · 执行过程。依据里写清数据来源与查询接口，可以逐条复核。
+              </div>
+            </div>
           </div>
         </div>
 
         <!-- 消息流 -->
-        <div v-for="m in messages" :key="m.id" class="msg" :class="m.role">
-          <template v-if="m.role === 'user'">
-            <div class="bubble-user">{{ m.content }}</div>
-          </template>
+        <template v-for="(m, i) in messages" :key="m.id">
+          <div v-if="showTimeDivider(i)" class="time-divider">{{ shortTime(m.createdAt) }}</div>
 
-          <template v-else>
-            <div class="answer">
-              <div class="ans-head">
-                <span class="conf" :class="confClass(m.confidence)">
-                  置信度 {{ m.confidence ?? 0 }}%
-                </span>
-                <span class="tag-intent">{{ intentLabel(m.intent) }}</span>
-                <span class="tag-role">{{ roleName(m.agentRole) }}</span>
-                <span class="ans-dur">{{ m.durationMs ?? 0 }} ms</span>
-              </div>
+          <div class="msg" :class="m.role">
+            <template v-if="m.role === 'user'">
+              <div class="bubble-user">{{ m.content }}</div>
+            </template>
 
-              <div class="ans-conclusion">{{ m.content }}</div>
-              <div class="ans-body" v-html="mdToHtml(m.answer || '')"></div>
-
-              <!-- 执行过程（可折叠） -->
-              <details class="steps" v-if="m.steps && m.steps.length">
-                <summary>
-                  执行过程 · {{ m.steps.length }} 步
-                  <span class="steps-sum">全部为预置只读查询</span>
-                </summary>
-                <div class="step" v-for="st in m.steps" :key="st.seq">
-                  <span class="step-seq">{{ st.seq }}</span>
-                  <span class="step-label">{{ st.label }}</span>
-                  <code class="step-ref">{{ st.queryRef }}</code>
-                  <span class="step-status" :class="st.status">{{ stepText(st.status) }}</span>
-                  <span class="step-cost">{{ st.costMs }}ms</span>
+            <template v-else>
+              <div class="answer">
+                <div class="ans-head">
+                  <span class="ans-avatar" :class="rolePerspective(m.agentRole)">
+                    {{ roleName(m.agentRole).slice(0, 2) }}
+                  </span>
+                  <span class="ans-role">{{ roleName(m.agentRole) }}</span>
+                  <span class="conf" :class="confClass(m.confidence)" :title="'置信度 ' + (m.confidence ?? 0) + '%'">
+                    置信 {{ m.confidence ?? 0 }}%
+                  </span>
+                  <span class="tag-intent">{{ intentLabel(m.intent) }}</span>
+                  <span class="ans-dur">{{ m.durationMs ?? 0 }} ms</span>
+                  <span class="ans-tools">
+                    <el-tooltip content="复制回答" placement="top" :show-after="300">
+                      <span class="ans-tool" @click="copyMessage(m)">
+                        <el-icon><DocumentCopy /></el-icon>
+                      </span>
+                    </el-tooltip>
+                  </span>
                 </div>
-              </details>
 
-              <!-- 依据 -->
-              <div class="ev-block" v-if="m.evidence && m.evidence.length">
-                <div class="block-title">依据</div>
-                <div class="ev" v-for="(e, i) in m.evidence" :key="i" :class="e.status">
-                  <span class="ev-dot"></span>
-                  <div class="ev-main">
-                    <div class="ev-title">
-                      {{ e.title }}
-                      <span class="ev-src">{{ e.source }} · {{ e.queryRef }} · {{ e.time }}</span>
+                <div class="ans-conclusion">{{ m.content }}</div>
+                <div class="ans-body" v-html="mdToHtml(m.answer || '')"></div>
+
+                <!-- 依据 -->
+                <details class="ev-block" v-if="m.evidence && m.evidence.length" :open="m.evidence.length <= 3">
+                  <summary>
+                    依据 · {{ m.evidence.length }} 条
+                    <span class="sum-hint">数据来源与查询接口可逐条复核</span>
+                  </summary>
+                  <div class="ev" v-for="(e, ei) in m.evidence" :key="ei" :class="e.status">
+                    <span class="ev-dot"></span>
+                    <div class="ev-main">
+                      <div class="ev-title">
+                        {{ e.title }}
+                        <span class="ev-src">{{ e.source }} · {{ e.queryRef }}</span>
+                      </div>
+                      <div class="ev-detail">{{ e.detail }}</div>
                     </div>
-                    <div class="ev-detail">{{ e.detail }}</div>
+                    <span class="ev-hits" v-if="e.hits > 0">{{ e.hits }}</span>
                   </div>
-                  <span class="ev-hits" v-if="e.hits > 0">{{ e.hits }}</span>
-                </div>
-              </div>
+                </details>
 
-              <!-- 动作 -->
-              <div class="act-block" v-if="m.actions && m.actions.length">
-                <div class="block-title">待确认动作</div>
-                <div class="acts">
-                  <button
-                    v-for="a in m.actions"
-                    :key="a.id"
-                    class="act"
-                    @click="confirmAction(a)"
-                  >
-                    <span class="act-label">{{ a.label }}</span>
-                    <span class="act-risk" :class="a.risk">{{ a.risk }}风险</span>
-                  </button>
+                <!-- 动作 -->
+                <div class="act-block" v-if="m.actions && m.actions.length">
+                  <div class="block-title">待确认动作</div>
+                  <div class="acts">
+                    <button v-for="a in m.actions" :key="a.id" class="act" @click="confirmAction(a)">
+                      <span class="act-label">{{ a.label }}</span>
+                      <span class="act-risk" :class="a.risk">{{ a.risk }}风险</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 执行过程 -->
+                <details class="steps" v-if="m.steps && m.steps.length">
+                  <summary>
+                    执行过程 · {{ m.steps.length }} 步
+                    <span class="sum-hint">全部为预置只读查询</span>
+                  </summary>
+                  <div class="step" v-for="st in m.steps" :key="st.seq">
+                    <span class="step-seq">{{ st.seq }}</span>
+                    <span class="step-label">{{ st.label }}</span>
+                    <code class="step-ref">{{ st.queryRef }}</code>
+                    <span class="step-status" :class="st.status">{{ stepText(st.status) }}</span>
+                    <span class="step-cost">{{ st.costMs }}ms</span>
+                  </div>
+                </details>
+
+                <!-- 追问建议（仅最后一条） -->
+                <div class="fu-block" v-if="i === messages.length - 1 && m.followUps && m.followUps.length">
+                  <span class="fu-label">继续问</span>
+                  <button v-for="q in m.followUps" :key="q" class="fu" @click="send(q)">{{ q }}</button>
                 </div>
               </div>
-            </div>
-          </template>
-        </div>
+            </template>
+          </div>
+        </template>
 
         <!-- 生成中 -->
         <div v-if="sending" class="msg assistant">
           <div class="answer thinking">
             <span class="pulse"></span>
-            正在执行预置查询并装配依据…
+            <div class="think-main">
+              <div class="think-title">{{ thinkingText }}</div>
+              <div class="think-sub">已用时 {{ elapsed }}s · 全部为只读查询，不产生任何变更</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 失败态：给出去向，不留白屏 -->
+        <div v-if="errorText" class="err-card">
+          <div class="err-title">这一轮没答上来</div>
+          <div class="err-text">{{ errorText }}</div>
+          <div class="err-acts">
+            <el-button size="small" @click="retry">重试</el-button>
+            <el-button size="small" text @click="errorText = ''">忽略</el-button>
           </div>
         </div>
       </div>
 
+      <transition name="fade">
+        <div v-if="!atBottom && messages.length" class="fab" @click="scrollBottom(true)">
+          <el-icon><ArrowDown /></el-icon>
+        </div>
+      </transition>
+
       <!-- 输入区 -->
       <div class="chat-foot">
-        <div class="chips" v-if="enabledSkills.length">
+        <div class="ctx-chips" v-if="boundLabel || enabledSkills.length">
+          <span v-if="boundLabel" class="chip bound">
+            <el-icon><Link /></el-icon>{{ boundLabel }}
+            <span class="chip-x" title="解除绑定" @click.stop="clearBound">×</span>
+          </span>
           <span class="chip" v-for="sk in enabledSkills" :key="sk.id">
             {{ sk.name }}
-            <i @click="switchSkill(sk, false)">×</i>
           </span>
         </div>
-        <div class="input-wrap">
+        <div class="input-box" :class="{ focus: inputFocus }">
           <el-input
             v-model="draft"
             type="textarea"
-            :rows="2"
+            :autosize="{ minRows: 1, maxRows: 6 }"
             resize="none"
-            placeholder="问点什么，例如：这台终端最近有没有可疑外联？"
+            :placeholder="inputPlaceholder"
+            @focus="inputFocus = true"
+            @blur="inputFocus = false"
             @keydown.enter.exact.prevent="onEnter"
           />
-          <el-button
-            type="primary"
-            class="send-btn"
-            :loading="sending"
-            :disabled="!draft.trim()"
-            @click="send()"
-          >
-            发送
-          </el-button>
+          <div class="input-actions">
+            <span class="input-hint">Enter 发送 · Shift + Enter 换行</span>
+            <el-button
+              type="primary"
+              class="send-btn"
+              :loading="sending"
+              :disabled="!draft.trim()"
+              @click="send()"
+            >
+              发送
+            </el-button>
+          </div>
         </div>
-        <div class="foot-hint">Enter 发送 · Shift + Enter 换行 · 动作需人工确认后才执行</div>
+        <div class="foot-hint">
+          结论由现网只读查询装配，置信度低于 60% 请人工复核；处置动作仅提方案，执行需人工确认。
+        </div>
       </div>
     </main>
 
-    <!-- ============ 右：角色 / 上下文 / Skill ============ -->
+    <!-- ============ 右：视角 / 角色 / 上下文 ============ -->
     <aside class="pane side">
       <div class="side-block">
-        <div class="side-title">智能体</div>
+        <div class="side-title">选择视角</div>
+        <div class="persp-switch">
+          <button
+            v-for="p in perspectives"
+            :key="p.id"
+            class="persp-btn"
+            :class="{ on: p.id === perspective }"
+            @click="switchPerspective(p.id)"
+          >
+            <span class="pb-name">{{ p.name }}</span>
+            <span class="pb-aud">{{ p.audience }}</span>
+          </button>
+        </div>
+        <div class="persp-desc">{{ currentPerspectiveVo?.desc }}</div>
+      </div>
+
+      <div class="side-block">
+        <div class="side-title">
+          智能体
+          <span class="muted">{{ perspectiveRoles.length }} 个</span>
+        </div>
         <div
-          v-for="r in roles"
+          v-for="r in perspectiveRoles"
           :key="r.id"
           class="role-card"
           :class="{ on: r.id === currentRoleId }"
@@ -225,6 +326,21 @@
             <span class="rc-check" v-if="r.id === currentRoleId">✓</span>
           </div>
           <div class="rc-tag">{{ r.tagline }}</div>
+        </div>
+
+        <div class="role-detail">
+          <div class="rd-row">
+            <span class="rd-k">给谁看</span>
+            <span class="rd-v">{{ currentRole.audience }}</span>
+          </div>
+          <div class="rd-row">
+            <span class="rd-k">回答什么</span>
+            <span class="rd-v">{{ currentRole.scope }}</span>
+          </div>
+          <div class="rd-row">
+            <span class="rd-k">不回答</span>
+            <span class="rd-v muted">{{ currentRole.forbidden }}</span>
+          </div>
         </div>
       </div>
 
@@ -242,23 +358,26 @@
           <span>数据范围</span>
           <b class="muted">{{ boundLabel ? '该终端 + 全网对照' : '仅全网聚合' }}</b>
         </div>
+        <div class="ctx-row">
+          <span>多轮记忆</span>
+          <b class="muted">沿用上一轮意图</b>
+        </div>
         <el-button text size="small" class="ctx-btn" @click="openBindDialog">
           更换关联对象
         </el-button>
       </div>
 
-      <div class="side-block grow">
-        <div class="side-title">
-          Skill
-          <span class="muted">{{ enabledSkills.length }} / {{ skills.length }}</span>
-        </div>
+      <details class="side-block sk-fold">
+        <summary class="side-title">
+          查询能力（Skill）
+          <span class="muted">{{ enabledSkills.length }} / {{ skills.length }} 启用 · 只读</span>
+        </summary>
         <div class="sk" v-for="sk in skills" :key="sk.id">
           <div class="sk-main">
             <div class="sk-name">
               {{ sk.name }}
               <span class="perm" :class="sk.permission">{{ permText(sk.permission) }}</span>
             </div>
-            <div class="sk-desc">{{ sk.desc }}</div>
             <div class="sk-ref">{{ sk.queryRef }}</div>
           </div>
           <el-switch
@@ -267,30 +386,58 @@
             @change="(v: any) => switchSkill(sk, !!v)"
           />
         </div>
-      </div>
+        <div class="sk-tip">本轮仅启用只读查询，扩展 Skill 注册在下一阶段接入。</div>
+      </details>
     </aside>
 
     <!-- 关联对象对话框 -->
-    <el-dialog v-model="bindVisible" title="关联对象" width="460px" class="elite-dialog">
-      <el-form label-position="top" class="elite-form">
-        <el-form-item label="对象类型">
-          <el-select v-model="bindForm.type" placeholder="选择类型" style="width: 100%">
-            <el-option label="终端（AGENT）" value="AGENT" />
-            <el-option label="告警（ALERT）" value="ALERT" />
-            <el-option label="基线（BASELINE）" value="BASELINE" />
-            <el-option label="不绑定" value="" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="对象 ID" v-if="bindForm.type">
-          <el-input v-model="bindForm.id" placeholder="例如 AGENT-8F2A1C（可从资产页复制）" />
-        </el-form-item>
-        <el-form-item label="显示名称（可选）" v-if="bindForm.type">
-          <el-input v-model="bindForm.label" placeholder="例如 研发-张三-PC" />
-        </el-form-item>
-      </el-form>
+    <el-dialog v-model="bindVisible" title="关联对象" width="520px" class="elite-dialog" append-to-body>
       <div class="bind-tip">
-        绑定后，回答会针对该对象取数；未绑定时只做全网聚合，并明确说明"无法出具单机结论"。
+        绑定后回答会针对该对象取数；未绑定时只做全网聚合，并明确说明「无法出具单机结论」。
       </div>
+      <el-form label-position="top" class="elite-form" style="margin-top: 12px">
+        <el-form-item label="对象类型">
+          <el-radio-group v-model="bindForm.type">
+            <el-radio-button value="AGENT">终端</el-radio-button>
+            <el-radio-button value="">不绑定（全网口径）</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+
+        <template v-if="bindForm.type === 'AGENT'">
+          <el-form-item label="选择终端">
+            <el-select
+              v-model="bindForm.id"
+              filterable
+              remote
+              clearable
+              reserve-keyword
+              placeholder="输入主机名或 IP 搜索"
+              :remote-method="searchTargets"
+              :loading="targetLoading"
+              style="width: 100%"
+              @change="onTargetChange"
+            >
+              <el-option
+                v-for="t in targetOptions"
+                :key="t.agentId"
+                :label="`${t.hostname || t.agentId} · ${t.ipAddress || '—'}`"
+                :value="t.agentId"
+              >
+                <div class="tgt-opt">
+                  <span class="tgt-name">{{ t.hostname || t.agentId }}</span>
+                  <span class="tgt-meta">{{ t.ipAddress || '—' }} · {{ t.osType }} {{ t.osVersion }}</span>
+                  <span class="tgt-status" :class="t.status === 'ONLINE' ? 'on' : 'off'">
+                    {{ t.status === 'ONLINE' ? '在线' : '离线' }}
+                  </span>
+                </div>
+              </el-option>
+            </el-select>
+          </el-form-item>
+          <el-form-item label="显示名称（可选）">
+            <el-input v-model="bindForm.label" placeholder="例如 研发-张三-PC" />
+          </el-form-item>
+        </template>
+      </el-form>
       <template #footer>
         <el-button @click="bindVisible = false">取消</el-button>
         <el-button type="primary" @click="applyBind">确定</el-button>
@@ -300,36 +447,61 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Search, Link, SetUp, InfoFilled } from '@element-plus/icons-vue'
 import {
-  listSessions, createSession, getSession, updateSession, deleteSession,
-  ask, getAgents, getSkills, toggleSkill
+  Plus, Search, Link, SetUp, EditPen, Delete, DocumentCopy, ArrowDown, ArrowRight
+} from '@element-plus/icons-vue'
+import {
+  listSessions, createSession, getSession, updateSession, deleteSession, ask,
+  getAgents, getPerspectives, getSkills, toggleSkill, getTargets
 } from '@/api/insight'
-import type { AgentRoleVo, ChatSession, MessageView, SkillVo, ActionItem } from '@/api/insight'
+import type {
+  AgentRoleVo, PerspectiveVo, ChatSession, MessageView, SkillVo, ActionItem, TargetVo
+} from '@/api/insight'
+
+const LS_PERSPECTIVE = 'xdr.insight.perspective'
 
 const sessions = ref<ChatSession[]>([])
 const messages = ref<MessageView[]>([])
 const roles = ref<AgentRoleVo[]>([])
+const perspectives = ref<PerspectiveVo[]>([])
 const skills = ref<SkillVo[]>([])
 
+const perspective = ref(localStorage.getItem(LS_PERSPECTIVE) || 'ops')
 const currentId = ref('')
 const currentSession = ref<ChatSession | null>(null)
-const currentRoleId = ref('threat')
+const currentRoleId = ref('')
 const keyword = ref('')
 const draft = ref('')
 const sending = ref(false)
+const elapsed = ref(0)
+const thinkingText = ref('正在执行预置只读查询…')
+const errorText = ref('')
+const lastQuestion = ref('')
 const loadingSessions = ref(false)
+const atBottom = ref(true)
+const inputFocus = ref(false)
 const bodyRef = ref<HTMLElement | null>(null)
+
 const bindVisible = ref(false)
 const bindForm = ref<{ type: string; id: string; label: string }>({ type: '', id: '', label: '' })
+const targetOptions = ref<TargetVo[]>([])
+const targetLoading = ref(false)
 
 const defaultRole: AgentRoleVo = {
-  id: 'threat', name: '威胁分析专家', tagline: '', scope: '', forbidden: '', skills: [], suggestions: []
+  id: 'threat', name: '威胁分析专家', perspective: 'ops', audience: '', tagline: '',
+  scope: '', forbidden: '', skills: [], suggestions: []
 }
 
-const currentRole = computed(() => roles.value.find(r => r.id === currentRoleId.value) || defaultRole)
+const perspectiveRoles = computed(() => roles.value.filter(r => r.perspective === perspective.value))
+const currentPerspectiveVo = computed(() => perspectives.value.find(p => p.id === perspective.value))
+const currentPerspectiveName = computed(() => currentPerspectiveVo.value?.name || (perspective.value === 'manage' ? '管理视角' : '运营视角'))
+const currentRole = computed(() =>
+  perspectiveRoles.value.find(r => r.id === currentRoleId.value)
+  || roles.value.find(r => r.id === currentRoleId.value)
+  || defaultRole
+)
 const currentRoleName = computed(() => currentRole.value.name)
 const enabledSkills = computed(() => skills.value.filter(s => s.enabled))
 const boundLabel = computed(() => {
@@ -339,8 +511,18 @@ const boundLabel = computed(() => {
 })
 const modeTip = '当前为规则模式：意图识别、取数、装配全部是确定性代码，模型只负责措辞且尚未接入'
 
+const welcomeTitle = computed(() => perspective.value === 'manage'
+  ? '今天想先看哪个数？'
+  : '从哪开始排查？')
+const inputPlaceholder = computed(() => perspective.value === 'manage'
+  ? '从管理视角提问，例如：本周风险是升还是降'
+  : '从运营视角提问，例如：这台终端最近有没有可疑外联')
+const welcomeSub = computed(() => perspective.value === 'manage'
+  ? '我不做自由聊天。每条回答固定给出「结论 · 依据 · 动作」，并算清影响面、工作量与决策项。'
+  : '我不做自由聊天。每条回答固定给出「结论 · 依据 · 动作」，并写清复核入口与操作顺序。')
+
 const roleMap: Record<string, string> = {
-  overview: '运营总览', threat: '威胁分析', response: '应急处置', compliance: '基线合规'
+  overview: '运营总览', governance: '安全治理', threat: '威胁分析', response: '应急处置', compliance: '基线合规'
 }
 const intentMap: Record<string, string> = {
   OVERVIEW: '整体态势', ASSET: '资产盘查', INTRUSION: '失陷研判',
@@ -349,44 +531,112 @@ const intentMap: Record<string, string> = {
 }
 
 function roleName(id?: string) { return id ? (roleMap[id] || id) : '—' }
+function rolePerspective(id?: string) {
+  const r = roles.value.find(x => x.id === id)
+  return r ? r.perspective : 'ops'
+}
 function intentLabel(v?: string) { return v ? (intentMap[v] || v) : '—' }
 function permText(p: string) { return p === 'read' ? '只读' : p === 'confirm' ? '需确认' : '禁止' }
 function stepText(s: string) {
   return s === 'ok' ? '命中' : s === 'empty' ? '无数据' : s === 'skipped' ? '跳过' : '失败'
 }
-
 function confClass(v?: number) {
   const n = v ?? 0
   if (n >= 80) return 'high'
   if (n >= 60) return 'mid'
   return 'low'
 }
-
 function shortTime(t?: string) {
   if (!t) return ''
   const s = String(t).replace('T', ' ')
   return s.length >= 16 ? s.slice(5, 16) : s
 }
 
-/** 轻量渲染：只处理加粗与段落换行。不引入 markdown 库，也不允许 HTML 透传 */
-function mdToHtml(text: string) {
-  if (!text) return ''
-  const esc = text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-  const bold = esc.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-  return bold
-    .split(/\n{2,}/)
-    .map(p => `<p>${p.replace(/\n/g, '<br>')}</p>`)
-    .join('')
+/** 相邻两条消息间隔超过 5 分钟才插时间条，避免满屏时间 */
+function showTimeDivider(i: number) {
+  if (i === 0) return true
+  const prev = messages.value[i - 1]?.createdAt
+  const cur = messages.value[i]?.createdAt
+  if (!prev || !cur) return false
+  const a = new Date(prev.replace(' ', 'T')).getTime()
+  const b = new Date(cur.replace(' ', 'T')).getTime()
+  if (Number.isNaN(a) || Number.isNaN(b)) return false
+  return b - a > 5 * 60 * 1000
 }
 
-function scrollBottom() {
+/** 轻量渲染：加粗、行内代码、有序/无序列表、段落。不引入 markdown 库，也不允许 HTML 透传 */
+function mdToHtml(text: string) {
+  if (!text) return ''
+  const esc = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const inline = (s: string) => s
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+
+  const lines = esc.split('\n')
+  const out: string[] = []
+  let list: 'ul' | 'ol' | null = null
+  const closeList = () => {
+    if (list) { out.push(`</${list}>`); list = null }
+  }
+
+  for (const raw of lines) {
+    const line = raw.replace(/\s+$/, '')
+    const ol = line.match(/^\s*(\d+)\.\s+(.*)$/)
+    const ul = line.match(/^\s*[-*·]\s+(.*)$/)
+    if (ol) {
+      if (list !== 'ol') { closeList(); out.push('<ol>'); list = 'ol' }
+      out.push(`<li>${inline(ol[2] ?? '')}</li>`)
+    } else if (ul) {
+      if (list !== 'ul') { closeList(); out.push('<ul>'); list = 'ul' }
+      out.push(`<li>${inline(ul[1] ?? '')}</li>`)
+    } else if (!line.trim()) {
+      closeList()
+    } else {
+      closeList()
+      out.push(`<p>${inline(line)}</p>`)
+    }
+  }
+  closeList()
+  return out.join('')
+}
+
+function scrollBottom(force = false) {
   nextTick(() => {
     const el = bodyRef.value
-    if (el) el.scrollTop = el.scrollHeight
+    if (!el) return
+    if (force || atBottom.value) {
+      el.scrollTop = el.scrollHeight
+      atBottom.value = true
+    }
   })
+}
+
+/** 新回答落地时的滚动策略：长答案对齐到卡片顶部（先看到结论），短答案贴底 */
+function scrollToLastAnswer() {
+  nextTick(() => {
+    const el = bodyRef.value
+    if (!el) return
+    const cards = el.querySelectorAll('.msg.assistant .answer')
+    const last = cards[cards.length - 1] as HTMLElement | undefined
+    if (!last) {
+      el.scrollTop = el.scrollHeight
+      return
+    }
+    const cardH = last.getBoundingClientRect().height
+    if (cardH > el.clientHeight * 0.85) {
+      el.scrollTop = last.offsetTop - el.offsetTop - 6
+      atBottom.value = false
+    } else {
+      el.scrollTop = el.scrollHeight
+      atBottom.value = true
+    }
+  })
+}
+
+function onScroll() {
+  const el = bodyRef.value
+  if (!el) return
+  atBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 40
 }
 
 // ---------------- 数据加载 ----------------
@@ -401,11 +651,24 @@ async function loadSessions() {
   }
 }
 
-async function loadRolesAndSkills() {
+async function loadCatalog() {
   try {
-    const [a, s]: any[] = await Promise.all([getAgents(), getSkills()])
+    const [p, a, s]: any[] = await Promise.all([getPerspectives(), getAgents(), getSkills()])
+    perspectives.value = p?.data || []
     roles.value = a?.data || []
     skills.value = s?.data || []
+    // 视角兜底：接口没返回时用角色自带的 perspective 反推
+    if (!perspectives.value.length && roles.value.length) {
+      perspectives.value = [
+        { id: 'manage', name: '管理视角', audience: '领导 / 安全负责人', desc: '', roles: [] },
+        { id: 'ops', name: '运营视角', audience: '安全运营 / 值班与运维', desc: '', roles: [] }
+      ]
+    }
+    const allowed = roles.value.some(r => r.perspective === perspective.value)
+    if (!allowed) perspective.value = roles.value[0]?.perspective || 'ops'
+    if (!currentRoleId.value || !roles.value.some(r => r.id === currentRoleId.value)) {
+      currentRoleId.value = perspectiveRoles.value[0]?.id || roles.value[0]?.id || 'threat'
+    }
   } catch { /* 拦截器已提示 */ }
 }
 
@@ -418,12 +681,18 @@ function onSearchInput() {
 async function openSession(id: string) {
   if (sending.value) return
   currentId.value = id
+  errorText.value = ''
   const resp: any = await getSession(id)
   const data = resp?.data || {}
   currentSession.value = data.session || null
   messages.value = data.messages || []
-  if (data.session?.agentRole) currentRoleId.value = data.session.agentRole
-  scrollBottom()
+  if (data.session?.agentRole) {
+    currentRoleId.value = data.session.agentRole
+    const r = roles.value.find(x => x.id === data.session.agentRole)
+    if (r) perspective.value = r.perspective
+  }
+  atBottom.value = true
+  scrollBottom(true)
 }
 
 function startNewSession() {
@@ -432,6 +701,8 @@ function startNewSession() {
   currentSession.value = null
   messages.value = []
   draft.value = ''
+  errorText.value = ''
+  currentRoleId.value = perspectiveRoles.value[0]?.id || currentRoleId.value
 }
 
 async function removeSession(id: string) {
@@ -439,6 +710,23 @@ async function removeSession(id: string) {
   ElMessage.success('会话已删除')
   if (currentId.value === id) startNewSession()
   await loadSessions()
+}
+
+async function renameSession(s: ChatSession) {
+  try {
+    const res: any = await ElMessageBox.prompt('给这个会话起个能找回的名字', '重命名会话', {
+      inputValue: s.title,
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      inputValidator: (v: string) => (v && v.trim() ? true : '标题不能为空')
+    })
+    const nextTitle = String(res?.value ?? '').trim()
+    if (!nextTitle) return
+    const resp: any = await updateSession(s.id, { title: nextTitle })
+    s.title = resp?.data?.title || nextTitle
+    if (currentSession.value?.id === s.id) currentSession.value = resp?.data || currentSession.value
+    ElMessage.success('已重命名')
+  } catch { /* 取消 */ }
 }
 
 // ---------------- 发送 ----------------
@@ -449,7 +737,7 @@ async function ensureSession(): Promise<string> {
   if (bindForm.value.type && bindForm.value.id) {
     payload.boundType = bindForm.value.type
     payload.boundId = bindForm.value.id
-    payload.boundLabel = bindForm.value.label
+    payload.boundLabel = bindForm.value.label || bindForm.value.id
   }
   const resp: any = await createSession(payload)
   const s = resp?.data as ChatSession
@@ -459,36 +747,91 @@ async function ensureSession(): Promise<string> {
   return s.id
 }
 
+let timer: any = null
+const THINKING_STEPS = [
+  '正在执行预置只读查询…',
+  '正在装配依据与执行过程…',
+  '正在按当前视角组织结论…'
+] as const
+
 async function send(text?: string) {
   const content = (text ?? draft.value).trim()
   if (!content || sending.value) return
   sending.value = true
+  errorText.value = ''
+  lastQuestion.value = content
   draft.value = ''
+  atBottom.value = true
+
+  const tmpId = 'tmp-u-' + Date.now()
+  messages.value.push({ id: tmpId, role: 'user', content } as MessageView)
+  scrollBottom(true)
+
+  elapsed.value = 0
+  thinkingText.value = THINKING_STEPS[0]
+  timer = setInterval(() => {
+    elapsed.value += 1
+    if (elapsed.value === 3) thinkingText.value = THINKING_STEPS[1]
+    if (elapsed.value === 6) thinkingText.value = THINKING_STEPS[2]
+  }, 1000)
 
   try {
     const sid = await ensureSession()
     const resp: any = await ask(sid, { content, role: currentRoleId.value })
     const data = resp?.data || {}
-    if (data.userMessage) messages.value.push(data.userMessage)
+    const idx = messages.value.findIndex(m => m.id === tmpId)
+    if (idx >= 0) {
+      if (data.userMessage) messages.value.splice(idx, 1, data.userMessage)
+      else messages.value.splice(idx, 1)
+    }
     if (data.message) messages.value.push(data.message)
     if (data.session) currentSession.value = data.session
-    scrollBottom()
     await loadSessions()
+    scrollToLastAnswer()
   } catch (e: any) {
-    // 拦截器已提示；把问题回填，避免用户重打
-    draft.value = content
+    // 保留用户提问，再把失败原因说清楚：不要让界面只剩自己那句话
+    errorText.value = e?.message
+      ? `请求未完成：${e.message}`
+      : '请求未完成（服务无响应或超时）。请确认后端 8008 已启动，或点重试。'
   } finally {
+    clearInterval(timer)
+    timer = null
     sending.value = false
   }
+}
+
+function retry() {
+  const q = lastQuestion.value
+  errorText.value = ''
+  if (q) send(q)
 }
 
 function onEnter() {
   send()
 }
 
-// ---------------- 角色 / Skill / 绑定 ----------------
+async function copyMessage(m: MessageView) {
+  const text = [m.content, m.answer || ''].filter(Boolean).join('\n\n')
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('已复制这条回答')
+  } catch {
+    ElMessage.warning('浏览器拒绝了剪贴板访问，可手动选中复制')
+  }
+}
 
-async function switchRole(id: string) {
+// ---------------- 视角 / 角色 / Skill / 绑定 ----------------
+
+async function switchPerspective(id: string) {
+  if (id === perspective.value) return
+  perspective.value = id
+  localStorage.setItem(LS_PERSPECTIVE, id)
+  const first = perspectiveRoles.value[0]
+  if (first) await switchRole(first.id, true)
+  ElMessage.success(`已切换到「${currentPerspectiveVo.value?.name || id}」`)
+}
+
+async function switchRole(id: string, silent = false) {
   currentRoleId.value = id
   if (currentId.value) {
     try {
@@ -496,7 +839,7 @@ async function switchRole(id: string) {
       currentSession.value = resp?.data || currentSession.value
     } catch { /* 拦截器已提示 */ }
   }
-  ElMessage.success(`已切换到「${roleName(id)}」，会话上下文保留`)
+  if (!silent) ElMessage.success(`已切换到「${roleName(id)}」，会话上下文保留`)
 }
 
 async function switchSkill(sk: SkillVo, enabled: boolean) {
@@ -507,36 +850,59 @@ async function switchSkill(sk: SkillVo, enabled: boolean) {
   } catch { /* 拦截器已提示 */ }
 }
 
-function openBindDialog() {
+async function openBindDialog() {
   const s = currentSession.value
-  bindForm.value = {
-    type: s?.boundType || '',
-    id: s?.boundId || '',
-    label: s?.boundLabel || ''
-  }
+  bindForm.value = { type: s?.boundId ? (s.boundType || 'AGENT') : 'AGENT', id: s?.boundId || '', label: s?.boundLabel || '' }
   bindVisible.value = true
+  if (!targetOptions.value.length) await searchTargets('')
+}
+
+async function searchTargets(q: string) {
+  targetLoading.value = true
+  try {
+    const resp: any = await getTargets(q)
+    targetOptions.value = resp?.data || []
+  } catch {
+    targetOptions.value = []
+  } finally {
+    targetLoading.value = false
+  }
+}
+
+function onTargetChange(v: string) {
+  const t = targetOptions.value.find(x => x.agentId === v)
+  if (t) bindForm.value.label = t.hostname || v
 }
 
 async function applyBind() {
   const f = bindForm.value
-  if (f.type && !f.id.trim()) {
-    ElMessage.warning('绑定终端需要填写对象 ID')
+  if (f.type && !f.id) {
+    ElMessage.warning('请先选择一台终端')
     return
   }
   if (!currentId.value) {
-    // 还没建会话：先记在本地，建会话时带上
     bindVisible.value = false
     ElMessage.success(f.type ? '已记录关联对象，创建会话时生效' : '已取消绑定')
     return
   }
   const resp: any = await updateSession(currentId.value, {
     boundType: f.type,
-    boundId: f.type ? f.id.trim() : null,
-    boundLabel: f.type ? (f.label.trim() || f.id.trim()) : null
+    boundId: f.type ? f.id : null,
+    boundLabel: f.type ? (f.label || f.id) : null
   })
   currentSession.value = resp?.data || currentSession.value
   bindVisible.value = false
   ElMessage.success(f.type ? '已关联对象，下一次提问将按该对象取数' : '已解除绑定')
+}
+
+async function clearBound() {
+  if (!currentId.value) {
+    bindForm.value = { type: '', id: '', label: '' }
+    return
+  }
+  const resp: any = await updateSession(currentId.value, { boundType: '', boundId: null, boundLabel: null })
+  currentSession.value = resp?.data || currentSession.value
+  ElMessage.success('已解除绑定')
 }
 
 function confirmAction(a: ActionItem) {
@@ -549,23 +915,26 @@ function confirmAction(a: ActionItem) {
   )
 }
 
-watch(currentRoleId, () => { /* 角色切换由 switchRole 统一处理（需同步到会话） */ })
-
 onMounted(async () => {
-  await loadRolesAndSkills()
+  await loadCatalog()
   await loadSessions()
   const first: ChatSession | undefined = sessions.value[0]
-  if (first) {
-    await openSession(first.id)
-  }
+  if (first) await openSession(first.id)
+})
+
+onUnmounted(() => {
+  if (timer) clearInterval(timer)
 })
 </script>
 
 <style scoped>
 .insight-page {
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr) 284px;
-  height: calc(100vh - 64px);
+  grid-template-columns: 244px minmax(0, 1fr) 300px;
+  /* 用百分比而不是 calc(100vh - 64px)：顶部导航实际占 64px + 1px 边框，
+     calc 会多出 1px 溢出，外层内容区就冒出滚动条并把三栏挤压。 */
+  height: 100%;
+  max-height: 100%;
   background: var(--bg-color);
   gap: 1px;
 }
@@ -632,9 +1001,7 @@ onMounted(async () => {
   margin-bottom: 2px;
 }
 
-.sess-item:hover {
-  background: #F1F5F9;
-}
+.sess-item:hover { background: #F1F5F9; }
 
 .sess-item.on {
   background: #EEF2FF;
@@ -644,11 +1011,21 @@ onMounted(async () => {
 .sess-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
 }
 
+.persp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #0EA5E9;
+}
+
+.persp-dot.manage { background: #7C3AED; }
+
 .sess-title {
+  flex: 1;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
@@ -657,17 +1034,25 @@ onMounted(async () => {
   white-space: nowrap;
 }
 
-.sess-del {
-  font-size: 14px;
-  color: var(--text-light);
+.sess-tools {
+  display: flex;
+  gap: 2px;
   opacity: 0;
   transition: opacity 0.15s;
-  padding: 0 2px;
-  line-height: 1;
 }
 
-.sess-item:hover .sess-del { opacity: 1; }
-.sess-del:hover { color: #EF4444; }
+.sess-item:hover .sess-tools { opacity: 1; }
+
+.sess-tool {
+  font-size: 12px;
+  color: var(--text-light);
+  padding: 1px 2px;
+  line-height: 1;
+  display: flex;
+}
+
+.sess-tool:hover { color: var(--primary-color); }
+.sess-tool.del:hover { color: #EF4444; }
 
 .sess-meta {
   display: flex;
@@ -693,15 +1078,19 @@ onMounted(async () => {
   font-size: 12px;
 }
 
-.sess-empty .hint {
-  margin-top: 4px;
-  font-size: 11px;
+.sess-empty .hint { margin-top: 4px; font-size: 11px; }
+
+.sess-foot {
+  border-top: 1px solid var(--card-border);
+  padding: 8px 14px;
+  font-size: 10.5px;
   color: var(--text-light);
 }
 
 /* ---------- 中：对话区 ---------- */
 .chat {
   background: #fff;
+  position: relative;
 }
 
 .chat-head {
@@ -713,12 +1102,18 @@ onMounted(async () => {
   gap: 12px;
 }
 
+.ch-left { min-width: 0; }
+
 .ch-left h3 {
   margin: 0;
   font-size: 15px;
   font-weight: 800;
   color: var(--text-primary);
   letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 520px;
 }
 
 .ch-sub {
@@ -728,6 +1123,17 @@ onMounted(async () => {
   margin-top: 6px;
   flex-wrap: wrap;
 }
+
+.persp-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 6px;
+  color: #0369A1;
+  background: #E0F2FE;
+}
+
+.persp-badge.manage { color: #6D28D9; background: #F3E8FF; }
 
 .role-badge {
   font-size: 11px;
@@ -747,6 +1153,10 @@ onMounted(async () => {
   background: #F1F5F9;
   padding: 2px 8px;
   border-radius: 6px;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mode-badge {
@@ -761,26 +1171,36 @@ onMounted(async () => {
 .chat-body {
   flex: 1;
   overflow-y: auto;
-  padding: 22px 22px 8px;
+  padding: 20px 22px 8px;
   min-height: 0;
 }
 
 /* 欢迎态 */
 .welcome {
-  max-width: 640px;
-  margin: 8vh auto 0;
-  text-align: left;
+  max-width: 680px;
+  margin: 6vh auto 0;
+}
+
+.welcome-kicker {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--primary-color);
+  background: rgba(79, 70, 229, 0.07);
+  padding: 3px 9px;
+  border-radius: 6px;
+  margin-bottom: 12px;
 }
 
 .welcome-title {
-  font-size: 24px;
+  font-size: 25px;
   font-weight: 800;
   letter-spacing: -0.02em;
   color: var(--text-primary);
 }
 
 .welcome-sub {
-  margin: 10px 0 20px;
+  margin: 10px 0 18px;
   font-size: 13px;
   line-height: 1.75;
   color: var(--text-muted);
@@ -793,14 +1213,24 @@ onMounted(async () => {
 }
 
 .sug {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   text-align: left;
-  padding: 11px 14px;
+  padding: 11px 13px;
   border-radius: 12px;
   border: 1px solid var(--card-border);
   background: #fff;
   font-size: 12.5px;
   color: var(--text-secondary);
   cursor: pointer;
+  transition: all 0.18s;
+}
+
+.sug-icon {
+  display: flex;
+  color: var(--primary-color);
+  opacity: 0.5;
   transition: all 0.18s;
 }
 
@@ -811,17 +1241,43 @@ onMounted(async () => {
   transform: translateX(2px);
 }
 
-.welcome-tip {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin-top: 20px;
+.sug:hover .sug-icon { opacity: 1; transform: translateX(2px); }
+
+.welcome-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.wg-item {
+  border: 1px dashed var(--card-border);
+  border-radius: 12px;
+  padding: 11px 13px;
+  background: #FCFDFF;
+}
+
+.wg-title {
   font-size: 11.5px;
-  line-height: 1.6;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 5px;
+}
+
+.wg-text {
+  font-size: 11px;
+  line-height: 1.7;
   color: var(--text-light);
 }
 
 /* 消息 */
+.time-divider {
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--text-light);
+  margin: 4px 0 14px;
+}
+
 .msg { margin-bottom: 18px; display: flex; }
 .msg.user { justify-content: flex-end; }
 
@@ -841,23 +1297,28 @@ onMounted(async () => {
   width: 100%;
   border: 1px solid var(--card-border);
   border-radius: 16px;
-  padding: 14px 16px;
+  padding: 13px 15px 14px;
   background: #fff;
   box-shadow: 0 6px 20px -14px rgba(15, 23, 42, 0.16);
 }
 
 .answer.thinking {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 10px;
   font-size: 12.5px;
   color: var(--text-muted);
 }
+
+.think-title { font-weight: 700; color: var(--text-secondary); }
+.think-sub { margin-top: 3px; font-size: 11px; color: var(--text-light); }
 
 .pulse {
   width: 8px;
   height: 8px;
   border-radius: 50%;
+  margin-top: 5px;
+  flex-shrink: 0;
   background: var(--primary-color);
   animation: blink 1.1s ease-in-out infinite;
 }
@@ -875,6 +1336,28 @@ onMounted(async () => {
   margin-bottom: 10px;
 }
 
+.ans-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 800;
+  color: #0369A1;
+  background: #E0F2FE;
+  flex-shrink: 0;
+}
+
+.ans-avatar.manage { color: #6D28D9; background: #F3E8FF; }
+
+.ans-role {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
 .conf {
   font-size: 11px;
   font-weight: 700;
@@ -886,7 +1369,7 @@ onMounted(async () => {
 .conf.mid { color: #B45309; background: #FEF3C7; }
 .conf.low { color: #B91C1C; background: #FEE2E2; }
 
-.tag-intent, .tag-role {
+.tag-intent {
   font-size: 11px;
   color: var(--text-muted);
   background: #F8FAFC;
@@ -896,11 +1379,22 @@ onMounted(async () => {
 }
 
 .ans-dur {
-  margin-left: auto;
   font-size: 10.5px;
   color: var(--text-light);
   font-variant-numeric: tabular-nums;
 }
+
+.ans-tools { margin-left: auto; display: flex; gap: 4px; opacity: 0; transition: opacity 0.15s; }
+.answer:hover .ans-tools { opacity: 1; }
+
+.ans-tool {
+  display: flex;
+  cursor: pointer;
+  color: var(--text-light);
+  font-size: 13px;
+}
+
+.ans-tool:hover { color: var(--primary-color); }
 
 .ans-conclusion {
   font-size: 14.5px;
@@ -918,20 +1412,67 @@ onMounted(async () => {
   color: var(--text-secondary);
 }
 
-.ans-body :deep(p) { margin: 0 0 9px; }
+.ans-body :deep(p) { margin: 0 0 8px; }
 .ans-body :deep(p:last-child) { margin-bottom: 0; }
 .ans-body :deep(strong) { color: var(--text-primary); font-weight: 700; }
+.ans-body :deep(code) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  background: #F1F5F9;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: #B45309;
+}
+.ans-body :deep(ul), .ans-body :deep(ol) {
+  margin: 0 0 9px;
+  padding-left: 19px;
+}
+.ans-body :deep(li) { margin: 2px 0; }
 
-/* 执行过程 */
-.steps {
+/* 追问 */
+.fu-block {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
   margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--card-border);
+}
+
+.fu-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-light);
+}
+
+.fu {
+  font-size: 11.5px;
+  color: var(--primary-color);
+  background: rgba(79, 70, 229, 0.06);
+  border: 1px solid rgba(79, 70, 229, 0.18);
+  border-radius: 20px;
+  padding: 4px 10px;
+  cursor: pointer;
+  transition: all 0.16s;
+}
+
+.fu:hover {
+  background: rgba(79, 70, 229, 0.12);
+  border-color: rgba(79, 70, 229, 0.35);
+}
+
+/* 依据 / 执行过程 */
+.ev-block, .steps, .act-block { margin-top: 12px; }
+
+.ev-block, .steps {
   border: 1px solid var(--card-border);
   border-radius: 10px;
   padding: 8px 11px;
   background: #FCFDFF;
 }
 
-.steps summary {
+.ev-block > summary, .steps > summary {
   cursor: pointer;
   font-size: 11.5px;
   font-weight: 700;
@@ -942,69 +1483,14 @@ onMounted(async () => {
   gap: 8px;
 }
 
-.steps summary::-webkit-details-marker { display: none; }
+.ev-block > summary::-webkit-details-marker,
+.steps > summary::-webkit-details-marker { display: none; }
 
-.steps-sum {
+.sum-hint {
   font-weight: 400;
   color: var(--text-light);
   font-size: 10.5px;
 }
-
-.step {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto auto 46px;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 0;
-  border-top: 1px dashed rgba(226, 232, 240, 0.7);
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-top: 5px;
-}
-
-.step-seq {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  background: #EEF2FF;
-  color: var(--primary-color);
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-}
-
-.step-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.step-ref {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10px;
-  color: var(--text-light);
-  background: #F8FAFC;
-  padding: 1px 5px;
-  border-radius: 4px;
-}
-
-.step-status { font-size: 10px; font-weight: 700; }
-.step-status.ok { color: #047857; }
-.step-status.empty { color: #B45309; }
-.step-status.failed { color: #B91C1C; }
-.step-status.skipped { color: var(--text-light); }
-
-.step-cost {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-light);
-  font-size: 10px;
-}
-
-/* 依据 */
-.ev-block, .act-block { margin-top: 12px; }
 
 .block-title {
   font-size: 11px;
@@ -1021,7 +1507,7 @@ onMounted(async () => {
   padding: 7px 9px;
   border-radius: 9px;
   border: 1px solid var(--card-border);
-  margin-bottom: 6px;
+  margin-top: 6px;
   background: #fff;
 }
 
@@ -1037,7 +1523,6 @@ onMounted(async () => {
 .ev.empty .ev-dot { background: #F59E0B; }
 .ev.failed .ev-dot { background: #EF4444; }
 .ev.denied .ev-dot { background: #94A3B8; }
-
 .ev.empty { background: #FFFBEB; border-color: #FDE68A; }
 .ev.failed { background: #FEF2F2; border-color: #FECACA; }
 
@@ -1077,6 +1562,55 @@ onMounted(async () => {
   flex-shrink: 0;
 }
 
+.step {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto auto 46px;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px dashed rgba(226, 232, 240, 0.7);
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 5px;
+}
+
+.step-seq {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: #EEF2FF;
+  color: var(--primary-color);
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+}
+
+.step-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.step-ref {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: var(--text-light);
+  background: #F8FAFC;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.step-status { font-size: 10px; font-weight: 700; }
+.step-status.ok { color: #047857; }
+.step-status.empty { color: #B45309; }
+.step-status.failed { color: #B91C1C; }
+.step-status.skipped { color: var(--text-light); }
+
+.step-cost {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-light);
+  font-size: 10px;
+}
+
 /* 动作 */
 .acts { display: flex; flex-wrap: wrap; gap: 8px; }
 
@@ -1112,6 +1646,43 @@ onMounted(async () => {
 .act-risk.中 { color: #B45309; background: #FEF3C7; }
 .act-risk.低 { color: #047857; background: #D1FAE5; }
 
+/* 失败卡 */
+.err-card {
+  border: 1px solid #FECACA;
+  background: #FEF2F2;
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+}
+
+.err-title { font-size: 12.5px; font-weight: 700; color: #B91C1C; }
+.err-text { font-size: 12px; color: #7F1D1D; margin-top: 4px; line-height: 1.65; }
+.err-acts { margin-top: 8px; display: flex; gap: 8px; }
+
+/* 回到最新 */
+.fab {
+  position: absolute;
+  right: 14px;
+  bottom: 150px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid var(--card-border);
+  box-shadow: 0 6px 16px -8px rgba(15, 23, 42, 0.3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  cursor: pointer;
+  z-index: 5;
+}
+
+.fab:hover { color: var(--primary-color); border-color: rgba(79, 70, 229, 0.4); }
+
+.fade-enter-active, .fade-leave-active { transition: opacity 0.2s; }
+.fade-enter-from, .fade-leave-to { opacity: 0; }
+
 /* 输入区 */
 .chat-foot {
   border-top: 1px solid var(--card-border);
@@ -1119,7 +1690,7 @@ onMounted(async () => {
   background: #fff;
 }
 
-.chips {
+.ctx-chips {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
@@ -1138,39 +1709,51 @@ onMounted(async () => {
   border-radius: 6px;
 }
 
-.chip i {
+.chip-x {
   cursor: pointer;
   font-style: normal;
   opacity: 0.6;
+  padding: 0 1px;
+  line-height: 1;
 }
 
-.chip i:hover { opacity: 1; color: #EF4444; }
+.chip-x:hover { opacity: 1; color: #EF4444; }
 
-.input-wrap {
-  display: flex;
-  gap: 10px;
-  align-items: flex-end;
+.input-box {
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  padding: 6px 8px 6px 10px;
+  transition: border-color 0.18s, box-shadow 0.18s;
 }
 
-.input-wrap :deep(.el-textarea__inner) {
-  border-radius: 12px;
-  font-size: 13px;
-  line-height: 1.7;
-  padding: 10px 12px;
-  box-shadow: none;
-  border-color: var(--card-border);
-}
-
-.input-wrap :deep(.el-textarea__inner:focus) {
+.input-box.focus {
   border-color: rgba(79, 70, 229, 0.45);
   box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.09);
 }
 
+.input-box :deep(.el-textarea__inner) {
+  border: none;
+  box-shadow: none;
+  font-size: 13px;
+  line-height: 1.7;
+  padding: 4px 2px;
+}
+
+.input-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 2px 0;
+}
+
+.input-hint { font-size: 10.5px; color: var(--text-light); }
+
 .send-btn {
-  height: 46px;
-  padding: 0 22px;
-  border-radius: 12px;
+  height: 30px;
+  padding: 0 16px;
+  border-radius: 9px;
   font-weight: 700;
+  font-size: 12.5px;
 }
 
 .foot-hint {
@@ -1179,7 +1762,7 @@ onMounted(async () => {
   color: var(--text-light);
 }
 
-/* ---------- 右：角色 / 上下文 / Skill ---------- */
+/* ---------- 右：视角 / 角色 ---------- */
 .side {
   border-left: 1px solid var(--card-border);
   background: #FCFDFF;
@@ -1187,7 +1770,7 @@ onMounted(async () => {
   padding: 16px 14px 20px;
 }
 
-.side-block { margin-bottom: 20px; }
+.side-block { margin-bottom: 18px; }
 
 .side-title {
   display: flex;
@@ -1204,6 +1787,52 @@ onMounted(async () => {
   font-weight: 600;
   color: var(--text-light);
   letter-spacing: 0;
+}
+
+.persp-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: #F1F5F9;
+  border-radius: 11px;
+  padding: 3px;
+}
+
+.persp-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 7px 6px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  cursor: pointer;
+  transition: all 0.18s;
+}
+
+.persp-btn .pb-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.persp-btn .pb-aud {
+  font-size: 9.5px;
+  color: var(--text-light);
+}
+
+.persp-btn.on {
+  background: #fff;
+  box-shadow: 0 3px 10px -6px rgba(15, 23, 42, 0.35);
+}
+
+.persp-btn.on .pb-name { color: var(--primary-color); }
+
+.persp-desc {
+  margin-top: 8px;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--text-light);
 }
 
 .role-card {
@@ -1244,6 +1873,19 @@ onMounted(async () => {
   color: var(--text-light);
 }
 
+.role-detail {
+  margin-top: 8px;
+  background: #fff;
+  border: 1px dashed var(--card-border);
+  border-radius: 11px;
+  padding: 9px 11px;
+}
+
+.rd-row { display: flex; gap: 8px; padding: 3px 0; font-size: 10.5px; line-height: 1.55; }
+.rd-k { width: 44px; flex-shrink: 0; color: var(--text-light); }
+.rd-v { flex: 1; color: var(--text-secondary); }
+.rd-v.muted { color: var(--text-light); }
+
 .ctx-row {
   display: flex;
   align-items: center;
@@ -1272,11 +1914,11 @@ onMounted(async () => {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 7px 0;
+  padding: 6px 0;
   border-bottom: 1px dashed rgba(226, 232, 240, 0.8);
 }
 
-.sk:last-child { border-bottom: none; }
+.sk:last-of-type { border-bottom: none; }
 
 .sk-main { flex: 1; min-width: 0; }
 
@@ -1301,19 +1943,34 @@ onMounted(async () => {
 .perm.confirm { color: #B45309; background: #FEF3C7; }
 .perm.deny { color: #B91C1C; background: #FEE2E2; }
 
-.sk-desc {
-  font-size: 10.5px;
-  color: var(--text-light);
-  line-height: 1.5;
-  margin-top: 2px;
-}
-
 .sk-ref {
   font-size: 9.5px;
   color: var(--text-light);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   margin-top: 2px;
   opacity: 0.85;
+}
+
+.sk-fold > summary {
+  cursor: pointer;
+  list-style: none;
+  margin-bottom: 6px;
+}
+
+.sk-fold > summary::-webkit-details-marker { display: none; }
+
+.sk-fold > summary::after {
+  content: '展开/收起';
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--text-light);
+}
+
+.sk-tip {
+  margin-top: 8px;
+  font-size: 10px;
+  color: var(--text-light);
+  line-height: 1.6;
 }
 
 .bind-tip {
@@ -1325,11 +1982,18 @@ onMounted(async () => {
   padding: 9px 11px;
 }
 
-@media (max-width: 1400px) {
-  .insight-page { grid-template-columns: 208px minmax(0, 1fr) 258px; }
+.tgt-opt { display: flex; align-items: center; gap: 10px; }
+.tgt-name { font-size: 12.5px; font-weight: 600; }
+.tgt-meta { font-size: 10.5px; color: var(--text-light); }
+.tgt-status { margin-left: auto; font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 4px; }
+.tgt-status.on { color: #047857; background: #D1FAE5; }
+.tgt-status.off { color: #64748B; background: #F1F5F9; }
+
+@media (max-width: 1440px) {
+  .insight-page { grid-template-columns: 224px minmax(0, 1fr) 274px; }
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1200px) {
   .insight-page { grid-template-columns: 200px minmax(0, 1fr); }
   .side { display: none; }
 }

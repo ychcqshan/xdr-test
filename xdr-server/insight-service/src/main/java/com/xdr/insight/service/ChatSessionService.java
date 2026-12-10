@@ -94,7 +94,8 @@ public class ChatSessionService {
         List<ChatMessage> msgs = messageMapper.selectList(
                 new LambdaQueryWrapper<ChatMessage>()
                         .eq(ChatMessage::getSessionId, sessionId)
-                        .orderByAsc(ChatMessage::getCreatedAt));
+                        .orderByAsc(ChatMessage::getCreatedAt)
+                        .orderByDesc(ChatMessage::getRole));
 
         List<MessageView> views = new ArrayList<>();
         for (ChatMessage m : msgs) {
@@ -117,9 +118,12 @@ public class ChatSessionService {
             s.setAgentRole(req.getAgentRole());
         }
         if (req.getBoundType() != null) {
-            s.setBoundType(req.getBoundType());
-            s.setBoundId(req.getBoundId());
-            s.setBoundLabel(req.getBoundLabel());
+            // 解绑必须写空串而不是 null：MyBatis-Plus 的 updateById 默认跳过 null 字段，
+            // 传 null 只会改 boundType，boundId 仍留在库里，下次读回来绑定又"复活"。
+            boolean clearing = req.getBoundType().isBlank();
+            s.setBoundType(clearing ? "" : req.getBoundType());
+            s.setBoundId(clearing || req.getBoundId() == null ? "" : req.getBoundId());
+            s.setBoundLabel(clearing || req.getBoundLabel() == null ? "" : req.getBoundLabel());
         }
         s.setLastActiveAt(LocalDateTime.now());
         sessionMapper.updateById(s);
@@ -160,9 +164,12 @@ public class ChatSessionService {
         userMsg.setDurationMs(0);
         messageMapper.insert(userMsg);
 
+        // 多轮上下文：只继承上一轮的「意图」，不继承结论 —— 结论必须每轮重新取数，避免复述过期判断
+        String lastIntent = lastAssistantIntent(sessionId);
+
         InsightAnswer answer;
         try {
-            answer = answerEngine.answer(req.getContent().trim(), Catalog.role(roleId), bound);
+            answer = answerEngine.answer(req.getContent().trim(), Catalog.role(roleId), bound, lastIntent);
         } catch (Exception e) {
             log.error("生成回答失败 sessionId={}", sessionId, e);
             answer = new InsightAnswer();
@@ -209,7 +216,8 @@ public class ChatSessionService {
         List<ChatMessage> msgs = messageMapper.selectList(
                 new LambdaQueryWrapper<ChatMessage>()
                         .eq(ChatMessage::getSessionId, sessionId)
-                        .orderByAsc(ChatMessage::getCreatedAt));
+                        .orderByAsc(ChatMessage::getCreatedAt)
+                        .orderByDesc(ChatMessage::getRole));
         List<MessageView> views = new ArrayList<>();
         for (ChatMessage m : msgs) {
             views.add(toView(m));
@@ -294,14 +302,26 @@ public class ChatSessionService {
             p.put("confidence", a.getConfidence());
             p.put("intent", a.getIntent());
             p.put("mode", a.getMode());
+            p.put("perspective", a.getPerspective());
             p.put("evidence", a.getEvidence());
             p.put("actions", a.getActions());
             p.put("steps", a.getSteps());
+            p.put("followUps", a.getFollowUps());
             return objectMapper.writeValueAsString(p);
         } catch (Exception e) {
             log.warn("序列化回答载荷失败", e);
             return null;
         }
+    }
+
+    /** 上一轮回答的意图：只在没命中关键词的追问句上生效，见 Intent#detect(String, String) */
+    private String lastAssistantIntent(String sessionId) {
+        ChatMessage last = messageMapper.selectOne(new LambdaQueryWrapper<ChatMessage>()
+                .eq(ChatMessage::getSessionId, sessionId)
+                .eq(ChatMessage::getRole, "assistant")
+                .orderByDesc(ChatMessage::getCreatedAt)
+                .last("LIMIT 1"));
+        return last == null ? null : last.getIntent();
     }
 
     private MessageView toView(ChatMessage m) {
@@ -315,6 +335,9 @@ public class ChatSessionService {
         v.setMode(m.getMode());
         v.setDurationMs(m.getDurationMs());
         v.setCreatedAt(m.getCreatedAt() == null ? null : m.getCreatedAt().format(TIME_FMT));
+        if (m.getAgentRole() != null) {
+            v.setPerspective(Catalog.role(m.getAgentRole()).getPerspective());
+        }
         if (m.getPayload() != null && !m.getPayload().isBlank()) {
             try {
                 JsonNode node = objectMapper.readTree(m.getPayload());
@@ -322,6 +345,13 @@ public class ChatSessionService {
                 v.setEvidence(toList(node.path("evidence")));
                 v.setActions(toList(node.path("actions")));
                 v.setSteps(toList(node.path("steps")));
+                List<String> fu = new ArrayList<>();
+                for (JsonNode n : node.path("followUps")) {
+                    if (n.isTextual()) {
+                        fu.add(n.asText());
+                    }
+                }
+                v.setFollowUps(fu);
             } catch (Exception e) {
                 log.warn("解析消息载荷失败 id={}", m.getId());
             }

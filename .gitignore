@@ -80,3 +80,6 @@ artifacts/
 # 本地测试用的探针包，不入库
 test/*.exe
 test/*.zip
+# 本地自测截图（ui_test.py 产物），不入库
+.tmp_shots/
+.tmp_*.png

@@ -2,6 +2,7 @@ package com.xdr.insight.controller;
 
 import com.xdr.common.dto.ApiResponse;
 import com.xdr.common.exception.UnauthorizedException;
+import com.xdr.insight.client.InsightQueryClient;
 import com.xdr.insight.core.AgentRole;
 import com.xdr.insight.core.Catalog;
 import com.xdr.insight.dto.AskRequest;
@@ -28,6 +29,7 @@ import java.util.Map;
 public class InsightController {
 
     private final ChatSessionService chatService;
+    private final InsightQueryClient queryClient;
 
     // ==================== 会话 ====================
 
@@ -90,17 +92,48 @@ public class InsightController {
         return ApiResponse.ok(chatService.messages(requireUser(userId), id));
     }
 
-    // ==================== 角色与 Skill ====================
+    // ==================== 视角 / 角色 / Skill ====================
 
-    @GetMapping("/agents")
-    public ApiResponse<List<Map<String, Object>>> agents(
+    /** 视角清单：manage（管理视角）/ ops（运营视角），供前端做视角切换 */
+    @GetMapping("/perspectives")
+    public ApiResponse<List<Map<String, Object>>> perspectives(
             @RequestHeader(value = "X-User-Id", required = false) String userId) {
         requireUser(userId);
         List<Map<String, Object>> out = new ArrayList<>();
-        for (AgentRole r : Catalog.roles()) {
+        out.add(perspective(AgentRole.PERSPECTIVE_MANAGE, "管理视角", "领导 / 安全负责人",
+                "看趋势、看影响面、看整改归谁，回答「要不要管、投多少」", Catalog.rolesOf(AgentRole.PERSPECTIVE_MANAGE)));
+        out.add(perspective(AgentRole.PERSPECTIVE_OPS, "运营视角", "安全运营 / 值班与运维",
+                "看现象、看证据、看操作顺序，回答「怎么确认、按什么顺序动手」", Catalog.rolesOf(AgentRole.PERSPECTIVE_OPS)));
+        return ApiResponse.ok(out);
+    }
+
+    private Map<String, Object> perspective(String id, String name, String audience, String desc,
+            List<AgentRole> roles) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", id);
+        m.put("name", name);
+        m.put("audience", audience);
+        m.put("desc", desc);
+        List<String> roleIds = new ArrayList<>();
+        for (AgentRole r : roles) {
+            roleIds.add(r.getId());
+        }
+        m.put("roles", roleIds);
+        return m;
+    }
+
+    @GetMapping("/agents")
+    public ApiResponse<List<Map<String, Object>>> agents(
+            @RequestHeader(value = "X-User-Id", required = false) String userId,
+            @RequestParam(required = false) String perspective) {
+        requireUser(userId);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (AgentRole r : Catalog.rolesOf(perspective)) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", r.getId());
             m.put("name", r.getName());
+            m.put("perspective", r.getPerspective());
+            m.put("audience", r.getAudience());
             m.put("tagline", r.getTagline());
             m.put("scope", r.getScope());
             m.put("forbidden", r.getForbidden());
@@ -126,6 +159,18 @@ public class InsightController {
                 || "true".equals(String.valueOf(body.get("enabled")));
         chatService.toggleSkill(requireUser(userId), id, enabled);
         return ApiResponse.ok();
+    }
+
+    // ==================== 关联对象候选 ====================
+
+    /** 绑定终端时用的候选列表：按主机名/IP 搜索，避免让用户去资产页复制 agentId */
+    @GetMapping("/targets")
+    public ApiResponse<List<Map<String, Object>>> targets(
+            @RequestHeader(value = "X-User-Id", required = false) String userId,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "20") int size) {
+        requireUser(userId);
+        return ApiResponse.ok(queryClient.assetOptions(keyword, size));
     }
 
     private String requireUser(String userId) {

@@ -41,8 +41,7 @@ public class InsightQueryClient {
     }
 
     /** q.asset.stats */
-    public QueryResult assetStats() {
-        long t0 = System.currentTimeMillis();
+    public QueryResult assetStats() {        long t0 = System.currentTimeMillis();
         Map<String, Object> data = getMap(assetUrl + "/api/v1/assets/stats");
         long cost = System.currentTimeMillis() - t0;
         if (data == null) {
@@ -142,7 +141,10 @@ public class InsightQueryClient {
             return QueryResult.failed("q.baseline.stats", "baseline-service", cost, "基线统计未取到（服务无响应或超时）");
         }
         long totalDiff = num(data.get("totalDiff"));
-        String summary = String.format("当前偏差 %d 条，基线版本 %s", totalDiff, str(data.get("version")));
+        String version = str(data.get("version"));
+        String summary = version.isBlank()
+                ? String.format("当前偏差 %d 条，基线版本未标注", totalDiff)
+                : String.format("当前偏差 %d 条，基线版本 %s", totalDiff, version);
         return QueryResult.ok("q.baseline.stats", "baseline-service", (int) totalDiff, cost, summary, data);
     }
 
@@ -167,9 +169,14 @@ public class InsightQueryClient {
                 pass++;
             }
         }
-        String summary = data.isEmpty()
-                ? "该终端尚无合规检查结果（可能未下发检查或探针未上报）"
-                : String.format("合规记录 %d 份，达标 %d 份、不达标 %d 份", data.size(), pass, fails);
+        String summary;
+        if (data.isEmpty()) {
+            summary = "该终端尚无合规检查结果（可能未下发检查或探针未上报）";
+        } else if (fails == 0 && pass == 0) {
+            summary = String.format("合规记录 %d 份，但状态既非 PASS 也非 FAIL（可能仍在检查中，需回看明细）", data.size());
+        } else {
+            summary = String.format("合规记录 %d 份，达标 %d 份、不达标 %d 份", data.size(), pass, fails);
+        }
         Map<String, Object> pack = new LinkedHashMap<>();
         pack.put("results", data);
         pack.put("failedStandards", fails);
@@ -196,8 +203,40 @@ public class InsightQueryClient {
         return QueryResult.ok("q.policy.effective", "policy-service", 1, cost, summary, data);
     }
 
-    // ---------------- 内部工具 ----------------
+    /**
+     * 关联对象下拉用的终端候选列表。
+     * 只回 agentId / 主机名 / IP / 系统 / 在线状态 —— 绑定时用户认的是主机名，
+     * 让他在资产页复制 32 位 agentId 是最容易被放弃的一步。
+     */
+    public List<Map<String, Object>> assetOptions(String keyword, int size) {
+        StringBuilder url = new StringBuilder(assetUrl)
+                .append("/api/v1/assets?page=1&size=").append(Math.max(1, Math.min(50, size)));
+        if (keyword != null && !keyword.isBlank()) {
+            url.append("&keyword=").append(java.net.URLEncoder.encode(keyword.trim(),
+                    java.nio.charset.StandardCharsets.UTF_8));
+        }
+        Map<String, Object> data = getMap(url.toString());
+        if (data == null) {
+            return List.of();
+        }
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (Map<String, Object> r : castList(data.get("records"))) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("agentId", r.get("agentId"));
+            m.put("hostname", r.get("hostname"));
+            m.put("ipAddress", r.get("ipAddress"));
+            m.put("osType", r.get("osType"));
+            m.put("osVersion", r.get("osVersion"));
+            m.put("status", r.get("status"));
+            m.put("agentVersion", r.get("agentVersion"));
+            m.put("department", r.get("department"));
+            m.put("responsiblePerson", r.get("responsiblePerson"));
+            out.add(m);
+        }
+        return out;
+    }
 
+    // ---------------- 内部工具 ----------------
     /** REST 返回统一是 {code,message,data}，这里只取内层 data */
     @SuppressWarnings("unchecked")
     private Map<String, Object> getMap(String url) {

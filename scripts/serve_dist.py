@@ -1,0 +1,105 @@
+"""把构建产物本地跑起来做验收：静态文件 + /api 反代到网关 + SPA 回退。
+
+用途：发布前验证 xdr-release-vX.Y.Z/frontend 这份**编译产物**能不能用，
+而不是只验证 Vite 开发服务器。生产环境是 Nginx 干这三件事，这里用 60 行 Python 对齐行为。
+
+    python scripts/serve_dist.py [--root xdr-release-v2.8.0/frontend] [--port 5274] [--api http://127.0.0.1:8000]
+"""
+import argparse
+import http.server
+import os
+import socketserver
+import sys
+import urllib.error
+import urllib.request
+
+API = "http://127.0.0.1:8000"
+ROOT = ""
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=ROOT, **kw)
+
+    def log_message(self, fmt, *args):  # 安静一点，只留错误
+        if args and str(args[1]).startswith(("4", "5")):
+            sys.stderr.write("%s\n" % (fmt % args))
+
+    def _proxy(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else None
+        url = API + self.path
+        req = urllib.request.Request(url, data=body, method=self.command)
+        for k, v in self.headers.items():
+            if k.lower() not in ("host", "content-length", "accept-encoding", "connection"):
+                req.add_header(k, v)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                data = resp.read()
+                self.send_response(resp.status)
+                for k, v in resp.headers.items():
+                    if k.lower() not in ("transfer-encoding", "connection", "content-encoding", "content-length"):
+                        self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+        except urllib.error.HTTPError as e:
+            data = e.read()
+            self.send_response(e.code)
+            for k, v in e.headers.items():
+                if k.lower() not in ("transfer-encoding", "connection", "content-encoding", "content-length"):
+                    self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except Exception as e:
+            self.send_error(502, "proxy failed: %s" % e)
+
+    def do_GET(self):
+        if self.path.startswith("/api/"):
+            return self._proxy()
+        path = self.translate_path(self.path)
+        # SPA 回退：/insight /assets 这类前端路由交给 index.html
+        if not os.path.exists(path) or os.path.isdir(path):
+            if "." not in os.path.basename(self.path.split("?")[0]):
+                self.path = "/index.html"
+        return super().do_GET()
+
+    def do_POST(self):
+        return self._proxy()
+
+    def do_PATCH(self):
+        return self._proxy()
+
+    def do_PUT(self):
+        return self._proxy()
+
+    def do_DELETE(self):
+        return self._proxy()
+
+
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def main():
+    global API, ROOT
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                   "xdr-release-v2.8.0", "frontend"))
+    ap.add_argument("--port", type=int, default=5274)
+    ap.add_argument("--api", default="http://127.0.0.1:8000")
+    a = ap.parse_args()
+    API = a.api
+    ROOT = os.path.abspath(a.root)
+    if not os.path.isdir(ROOT):
+        print("构建产物目录不存在: %s" % ROOT)
+        return 1
+    print("serving %s at http://127.0.0.1:%d  (api -> %s)" % (ROOT, a.port, API))
+    Server(("127.0.0.1", a.port), Handler).serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -46,6 +46,7 @@ export interface MessageView {
     id: string
     role: 'user' | 'assistant'
     agentRole?: string
+    perspective?: string
     content: string
     answer?: string
     intent?: string
@@ -56,16 +57,39 @@ export interface MessageView {
     evidence?: EvidenceItem[]
     actions?: ActionItem[]
     steps?: StepItem[]
+    followUps?: string[]
 }
 
 export interface AgentRoleVo {
     id: string
     name: string
+    perspective: string
+    audience: string
     tagline: string
     scope: string
     forbidden: string
     skills: string[]
     suggestions: string[]
+}
+
+export interface PerspectiveVo {
+    id: string
+    name: string
+    audience: string
+    desc: string
+    roles: string[]
+}
+
+export interface TargetVo {
+    agentId: string
+    hostname: string
+    ipAddress: string
+    osType: string
+    osVersion: string
+    status: string
+    agentVersion?: string
+    department?: string
+    responsiblePerson?: string
 }
 
 export interface SkillVo {
@@ -98,13 +122,17 @@ export function deleteSession(id: string) {
     return request.delete(`/insight/chat/sessions/${id}`)
 }
 
-/** 提问：同步返回完整回答（结论 + 依据 + 动作 + 执行过程） */
+/** 提问：同步返回完整回答（结论 + 依据 + 动作 + 执行过程 + 追问建议） */
 export function ask(sessionId: string, data: { content: string; role?: string; boundType?: string; boundId?: string; boundLabel?: string }) {
     return request.post(`/insight/chat/sessions/${sessionId}/messages`, data)
 }
 
-export function getAgents() {
-    return request.get('/insight/agents')
+export function getPerspectives() {
+    return request.get('/insight/perspectives')
+}
+
+export function getAgents(perspective?: string) {
+    return request.get('/insight/agents', { params: { perspective } })
 }
 
 export function getSkills() {
@@ -113,4 +141,9 @@ export function getSkills() {
 
 export function toggleSkill(id: string, enabled: boolean) {
     return request.post(`/insight/skills/${id}/toggle`, { enabled })
+}
+
+/** 关联对象候选：按主机名/IP 搜索终端，避免手工粘贴 agentId */
+export function getTargets(keyword?: string) {
+    return request.get('/insight/targets', { params: { keyword, size: 20 } })
 }
