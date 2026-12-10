@@ -167,8 +167,12 @@ public class HostAssetRecordService {
         log.info("Cleaned up {} old inactive host_asset_record entries before {}", deleted, threshold);
     }
 
-    public List<HostAssetRecord> getCurrentSnapshot(String agentId) {
-        return hostAssetRecordMapper.selectList(new LambdaQueryWrapper<HostAssetRecord>()
+    /** 按资产类型统计 ACTIVE 记录数（SQL 聚合，供轻量摘要使用） */
+    public java.util.List<java.util.Map<String, Object>> countActiveByType(String agentId) {
+        return hostAssetRecordMapper.countActiveByType(agentId);
+    }
+
+    public List<HostAssetRecord> getCurrentSnapshot(String agentId) {        return hostAssetRecordMapper.selectList(new LambdaQueryWrapper<HostAssetRecord>()
                 .eq(HostAssetRecord::getAgentId, agentId)
                 .eq(HostAssetRecord::getStatus, "ACTIVE"));
     }

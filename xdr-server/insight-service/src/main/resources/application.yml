@@ -1,0 +1,41 @@
+server:
+  port: 8008
+
+spring:
+  application:
+    name: insight-service
+  datasource:
+    url: jdbc:mysql://${XDR_DB_HOST:localhost}:${XDR_DB_PORT:3306}/xdr_insight?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${SPRING_DATASOURCE_USERNAME:root}
+    password: ${SPRING_DATASOURCE_PASSWORD:password}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  data:
+    redis:
+      host: ${XDR_REDIS_HOST:localhost}
+      port: ${XDR_REDIS_PORT:6379}
+
+mybatis-plus:
+  mapper-locations: classpath*:mapper/**/*.xml
+  global-config:
+    db-config:
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+# 服务间调用地址：本地默认 localhost，容器部署时用环境变量覆盖为容器服务名
+xdr:
+  services:
+    asset-url: ${XDR_ASSET_URL:http://localhost:8002}
+    baseline-url: ${XDR_BASELINE_URL:http://localhost:8003}
+    threat-url: ${XDR_THREAT_URL:http://localhost:8004}
+    policy-url: ${XDR_POLICY_URL:http://localhost:8005}
+    compliance-url: ${XDR_COMPLIANCE_URL:http://localhost:8007}
+  insight:
+    # 会话保留天数，过期由清理任务删除（设计文档 11.5：保留 30 天）
+    session-retention-days: 30
+    # 模型措辞开关：S1 阶段只用规则模板，接模型后改为 true
+    llm-enabled: false
+
+logging:
+  level:
+    com.xdr: debug

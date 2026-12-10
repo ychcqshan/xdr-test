@@ -44,6 +44,12 @@ const routes: RouteRecordRaw[] = [
                 meta: { title: '基线管理', icon: 'Memo' },
             },
             {
+                path: 'insight',
+                name: 'Insight',
+                component: () => import('@/views/insight/InsightView.vue'),
+                meta: { title: '智能分析', icon: 'ChatDotRound' },
+            },
+            {
                 path: 'compliance',
                 name: 'Compliance',
                 component: () => import('@/views/compliance/ComplianceView.vue'),

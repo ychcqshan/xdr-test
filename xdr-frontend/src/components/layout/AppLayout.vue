@@ -55,6 +55,12 @@
           <span>探针下载</span>
         </el-menu-item>
 
+        <div class="menu-section">分析</div>
+        <el-menu-item index="/insight">
+          <el-icon><ChatDotRound /></el-icon>
+          <span>智能分析</span>
+        </el-menu-item>
+
         <div class="menu-section">系统</div>
         <el-menu-item index="/users">
           <el-icon><User /></el-icon>
@@ -125,7 +131,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { 
   Menu as IconMenu, Platform, Warning, User, Monitor, SetUp, Search,
-  Stamp, Upload, Memo, Checked, Bell, ArrowDown, Download 
+  Stamp, Upload, Memo, Checked, Bell, ArrowDown, Download, ChatDotRound
 } from '@element-plus/icons-vue'
 
 const route = useRoute()

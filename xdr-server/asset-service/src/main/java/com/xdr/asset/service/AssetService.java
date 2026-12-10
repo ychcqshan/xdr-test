@@ -18,6 +18,7 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -252,6 +253,53 @@ public class AssetService {
                 new LambdaQueryWrapper<Asset>().eq(Asset::getStatus, "ONLINE"));
         long offline = total - online;
         return Map.of("total", total, "online", online, "offline", offline);
+    }
+
+    /**
+     * 单机轻量摘要：只回属性 + 各类资产计数，不反序列化明细、不跨服务调用。
+     * <p>
+     * 存在的理由是性能：getAggregatedAssetDetail 会把每一条进程/端口/软件 JSON 逐个解析，
+     * 再加三次事件查询与两次跨服务调用，实测 ~4s。智能问答需要秒级返回，
+     * 且它要的只是"这台机器长什么样、有哪些面"，不需要 16 万字符的全量明细。
+     */
+    public Map<String, Object> getSummary(String agentId) {
+        Asset asset = assetMapper.selectOne(new LambdaQueryWrapper<Asset>().eq(Asset::getAgentId, agentId));
+        if (asset == null) {
+            throw new BusinessException("资产不存在");
+        }
+
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        // 走 SQL 聚合而不是 selectList：单台终端 ACTIVE 记录可达 17 万条（TRAFFIC/DNS 占绝大多数），
+        // 拉回内存计数要 3.7 秒，聚合查询约 30ms。
+        for (Map<String, Object> row : hostAssetRecordService.countActiveByType(agentId)) {
+            Object type = row.get("assetType");
+            Object cnt = row.get("cnt");
+            if (type == null) {
+                continue;
+            }
+            counts.put(String.valueOf(type), cnt instanceof Number n ? n.intValue() : 0);
+        }
+
+        AssetUser user = assetUserMapper.selectOne(
+                new LambdaQueryWrapper<AssetUser>().eq(AssetUser::getAgentId, agentId));
+
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("agentId", asset.getAgentId());
+        m.put("hostname", asset.getHostname());
+        m.put("osType", asset.getOsType());
+        m.put("osVersion", asset.getOsVersion());
+        m.put("cpuArch", asset.getCpuArch());
+        m.put("ipAddress", asset.getIpAddress());
+        m.put("macAddress", asset.getMacAddress());
+        m.put("status", asset.getStatus());
+        m.put("agentVersion", asset.getAgentVersion());
+        m.put("lastHeartbeat", asset.getLastHeartbeat());
+        m.put("riskScore", asset.getRiskScore());
+        m.put("department", asset.getDepartment());
+        m.put("responsiblePerson", asset.getResponsiblePerson());
+        m.put("username", user == null ? null : user.getUsername());
+        m.put("counts", counts);
+        return m;
     }
 
     /**

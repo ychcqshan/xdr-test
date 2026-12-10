@@ -28,6 +28,7 @@
         <module>policy-service</module>
         <module>upgrade-service</module>
         <module>compliance-service</module>
+        <module>insight-service</module>
     </modules>
 
     <properties>

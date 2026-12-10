@@ -50,6 +50,11 @@ spring:
           predicates:
             - Path=/api/v1/compliance/**
 
+        - id: insight-service
+          uri: ${XDR_INSIGHT_URI:http://localhost:8008}
+          predicates:
+            - Path=/api/v1/insight/**
+
   codec:
     max-in-memory-size: 10MB
 

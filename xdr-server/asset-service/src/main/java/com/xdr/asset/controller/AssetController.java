@@ -70,6 +70,15 @@ public class AssetController {
         return ApiResponse.ok();
     }
 
+    /**
+     * 单机轻量摘要（智能问答与列表悬停用）。
+     * 与 /{agentId}/details 的区别：只回属性与各类计数，不返回明细，实测 <100ms。
+     */
+    @GetMapping("/{agentId}/summary")
+    public ApiResponse<Map<String, Object>> getSummary(@PathVariable String agentId) {
+        return ApiResponse.ok(assetService.getSummary(agentId));
+    }
+
     /** S-ASSET-010: 获取指定时间点的资产快照 (时光机) */
     @GetMapping("/{agentId}/timeline")
     public ApiResponse<java.util.List<com.xdr.asset.model.HostAssetRecord>> getAssetTimeline(

@@ -329,6 +329,62 @@ CREATE TABLE IF NOT EXISTS compliance_result (
 );
 
 -- =============================================
+-- 智能分析服务数据库（insight-service 8008）
+-- 只存会话与消息，不复制业务数据：依据一律按引用 id 回查现场，
+-- 避免"分析结论用的数据和资产页看到的数据不是同一份"。
+-- =============================================
+CREATE DATABASE IF NOT EXISTS xdr_insight DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE xdr_insight;
+
+-- 会话：绑定实体 + 当前角色。user_id 来自网关透传的 X-User-Id，会话仅本人可见。
+CREATE TABLE IF NOT EXISTS chat_session (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL COMMENT '归属用户（网关 X-User-Id）',
+    title VARCHAR(200) NOT NULL,
+    agent_role VARCHAR(32) NOT NULL DEFAULT 'threat' COMMENT 'overview/threat/response/compliance',
+    bound_type VARCHAR(32) COMMENT 'AGENT/ALERT/BASELINE/MODULE/空',
+    bound_id VARCHAR(64),
+    bound_label VARCHAR(200),
+    message_count INT NOT NULL DEFAULT 0,
+    last_active_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted INT NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_user_active (user_id, last_active_at)
+);
+
+-- 消息：content 是结论一句话，answer 是正文，payload 是 evidence/actions/steps 的 JSON。
+-- 拆成三列而不是整段 JSON，是为了列表页与"结论摘要"能直接走索引，不必解析大字段。
+CREATE TABLE IF NOT EXISTS chat_message (
+    id VARCHAR(36) PRIMARY KEY,
+    session_id VARCHAR(36) NOT NULL,
+    role VARCHAR(16) NOT NULL COMMENT 'user/assistant',
+    agent_role VARCHAR(32) COMMENT '回答角色，user 消息为空',
+    content TEXT COMMENT '结论（一句话）',
+    answer LONGTEXT COMMENT '正文段落',
+    payload LONGTEXT COMMENT 'JSON: evidence[], actions[], steps[], confidence, mode',
+    intent VARCHAR(32),
+    mode VARCHAR(16) NOT NULL DEFAULT 'rule' COMMENT 'rule/hybrid',
+    duration_ms INT DEFAULT 0,
+    deleted INT NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_session_time (session_id, created_at)
+);
+
+-- Skill 启停（按用户维度，不影响其他人）
+CREATE TABLE IF NOT EXISTS insight_skill_pref (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL,
+    skill_id VARCHAR(64) NOT NULL,
+    enabled TINYINT NOT NULL DEFAULT 1,
+    deleted INT NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_user (user_id)
+);
+
+-- =============================================
 -- 内置种子数据（幂等，可重复执行）
 -- 没有这些数据，合规页与策略页打开是空白，用户无法判断是"没数据"还是"坏了"
 -- =============================================
@@ -365,5 +421,6 @@ GRANT ALL PRIVILEGES ON xdr_threat.*     TO 'root'@'%';
 GRANT ALL PRIVILEGES ON xdr_policy.*     TO 'root'@'%';
 GRANT ALL PRIVILEGES ON xdr_upgrade.*    TO 'root'@'%';
 GRANT ALL PRIVILEGES ON xdr_compliance.* TO 'root'@'%';
+GRANT ALL PRIVILEGES ON xdr_insight.*    TO 'root'@'%';
 
 FLUSH PRIVILEGES;
