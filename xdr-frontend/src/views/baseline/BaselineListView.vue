@@ -112,6 +112,7 @@
                     <el-dropdown-menu class="elite-dropdown-menu">
                       <el-dropdown-item @click="viewItems(row)">查看明细</el-dropdown-item>
                       <el-dropdown-item @click="handleCopy(row)">克隆副本</el-dropdown-item>
+                      <el-dropdown-item @click="handlePromote(row)">设为全网模板</el-dropdown-item>
                       <el-dropdown-item divided @click="handleApprove(row)">固化为基线</el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
@@ -207,7 +208,7 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import {
   getBaselines, getBaselineItems, approveBaseline, startLearning,
-  getBaselineStats, getBaselineDiffs, copyBaseline
+  getBaselineStats, getBaselineDiffs, copyBaseline, promoteToTemplate
 } from '@/api/baseline'
 import { Plus, Compass, Connection, Switch } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -425,6 +426,32 @@ async function handleCopy(row: any) {
     if (!value) return
     await copyBaseline(row.agentId, String(value).trim(), row.type)
     ElMessage.success('基线已克隆，目标终端需审核后生效')
+    await fetchBaselines()
+  } catch (e: any) {
+    if (e !== 'cancel' && e !== 'close') { /* 拦截器已提示 */ }
+  }
+}
+
+/**
+ * 设为全网模板：把一台终端的生效基线变成"所有终端都该长这样"的标准。
+ * 之后没建本地基线的终端会自动按模板比对，并在首次上报时落地本地记录，
+ * 这样不需要一台台去点"开始学习"再等 7 天审批。
+ */
+async function handlePromote(row: any) {
+  if (!row) return
+  if (row.status !== 'ACTIVE') {
+    ElMessage.warning('只有已固化（ACTIVE）的基线才能设为模板，请先固化为基线')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将 ${typeLabel(row.type)} 基线（来自 ${row.agentId}）设为全网模板？` +
+      '之后所有尚未建立本地基线的终端都会按它比对，并在首次上报时自动建档。',
+      '设为全网模板',
+      { confirmButtonText: '设为模板', cancelButtonText: '取消', type: 'warning', customClass: 'elite-message-box' }
+    )
+    await promoteToTemplate(row.id || row.baselineId)
+    ElMessage.success('已设为全网模板，终端下次上报时自动按模板建档')
     await fetchBaselines()
   } catch (e: any) {
     if (e !== 'cancel' && e !== 'close') { /* 拦截器已提示 */ }

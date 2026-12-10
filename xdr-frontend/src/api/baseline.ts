@@ -37,6 +37,24 @@ export function copyBaseline(sourceAgentId: string, targetAgentId: string, type:
     })
 }
 
+/**
+ * 把某台终端的生效基线提升为全网模板。
+ * 之后没建本地基线的终端会自动按模板比对，首次上报时落地一条本地基线。
+ */
+export function promoteToTemplate(baselineId: string) {
+    return request.post(`/baselines/${baselineId}/promote`)
+}
+
+/** 当前全网模板列表 */
+export function getTemplates() {
+    return request.get('/baselines/templates')
+}
+
+/** 取消某类型的全网模板（终端已落地的本地基线保留） */
+export function removeTemplate(type: string) {
+    return request.delete(`/baselines/templates/${type}`)
+}
+
 /** 手动新增基线项 */
 export function addManualItem(agentId: string, type: string, item: Record<string, any>) {
     return request.post(`/baselines/${agentId}/${type}/items/manual`, item)

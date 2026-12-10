@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>运营分析智能体 · 静态原型</title>
+<style>
+  :root{
+    --bg:#f4f6fb; --card:#ffffff; --ink:#1b2437; --ink-2:#5a6478; --ink-3:#8d97ab;
+    --line:#e6ebf3; --brand:#2450e6; --brand-soft:#eef2ff;
+    --red:#d93a2b; --red-soft:#fdeeec; --amber:#b8791a; --amber-soft:#fdf5e6;
+    --green:#1f8a5b; --green-soft:#eaf7f1; --violet:#6b3fd4; --violet-soft:#f1ecfd;
+    --radius:14px; --shadow:0 1px 2px rgba(24,39,75,.04),0 8px 24px rgba(24,39,75,.06);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:"Inter","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
+  .shell{display:grid;grid-template-columns:212px minmax(0,1fr) 320px;min-height:100vh}
+  /* ---------- 左导航 ---------- */
+  .side{background:#0e1526;color:#c8d1e4;padding:20px 14px;display:flex;flex-direction:column;gap:26px}
+  .logo{display:flex;align-items:center;gap:10px;padding:0 6px}
+  .logo-mark{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,#3d6bff,#7a4dff);
+    display:grid;place-items:center;color:#fff;font-weight:700;font-size:13px}
+  .logo b{color:#fff;font-size:14px;letter-spacing:.3px}
+  .logo span{display:block;font-size:11px;color:#7f8cab}
+  .nav-group{font-size:11px;color:#66738f;letter-spacing:.8px;padding:0 8px;margin-bottom:8px}
+  .nav a{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:9px;color:#c8d1e4;
+    text-decoration:none;font-size:13px;margin-bottom:2px}
+  .nav a.on{background:rgba(84,124,255,.16);color:#fff;font-weight:600}
+  .nav a:hover{background:rgba(255,255,255,.06)}
+  .dot{width:6px;height:6px;border-radius:50%;background:#5a6a8c}
+  .nav a.on .dot{background:#6f9bff;box-shadow:0 0 0 4px rgba(111,155,255,.18)}
+  .side-foot{margin-top:auto;font-size:11px;color:#5f6b85;padding:0 8px;line-height:1.7}
+  /* ---------- 主区 ---------- */
+  .main{padding:22px 26px 30px;min-width:0}
+  .topbar{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:20px}
+  h1{font-size:20px;margin:0 0 4px;font-weight:700;letter-spacing:-.2px}
+  .sub{color:var(--ink-3);font-size:12.5px}
+  .top-actions{display:flex;align-items:center;gap:10px;flex-shrink:0}
+  .seg{display:flex;background:#fff;border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px}
+  .seg button{border:0;background:transparent;color:var(--ink-2);font-size:12.5px;padding:6px 12px;
+    border-radius:8px;cursor:pointer;font-family:inherit}
+  .seg button.on{background:var(--brand-soft);color:var(--brand);font-weight:600}
+  .btn{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:10px;padding:8px 14px;
+    font-size:13px;cursor:pointer;font-family:inherit;font-weight:500}
+  .btn.primary{background:var(--brand);border-color:var(--brand);color:#fff;
+    box-shadow:0 4px 12px rgba(36,80,230,.22)}
+  /* KPI */
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:16px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;box-shadow:var(--shadow)}
+  .kpi .label{font-size:12px;color:var(--ink-3);display:flex;align-items:center;gap:6px}
+  .kpi .val{font-size:26px;font-weight:700;letter-spacing:-.6px;margin:6px 0 2px;font-variant-numeric:tabular-nums}
+  .kpi .val small{font-size:13px;font-weight:600;color:var(--ink-3);margin-left:2px}
+  .kpi .delta{font-size:11.5px;color:var(--ink-3)}
+  .up{color:var(--red);font-weight:600}     /* 告警上升用红（国内习惯：涨=红） */
+  .down{color:var(--green);font-weight:600}
+  .tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:20px;font-weight:600}
+  .t-red{background:var(--red-soft);color:var(--red)} .t-amber{background:var(--amber-soft);color:var(--amber)}
+  .t-green{background:var(--green-soft);color:var(--green)} .t-violet{background:var(--violet-soft);color:var(--violet)}
+  .t-blue{background:var(--brand-soft);color:var(--brand)}
+  /* 网格 */
+  .row{display:grid;grid-template-columns:1.55fr 1fr;gap:14px;margin-bottom:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    box-shadow:var(--shadow);overflow:hidden}
+  .card-hd{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 0}
+  .card-hd h3{font-size:13.5px;margin:0;font-weight:650}
+  .card-hd .hint{font-size:11.5px;color:var(--ink-3)}
+  .legend{display:flex;gap:12px;font-size:11.5px;color:var(--ink-2);padding:8px 16px 0}
+  .lg{display:flex;align-items:center;gap:5px}
+  .sw{width:14px;height:3px;border-radius:2px}
+  .chart-wrap{padding:6px 10px 12px}
+  svg{display:block;width:100%;height:auto}
+  .axis{font-size:10px;fill:#98a2b6}
+  /* 健康分布 */
+  .health{padding:10px 16px 16px}
+  .hbar{margin-bottom:11px}
+  .hbar .top{display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px}
+  .hbar .top b{font-variant-numeric:tabular-nums;font-weight:650}
+  .track{height:7px;background:#f0f3f9;border-radius:6px;overflow:hidden}
+  .fill{height:100%;border-radius:6px}
+  .foot-note{font-size:11px;color:var(--ink-3);padding:0 16px 14px;line-height:1.6}
+  /* 对话 */
+  .chat{padding:6px 16px 16px}
+  .msg{display:flex;gap:10px;margin-bottom:16px}
+  .ava{width:26px;height:26px;border-radius:8px;flex-shrink:0;display:grid;place-items:center;
+    font-size:11px;font-weight:700;color:#fff}
+  .ava.user{background:#5a6478}
+  .ava.ai{background:linear-gradient(135deg,#3d6bff,#7a4dff)}
+  .bubble{background:#f7f9fd;border:1px solid var(--line);border-radius:12px;padding:10px 13px;
+    font-size:13px;color:var(--ink);max-width:100%}
+  .msg.user .bubble{background:var(--brand-soft);border-color:#dbe4ff;color:#1c3ea8}
+  .answer{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 15px}
+  .answer h4{margin:0 0 8px;font-size:13px;font-weight:650;display:flex;align-items:center;gap:7px}
+  .answer p{margin:0 0 10px;font-size:13px;color:var(--ink-2);line-height:1.65}
+  .evidence{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 12px}
+  .chip{font-size:11.5px;color:var(--brand);background:var(--brand-soft);border:1px solid #dbe4ff;
+    padding:3px 9px;border-radius:20px;cursor:pointer}
+  .chip:hover{background:#e2e9ff}
+  .sugg{border-top:1px dashed var(--line);padding-top:12px}
+  .sugg .row-s{display:flex;align-items:flex-start;gap:9px;margin-bottom:9px}
+  .num{width:17px;height:17px;border-radius:5px;background:#eef1f7;color:var(--ink-2);font-size:10.5px;
+    display:grid;place-items:center;flex-shrink:0;font-weight:700;margin-top:1px}
+  .sugg .txt{font-size:12.5px;color:var(--ink);line-height:1.55}
+  .sugg .txt em{font-style:normal;color:var(--ink-3);font-size:11.5px;display:block;margin-top:2px}
+  .answer-foot{display:flex;align-items:center;justify-content:space-between;margin-top:12px;
+    font-size:11.5px;color:var(--ink-3)}
+  .answer-foot .acts{display:flex;gap:8px}
+  .mini{border:1px solid var(--line);background:#fff;border-radius:8px;padding:4px 10px;font-size:11.5px;
+    cursor:pointer;font-family:inherit;color:var(--ink-2)}
+  .mini.brand{color:var(--brand);border-color:#d5e0ff;background:#f7f9ff}
+  /* 右栏 */
+  .aside{padding:22px 20px 26px 0}
+  .aside-inner{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    box-shadow:var(--shadow);padding:16px}
+  .aside h2{font-size:14px;margin:0 0 3px;font-weight:650}
+  .aside .sub{margin-bottom:14px}
+  .adv{border:1px solid var(--line);border-radius:11px;padding:11px 12px;margin-bottom:10px;background:#fff}
+  .adv .hd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+  .adv .hd b{font-size:12.5px;font-weight:650}
+  .adv p{margin:0 0 8px;font-size:11.8px;color:var(--ink-2);line-height:1.6}
+  .adv .meta{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--ink-3);margin-bottom:9px}
+  .adv .go{width:100%;border:1px solid #d5e0ff;background:#f7f9ff;color:var(--brand);border-radius:8px;
+    padding:6px;font-size:12px;cursor:pointer;font-family:inherit;font-weight:600}
+  .adv .go.ghost{background:#fff;color:var(--ink-2);border-color:var(--line)}
+  .conf{display:flex;align-items:center;gap:5px}
+  .conf .bar{width:34px;height:3px;border-radius:2px;background:#e9edf5;overflow:hidden}
+  .conf .bar i{display:block;height:100%;background:var(--brand)}
+  .stamp{margin-top:14px;border-top:1px solid var(--line);padding-top:12px;
+    font-size:11px;color:var(--ink-3);line-height:1.7}
+  @media (max-width:1280px){
+    .shell{grid-template-columns:200px minmax(0,1fr)}
+    .aside{display:none}
+  }
+  @media (max-width:920px){
+    .shell{grid-template-columns:1fr}.side{display:none}
+    .kpis{grid-template-columns:repeat(2,1fr)}.row{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- 左导航 -->
+  <aside class="side">
+    <div class="logo">
+      <div class="logo-mark">XD</div>
+      <div><b>XDR 平台</b><span>终端安全运营</span></div>
+    </div>
+    <nav class="nav">
+      <div class="nav-group">运营分析</div>
+      <a class="on" href="#"><i class="dot"></i>态势总览</a>
+      <a href="#"><i class="dot"></i>智能问答</a>
+      <a href="#"><i class="dot"></i>报告中心</a>
+      <a href="#"><i class="dot"></i>分析剧本</a>
+      <div class="nav-group" style="margin-top:18px">资产管理</div>
+      <a href="#"><i class="dot"></i>终端列表</a>
+      <a href="#"><i class="dot"></i>基线审计</a>
+      <div class="nav-group" style="margin-top:18px">检测响应</div>
+      <a href="#"><i class="dot"></i>告警处置</a>
+      <a href="#"><i class="dot"></i>防护策略</a>
+      <a href="#"><i class="dot"></i>合规建议</a>
+    </nav>
+    <div class="side-foot">
+      数据截至 12-10 13:00<br>
+      规则模式 · 未接入大模型
+    </div>
+  </aside>
+
+  <!-- 主区 -->
+  <main class="main">
+    <div class="topbar">
+      <div>
+        <h1>安全态势总览</h1>
+        <div class="sub">昨日 00:00 — 今日 13:00 ｜ 覆盖终端 128 台 ｜ 数据源：资产 / 告警 / 基线 / 合规 / 策略</div>
+      </div>
+      <div class="top-actions">
+        <div class="seg">
+          <button>今日</button><button class="on">近 7 天</button><button>近 30 天</button>
+        </div>
+        <button class="btn">导出证据</button>
+        <button class="btn primary">生成运营日报</button>
+      </div>
+    </div>
+
+    <!-- KPI -->
+    <section class="kpis">
+      <div class="kpi">
+        <div class="label">终端在线率 <span class="tag t-green">达标</span></div>
+        <div class="val">96.9<small>%</small></div>
+        <div class="delta">124 / 128 在线 · 离线 3 · 静默 1</div>
+      </div>
+      <div class="kpi">
+        <div class="label">高风险终端</div>
+        <div class="val">4</div>
+        <div class="delta"><span class="up">↑ 2</span> 较上周期 · 其中 1 台待处置</div>
+      </div>
+      <div class="kpi">
+        <div class="label">平均处置时长 MTTR</div>
+        <div class="val">2.4<small>h</small></div>
+        <div class="delta"><span class="down">↓ 18%</span> 较上周期</div>
+      </div>
+      <div class="kpi">
+        <div class="label">未处置告警</div>
+        <div class="val">17</div>
+        <div class="delta">CRITICAL 3 · HIGH 6 · MEDIUM 8</div>
+      </div>
+    </section>
+
+    <!-- 趋势 + 健康 -->
+    <section class="row">
+      <div class="card">
+        <div class="card-hd">
+          <h3>告警量与处置时长趋势</h3>
+          <span class="hint">近 7 天 · 已去重</span>
+        </div>
+        <div class="legend">
+          <span class="lg"><i class="sw" style="background:#2450e6"></i>告警量（条）</span>
+          <span class="lg"><i class="sw" style="background:#c9a227"></i>平均处置时长（小时）</span>
+        </div>
+        <div class="chart-wrap">
+          <svg viewBox="0 0 560 190" role="img" aria-label="告警量与处置时长趋势">
+            <g stroke="#eef1f7" stroke-width="1">
+              <line x1="40" y1="20" x2="540" y2="20"/><line x1="40" y1="60" x2="540" y2="60"/>
+              <line x1="40" y1="100" x2="540" y2="100"/><line x1="40" y1="140" x2="540" y2="140"/>
+            </g>
+            <g class="axis" text-anchor="end">
+              <text x="34" y="24">60</text><text x="34" y="64">45</text>
+              <text x="34" y="104">30</text><text x="34" y="144">15</text>
+              <text x="34" y="176">0</text>
+            </g>
+            <!-- 告警量柱 -->
+            <g fill="#2450e6" opacity=".9">
+              <rect x="62"  y="76"  width="26" height="88" rx="4"/>
+              <rect x="131" y="90"  width="26" height="74" rx="4"/>
+              <rect x="200" y="61"  width="26" height="103" rx="4"/>
+              <rect x="269" y="104" width="26" height="60" rx="4"/>
+              <rect x="338" y="83"  width="26" height="81" rx="4"/>
+              <rect x="407" y="107" width="26" height="57" rx="4"/>
+              <rect x="476" y="118" width="26" height="46" rx="4"/>
+            </g>
+            <!-- 处置时长折线 -->
+            <polyline fill="none" stroke="#c9a227" stroke-width="2.4" stroke-linecap="round"
+              points="75,138 144,128 213,116 282,124 351,104 420,96 489,88"/>
+            <g fill="#fff" stroke="#c9a227" stroke-width="2">
+              <circle cx="75" cy="138" r="3.4"/><circle cx="144" cy="128" r="3.4"/>
+              <circle cx="213" cy="116" r="3.4"/><circle cx="282" cy="124" r="3.4"/>
+              <circle cx="351" cy="104" r="3.4"/><circle cx="420" cy="96" r="3.4"/>
+              <circle cx="489" cy="88" r="3.4"/>
+            </g>
+            <g class="axis" text-anchor="middle">
+              <text x="75" y="182">12-04</text><text x="144" y="182">12-05</text>
+              <text x="213" y="182">12-06</text><text x="282" y="182">12-07</text>
+              <text x="351" y="182">12-08</text><text x="420" y="182">12-09</text>
+              <text x="489" y="182">12-10</text>
+            </g>
+            <g>
+              <rect x="392" y="26" width="120" height="34" rx="8" fill="#f7f9fd" stroke="#e6ebf3"/>
+              <text x="402" y="42" font-size="10.5" fill="#5a6478">12-09 告警 48 条</text>
+              <text x="402" y="55" font-size="10.5" fill="#8d97ab">平均处置 1.9 小时</text>
+            </g>
+          </svg>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd"><h3>终端健康分布</h3><span class="hint">128 台</span></div>
+        <div class="health">
+          <div class="hbar">
+            <div class="top"><span>在线且数据正常</span><b>124</b></div>
+            <div class="track"><div class="fill" style="width:96.9%;background:#1f8a5b"></div></div>
+          </div>
+          <div class="hbar">
+            <div class="top"><span>高风险（告警 + 基线偏差）</span><b>4</b></div>
+            <div class="track"><div class="fill" style="width:3.1%;background:#d93a2b"></div></div>
+          </div>
+          <div class="hbar">
+            <div class="top"><span>离线超过 24 小时</span><b>3</b></div>
+            <div class="track"><div class="fill" style="width:2.3%;background:#b8791a"></div></div>
+          </div>
+          <div class="hbar">
+            <div class="top"><span>心跳静默（&gt; 2 周期）</span><b>1</b></div>
+            <div class="track"><div class="fill" style="width:0.8%;background:#6b3fd4"></div></div>
+          </div>
+          <div class="hbar" style="margin-bottom:0">
+            <div class="top"><span>版本落后（非最新探针）</span><b>9</b></div>
+            <div class="track"><div class="fill" style="width:7%;background:#8d97ab"></div></div>
+          </div>
+        </div>
+        <div class="foot-note">
+          离线 3 台集中在「研发一部」同一网段（10.20.31.0/24），疑似交换机侧问题，不是终端异常。
+        </div>
+      </div>
+    </section>
+
+    <!-- 智能分析 -->
+    <section class="card">
+      <div class="card-hd">
+        <h3>智能分析</h3>
+        <span class="hint">规则模式 · 结论均带数据依据</span>
+      </div>
+      <div class="chat">
+        <div class="msg">
+          <div class="ava user">运</div>
+          <div class="bubble">昨天有哪些需要我今天优先处理？</div>
+        </div>
+        <div class="msg">
+          <div class="ava ai">AI</div>
+          <div class="answer" style="flex:1">
+            <h4>一、1 台终端疑似入侵，建议今天上午处置
+              <span class="tag t-red">CRITICAL</span></h4>
+            <p>
+              <b>AGENT-5D0068E6…</b>（研发一部 · 张××）24 小时内产生 4 条 CRITICAL 告警，
+              同时基线出现 3 项「新增」：<code>svchost.exe</code> 从用户临时目录启动、
+              新增对外监听端口 44501、新增计划任务。三者时间相邻（12-09 22:14 — 22:31），
+              符合「落地—驻留—外联」的典型序列，而不是零散误报。
+            </p>
+            <div class="evidence">
+              <span class="chip">告警 4 条 CRITICAL</span>
+              <span class="chip">基线新增 3 项</span>
+              <span class="chip">资产变更 1 次</span>
+              <span class="chip">关联规则 T1055 / T1053</span>
+            </div>
+
+            <h4 style="margin-top:2px">二、策略配置未生效，属可自查项
+              <span class="tag t-amber">HIGH</span></h4>
+            <p>
+              防护策略里 USB 已设为「完全阻断」，但 128 台终端中 112 台没有策略生效回执。
+              这不是策略写错，而是 Agent 侧的 USB 管控本轮刚刚落地，存量终端需升级探针后才会执行。
+            </p>
+            <div class="evidence">
+              <span class="chip">策略版本 v7</span>
+              <span class="chip">生效回执 16 / 128</span>
+            </div>
+
+            <div class="sugg">
+              <div class="row-s"><span class="num">1</span><div class="txt">
+                对 AGENT-5D0068E6… 先做取证扫描，再隔离（影响 1 台终端、3 个业务进程）
+                <em>依据：CRITICAL 告警 4 条与基线新增 3 项在同一 17 分钟窗口内</em>
+              </div></div>
+              <div class="row-s"><span class="num">2</span><div class="txt">
+                排查「研发一部」10.20.31.0/24 网段出口，恢复 3 台离线终端上报
+                <em>依据：3 台离线终端最后心跳集中在 12-09 23:40 前后，非分散掉线</em>
+              </div></div>
+              <div class="row-s" style="margin-bottom:0"><span class="num">3</span><div class="txt">
+                把 USB 管控策略与探针升级任务关联，先灰度 10 台验证回执
+                <em>依据：策略已配置但 112 台无回执，属于「配了不生效」</em>
+              </div></div>
+            </div>
+
+            <div class="answer-foot">
+              <span>置信度 中高 · 数据截至 13:00 · 依据可点开核对</span>
+              <div class="acts">
+                <button class="mini">查看依据</button>
+                <button class="mini brand">转处置工单</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="msg">
+          <div class="ava user">运</div>
+          <div class="bubble">这台机器的基线偏差，和上周比是变多还是变少？</div>
+        </div>
+        <div class="msg">
+          <div class="ava ai">AI</div>
+          <div class="answer" style="flex:1">
+            <h4>偏差在 12-09 22:00 后突增，此前一周平稳</h4>
+            <p>
+              该终端近 7 天平均偏差 2.1 项，12-09 22:00 之后单次比对跳到 6 项。
+              剔除 <code>pid</code>、登录时间这类每轮必变字段后仍为 4 项，说明是真的新增，
+              不是快照噪声（比对口径已按类型过滤不稳定字段）。
+            </p>
+            <div class="evidence">
+              <span class="chip">7 天偏差曲线</span>
+              <span class="chip">逐项 Visual Diff</span>
+            </div>
+            <div class="answer-foot">
+              <span>置信度 高 · 已排除 pid 抖动</span>
+              <div class="acts"><button class="mini">打开时间线</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 右栏建议 -->
+  <aside class="aside">
+    <div class="aside-inner">
+      <h2>今日建议</h2>
+      <div class="sub">按影响面排序 · 3 条</div>
+
+      <div class="adv">
+        <div class="hd"><b>隔离疑似失陷终端</b><span class="tag t-red">P0</span></div>
+        <p>AGENT-5D0068E6…（研发一部）建议先取证再隔离，避免直接断网丢失内存证据。</p>
+        <div class="meta">
+          <span>影响 1 台</span><span>·</span>
+          <span class="conf">置信度<span class="bar"><i style="width:78%"></i></span></span>
+        </div>
+        <button class="go">生成取证 + 隔离任务</button>
+      </div>
+
+      <div class="adv">
+        <div class="hd"><b>优先处置 3 条 CRITICAL</b><span class="tag t-red">P0</span></div>
+        <p>3 条未处置 CRITICAL 全部集中在同一终端，处理这一台即可清空高危队列。</p>
+        <div class="meta">
+          <span>影响 1 台 / 3 条告警</span><span>·</span>
+          <span class="conf">置信度<span class="bar"><i style="width:84%"></i></span></span>
+        </div>
+        <button class="go">批量转工单</button>
+      </div>
+
+      <div class="adv">
+        <div class="hd"><b>补推探针升级任务</b><span class="tag t-amber">P1</span></div>
+        <p>112 台终端未执行 USB 管控策略，需升级探针到含管控的版本。</p>
+        <div class="meta">
+          <span>影响 112 台</span><span>·</span>
+          <span class="conf">置信度<span class="bar"><i style="width:66%"></i></span></span>
+        </div>
+        <button class="go ghost">先灰度 10 台</button>
+      </div>
+
+      <div class="stamp">
+        报告快照：2026-12-10 13:00<br>
+        本次分析调用 6 个预置查询，未调用外部模型。<br>
+        所有结论均可在「依据」中回溯到原始记录。
+      </div>
+    </div>
+  </aside>
+</div>
+</body>
+</html>

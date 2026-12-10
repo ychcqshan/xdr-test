@@ -2,6 +2,50 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.6.0（2026-12-10）Win7 探针产线、基线全网模板、策略字段真正生效
+
+这一版解决审计里"执行面是空壳"的三件事：Win7 能跑、基线能规模化、策略配了真生效。
+
+### 一、Windows 7 可用（P2-3）
+
+- 新增 Win7 产线：Python 3.8.20 + 锁定依赖（psutil 5.9.8 / requests 2.31.0 / PyYAML 6.0.1 / APScheduler 3.10.4 / cryptography 41.0.7 / watchdog 3.0.0 / pywin32 306 / PyInstaller 5.13.2），产物 `xdr-agent-win.exe` 内嵌 `python38.dll`，外层只导入 5 个系统 DLL，**无 PathCch 依赖**（实测校验脚本 `tools/check_win7_pe.py`）
+- `xdr-agent-win.spec` 参数化：`XDR_TARGET=win7` 时剔除 scapy（新版 Npcap 要求 Win10+）并关闭 UPX，同时把 `vcruntime140.dll` / `vcruntime140_1.dll` 打进包（Win7 出厂不带 VC++ 2015+ 运行库）
+- 修复 3.8 上"打包成功但启动即崩"的递归缺陷：`main.py` 的 Popen 补丁里用 `platform.system()` 判断系统，而 3.8 的 `platform.system()` 在 Windows 上会执行 `ver` 命令 → 与本补丁互相递归，改为 `sys.platform` 常量判断
+- 新增 `agent/core/platform_info.py` 能力探测：`commandLine`（4688 是否含命令行）、`scriptBlockLog`（4104）、`traffic`（scapy + Npcap），启动日志打印一行降级摘要，现场排查"为什么没告警"先看这行
+- 代码侧三处降级：`traffic_collector` 的 scapy 改为可选导入；`command_monitor` 对 4688 空命令行直接跳过（Win7 上不再拿空串去误命中通配规则）；`command_monitor` 的 4688 解析补 `NewProcessId`（BLOCK 要用）
+- `build_release.py` 支持 `--variant win7`，产出 `xdr-agent-win7.zip`（16.3 MB），README 换成 Win7 专用版，写明 **必须装 KB2999226**、只支持 Win7 SP1、三项功能降级
+- 服务端 `UpgradeService.agentFileName` 认 `win7/windows7`，下载页加"Windows 7 专用版"入口
+
+### 二、基线从"用不动"变成"能规模化"（P1-3）
+
+- **修 pid 参与判定**：`doCompare` 比对前按类型剔除不稳定字段（PROCESS 的 pid/cpuPercent/username/startTime、PORT 的 pid/processName/state、LOGIN 的 loginTime、USB 的 mountPoint、SOFTWARE 的 installDate），偏差数不再恒等于进程数
+- **全网模板基线**：模板用 `agentId=__GLOBAL__` 表达，`scope` 字段以 `@TableField(exist=false)` 返回，**不给线上库加列**，升级不需要先跑 ALTER
+- **模板自动落地**：终端上报快照时本地无基线则回退模板，并自动为该终端建一条本地 ACTIVE 基线（含 items），页面可见、后续比对不再走模板；`getActiveTypes` 同时下发模板类型，终端才会来数据
+- 新接口：`POST /baselines/{id}/promote`（设为模板）、`GET /baselines/templates`、`DELETE /baselines/templates/{type}`
+- 前端基线页操作列新增"设为全网模板"，仅允许 ACTIVE 状态
+
+### 三、策略字段真正生效（P2-1）
+
+- `policy_sync` 新增两项应用：`commands.rules` 下发到命令监控、`usb` 下发到 USB 管控
+- 命令规则带 `action: BLOCK` 时，命中即终止进程（4688 的 `NewProcessId` 转 int 后 `terminate → kill`），并强制上报（不受 `min_level` 过滤）；告警体新增 `action` 与 `blocked` 字段，未拿到 pid 时如实标 `blocked=false`
+- 新增 `agent/detector/usb_control.py`：`usb.enabled + mode` 写注册表（BLOCK → USBSTOR Start=4；READ_ONLY → StorageDevicePolicies WriteProtect=1；关闭 → 恢复 3/0），并每 30 秒巡检可移动盘接入并告警
+- 语义如实标注：注册表策略对**新插入**设备生效，已插入的需重新插拔；用户态做不到"拒绝创建进程"，BLOCK 的实际动作是"命中即终止"
+
+### 四、安装脚本（P0 一并处理）
+
+- `service.ps1`：`$PSScriptRoot` 改为兼容写法（PS 2.0 下为 null，Win7 未装 WMF 5.1 会整个中断）；`icacls` 改走 `cmd /c` 双引号（PS 2.0 不重新加引号，路径含空格会报参数无效）；启动等待从固定 6 秒改为 30 秒轮询
+- 目录授权收窄：程序目录 Users 只读（RX），`logs`/`cache` 可写，`cache.db` 单独授 M —— 消除"普通账户替换 exe 后下次重启拿 SYSTEM"的本地提权
+- 计划任务补 5 分钟 `TimeTrigger`：`RestartOnFailure` 对 `taskkill /F`（0x41306）不触发，靠"定时试图启动 + IgnoreNew"才能真正兜住被杀场景
+- 复制文件时保留 `config.yaml` / `.agent_token` / `cache.db` / `.secret` / `logs` / `cache`：**重装/升级不再丢 agent_id**，不会再变成一台新资产
+
+### 五、运营分析智能体（设计 + 原型）
+
+- `docs/design_ops_intelligence_agent_v1.md`：定位、能力边界、数据来源、三种分析模式（规则/大模型/混合）、接口设计、安全约束、四期落地
+- `prototype/ops-insight/index.html`：静态原型（态势总览 + 智能问答 + 今日建议三栏），无外部依赖，直接打开可看
+- 实现待确认后启动，建议先做规则模式（P0），大模型作为可选增强
+
+**验证**：`mvn clean install -DskipTests` 全部通过；`npm run build` 通过（含 vue-tsc）；Win7 exe 实机短跑：启动正常、能力探测输出降级摘要、无崩溃；`tools/check_win7_pe.py` 确认 `python38.dll` 且无 PathCch 依赖。
+
 ## v2.5.0（2026-12-09）发布包重新基线到 xdr-release-v2.5.0
 
 此前 v2.4.0 - v2.4.2 只有代码提交，前端产物仍在往 `xdr-release-v2.3.0/` 里写，后端 jar 更是 12/3 的旧包（不含票据下载与网关白名单改动）。这版把发布包重新对齐到当前代码，作为后续迭代的基线。

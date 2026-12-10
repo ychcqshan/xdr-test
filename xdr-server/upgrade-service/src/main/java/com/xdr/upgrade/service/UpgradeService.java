@@ -73,14 +73,7 @@ public class UpgradeService {
      * 自己配开机自启，部署动作无法标准化；zip 内含配置、自启脚本与说明。
      */
     public Resource loadAgentPackage(String platform) {
-        String name;
-        if ("windows".equalsIgnoreCase(platform) || "win".equalsIgnoreCase(platform)) {
-            name = "xdr-agent-win.zip";
-        } else if ("linux".equalsIgnoreCase(platform)) {
-            name = "xdr-agent-linux.zip";
-        } else {
-            throw new BusinessException("不支持的平台: " + platform);
-        }
+        String name = agentFileName(platform);
 
         Path file = Paths.get(agentDir).toAbsolutePath().normalize().resolve(name);
         if (!Files.exists(file)) {
@@ -90,8 +83,21 @@ public class UpgradeService {
         return new FileSystemResource(file);
     }
 
+    /**
+     * 平台 → 分发包文件名。Win7 是独立产物（Python 3.8 内嵌运行时、不含 scapy），
+     * 不能和 Win10 版混用：3.12 的运行时在 Win7 上加载不起来。
+     */
     public String agentFileName(String platform) {
-        return "linux".equalsIgnoreCase(platform) ? "xdr-agent-linux.zip" : "xdr-agent-win.zip";
+        if ("linux".equalsIgnoreCase(platform)) {
+            return "xdr-agent-linux.zip";
+        }
+        if ("win7".equalsIgnoreCase(platform) || "windows7".equalsIgnoreCase(platform)) {
+            return "xdr-agent-win7.zip";
+        }
+        if ("windows".equalsIgnoreCase(platform) || "win".equalsIgnoreCase(platform)) {
+            return "xdr-agent-win.zip";
+        }
+        throw new BusinessException("不支持的平台: " + platform);
     }
 
     /**

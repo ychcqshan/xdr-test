@@ -39,6 +39,6 @@ export function getPendingUpgradeTask(agentId: string) {
  * 探针下载：先换一次性票据，再把 URL 交给浏览器原生存盘。
  * 不走 blob，大文件才有进度条与断点续传。
  */
-export function getAgentDownloadTicket(platform: 'windows' | 'linux') {
+export function getAgentDownloadTicket(platform: 'windows' | 'win7' | 'linux') {
     return request.get(`/upgrades/agent/${platform}/ticket`)
 }

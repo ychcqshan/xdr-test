@@ -78,19 +78,22 @@ class BaselineComparator:
 
     @staticmethod
     def _default_key_builder(baseline_type: str):
-        """根据基线类型返回默认的键构造函数"""
+        """根据基线类型返回默认的键构造函数
+
+        注意：这里刻意不用 match 语句。探针要同时出 Windows 10 与 Windows 7 两条产线，
+        Win7 那条只能是 Python 3.8（3.10 起不再支持 Win7），match 是 3.10 才有的语法，
+        用 if/elif 两种运行时都能编译。
+        """
         def builder(item: dict) -> str:
-            match baseline_type:
-                case 'PROCESS':
-                    return f"{item.get('name', '')}|{item.get('path', '')}"
-                case 'PORT':
-                    return f"{item.get('port', '')}|{item.get('protocol', '')}"
-                case 'USB':
-                    return str(item.get('serialNumber', ''))
-                case 'LOGIN':
-                    return f"{item.get('username', '')}|{item.get('loginType', '')}"
-                case 'SOFTWARE':
-                    return f"{item.get('name', '')}|{item.get('publisher', '')}"
-                case _:
-                    return str(hash(frozenset(item.items())))
+            if baseline_type == 'PROCESS':
+                return f"{item.get('name', '')}|{item.get('path', '')}"
+            if baseline_type == 'PORT':
+                return f"{item.get('port', '')}|{item.get('protocol', '')}"
+            if baseline_type == 'USB':
+                return str(item.get('serialNumber', ''))
+            if baseline_type == 'LOGIN':
+                return f"{item.get('username', '')}|{item.get('loginType', '')}"
+            if baseline_type == 'SOFTWARE':
+                return f"{item.get('name', '')}|{item.get('publisher', '')}"
+            return str(hash(frozenset(item.items())))
         return builder

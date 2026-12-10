@@ -31,6 +31,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $ExeName = 'xdr-agent-win.exe'
 
+# $PSScriptRoot 是 PowerShell 3.0 才有的变量，Win7 出厂是 2.0（未装 WMF 5.1 时为空），
+# 直接 $PSScriptRoot.TrimEnd() 会抛 "不能在 null 值表达式上调用方法" 并整体中断安装。
+$ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Definition }
+
 function Test-Admin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
@@ -62,6 +66,18 @@ function New-TaskXml($dir, $exe) {
       <Enabled>true</Enabled>
       <Delay>PT30S</Delay>
     </BootTrigger>
+    <!-- 5 分钟周期触发器才是真正的"守护"：
+         RestartOnFailure 只在动作返回失败码时触发，进程被 taskkill /F 强杀时任务被记为
+         "已终止"（0x41306），不会重启。配合 MultipleInstancesPolicy=IgnoreNew，
+         进程活着时新实例被拒，进程死了最多 5 分钟内被拉起。 -->
+    <TimeTrigger>
+      <Repetition>
+        <Interval>PT5M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>2020-01-01T00:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -109,11 +125,21 @@ function Invoke-Install {
     Write-Step "安装目录: $target"
 
     # 1. 把当前目录的文件复制到安装目录（若已在安装目录内执行则跳过）
-    $src = $PSScriptRoot
+    #    运行期数据一律不覆盖：config.yaml 里存着 agent_id，覆盖了这台终端就变成一台新资产，
+    #    历史告警、基线、资产时间线全部断掉。升级场景正是"解压新版 → 跑安装脚本"。
+    $src = $ScriptDir
     if ($src.TrimEnd('\') -ne $target.TrimEnd('\')) {
         Write-Step "复制文件到安装目录..."
         if (-not (Test-Path $target)) { New-Item -ItemType Directory -Path $target -Force | Out-Null }
-        Copy-Item -Path (Join-Path $src '*') -Destination $target -Recurse -Force
+        $keep = @('config.yaml', '.agent_token', '.secret', 'cache.db', 'logs', 'cache')
+        Get-ChildItem -Path (Join-Path $src '*') -Force | ForEach-Object {
+            $dest = Join-Path $target $_.Name
+            if (($keep -contains $_.Name) -and (Test-Path $dest)) {
+                Write-Warn2 "保留已有 $($_.Name)（运行数据不覆盖）"
+                return
+            }
+            Copy-Item -Path $_.FullName -Destination $target -Recurse -Force
+        }
         Write-Ok '文件复制完成'
     }
 
@@ -122,11 +148,28 @@ function Invoke-Install {
     if (-not (Test-Path $exe)) { throw "安装目录缺少 $ExeName" }
     if (-not (Test-Path $cfg)) { throw "安装目录缺少 config.yaml" }
 
-    # 2. 目录授权：终端登记窗口以普通用户身份运行，需要能写 cache.db / logs
-    #    （当前版本尚未实现自保护，目录权限先放开；后续自保护落地后会收紧）
-    Write-Step '设置目录权限（允许 Users 写入运行数据）...'
-    $grant = icacls $target /grant '*S-1-5-32-545:(OI)(CI)M' /T /C 2>&1
-    if ($LASTEXITCODE -ne 0) { Write-Warn2 "icacls 返回异常，登记窗口可能无法写入本地库: $grant" }
+    # 2. 目录授权：程序目录只读、运行数据目录可写
+    #    PowerShell 2.0 对原生命令不重新加引号，路径含空格（C:\Program Files\...）会被拆成
+    #    两个参数导致 icacls 报"参数无效"，所以这里走 cmd /c 加双层引号。
+    #    权限原则：任何人都能改 exe = 任何普通账户下一次重启就能拿到 SYSTEM 权限。
+    Write-Step '设置目录权限（程序只读，运行数据可写）...'
+    $rules = @(
+        "icacls ""$target"" /inheritance:r /grant *S-1-5-18:(OI)(CI)F /grant *S-1-5-32-544:(OI)(CI)F /grant *S-1-5-32-545:(OI)(CI)RX /T /C"
+    )
+    foreach ($rule in $rules) {
+        $grant = cmd /c "$rule 2>&1"
+        if ($LASTEXITCODE -ne 0) { Write-Warn2 "icacls 返回异常，登记窗口可能无法写入本地库: $grant" }
+    }
+    foreach ($dataDir in @('logs', 'cache')) {
+        $dir = Join-Path $target $dataDir
+        if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        cmd /c "icacls ""$dir"" /grant *S-1-5-32-545:(OI)(CI)M /T /C 2>&1" | Out-Null
+    }
+    # cache.db 需要可写：由 Users 对文件本身授 M（目录保持只读，防止替换 exe）
+    $cacheDb = Join-Path $target 'cache.db'
+    if (Test-Path $cacheDb) {
+        cmd /c "icacls ""$cacheDb"" /grant *S-1-5-32-545:M 2>&1" | Out-Null
+    }
 
     # 3. 注册计划任务
     Write-Step "注册计划任务 [$TaskName]（SYSTEM / 开机启动 / 失败重启）..."
@@ -158,14 +201,20 @@ function Invoke-Install {
     }
 
     # 5. 立即启动
+    #    PyInstaller 单文件启动要先解压到临时目录，机械硬盘 + 杀软扫描下 6 秒根本不够，
+    #    早先固定 Start-Sleep 6 会把"正常启动"误报成"进程未出现"。改成 30 秒内每 2 秒探一次。
     Write-Step '启动 Agent...'
     schtasks /Run /TN $TaskName | Out-Null
-    Start-Sleep -Seconds 6
-    $proc = Get-Process -Name 'xdr-agent-win' -ErrorAction SilentlyContinue
+    $proc = $null
+    for ($i = 1; $i -le 15; $i++) {
+        Start-Sleep -Seconds 2
+        $proc = Get-Process -Name 'xdr-agent-win' -ErrorAction SilentlyContinue
+        if ($proc) { break }
+    }
     if ($proc) {
         Write-Ok ("Agent 已运行，PID: " + (($proc | ForEach-Object { $_.Id }) -join ', '))
     } else {
-        Write-Warn2 '进程未在预计时间内出现，请查看安装目录下 logs\agent.log'
+        Write-Warn2 '进程未在 30 秒内出现，请查看安装目录下 logs\agent.log'
     }
 
     Write-Host ''

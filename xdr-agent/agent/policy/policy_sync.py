@@ -26,15 +26,17 @@ class PolicySync:
 
         self._command_monitor = None
         self._ransomware = None
+        self._usb_control = None
         self._last_version = None
 
         if not self.enabled:
             logger.info("策略同步已关闭 (policy.enabled=false)")
 
-    def bind(self, command_monitor=None, ransomware=None):
+    def bind(self, command_monitor=None, ransomware=None, usb_control=None):
         """绑定检测器实例，策略到达后直接改运行参数"""
         self._command_monitor = command_monitor
         self._ransomware = ransomware
+        self._usb_control = usb_control
 
     def sync(self, force: bool = False) -> None:
         if not self.enabled:
@@ -93,3 +95,21 @@ class PolicySync:
                     self._ransomware.deploy()
                 except Exception as e:
                     logger.warning(f"按策略投放诱饵文件失败: {e}")
+
+        # 4. 命令规则（策略页配的 rules，action=BLOCK 命中即终止进程）
+        rules = command.get('rules') or []
+        if rules and self._command_monitor is not None:
+            try:
+                self._command_monitor.set_policy_rules(rules)
+            except Exception as e:
+                logger.warning(f"应用策略命令规则失败: {e}")
+
+        # 5. USB 管控（enabled / mode / scope）
+        usb = content.get('usb') or {}
+        if 'enabled' in usb and self._usb_control is not None:
+            try:
+                self._usb_control.apply(bool(usb.get('enabled')),
+                                        usb.get('mode') or 'READ_ONLY',
+                                        usb.get('scope'))
+            except Exception as e:
+                logger.warning(f"应用 USB 管控策略失败: {e}")

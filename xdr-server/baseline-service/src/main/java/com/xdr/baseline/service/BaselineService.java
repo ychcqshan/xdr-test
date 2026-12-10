@@ -82,7 +82,9 @@ public class BaselineService {
         LambdaQueryWrapper<Baseline> query = buildBaselineQuery(type, unitLevel1, unitLevel2, unitLevel3,
                 unitLevel4, responsiblePerson);
         query.orderByDesc(Baseline::getLearningEnd);
-        return baselineMapper.selectList(query);
+        List<Baseline> list = baselineMapper.selectList(query);
+        list.forEach(this::fillScope);
+        return list;
     }
 
     /** 分页版基线列表：列表页使用，避免一次加载全部基线 */
@@ -96,7 +98,9 @@ public class BaselineService {
                 baselineMapper.selectPage(
                         new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(page, Math.min(size, 200)),
                         query);
-        return com.xdr.common.dto.PageResponse.of(p.getRecords(), p.getTotal(), p.getCurrent(), p.getSize());
+        com.xdr.common.dto.PageResponse<Baseline> resp = com.xdr.common.dto.PageResponse.of(p.getRecords(), p.getTotal(), p.getCurrent(), p.getSize());
+        p.getRecords().forEach(this::fillScope);
+        return resp;
     }
 
     /** 筛选条件单点维护 */
@@ -237,13 +241,7 @@ public class BaselineService {
      */
     @Transactional
     public Map<String, Object> snapshotCompare(String agentId, String type, List<Map<String, Object>> currentData) {
-        Baseline baseline = baselineMapper.selectOne(
-                new LambdaQueryWrapper<Baseline>()
-                        .eq(Baseline::getAgentId, agentId)
-                        .eq(Baseline::getType, type)
-                        .eq(Baseline::getStatus, "ACTIVE")
-                        .orderByDesc(Baseline::getVersion)
-                        .last("LIMIT 1"));
+        Baseline baseline = findActiveBaseline(agentId, type);
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("agentId", agentId);
@@ -253,6 +251,11 @@ public class BaselineService {
             resp.put("status", "NO_BASELINE");
             resp.put("totalDiff", 0);
             return resp;
+        }
+
+        // 命中的是全网模板时，先给这台终端落一条本地基线：页面能看到它，后续比对也不必重复走模板
+        if (GLOBAL_AGENT.equals(baseline.getAgentId())) {
+            baseline = materializeFromTemplate(baseline, agentId);
         }
 
         DiffResult result = doCompare(baseline, type, currentData);
@@ -284,7 +287,28 @@ public class BaselineService {
             meta.put("version", b.getVersion() == null ? 1 : b.getVersion());
             meta.put("itemCount", itemCount == null ? 0 : itemCount);
             meta.put("baselineId", b.getId());
+            meta.put("scope", "LOCAL");
             types.put(b.getType(), meta);
+        }
+
+        // 全网模板也要下发：终端据此知道"这些类型该上报快照了"，
+        // 否则模板建好了终端不来数据，还是 0 条基线。
+        List<Baseline> templates = baselineMapper.selectList(
+                new LambdaQueryWrapper<Baseline>()
+                        .eq(Baseline::getAgentId, GLOBAL_AGENT)
+                        .eq(Baseline::getStatus, "ACTIVE"));
+        for (Baseline t : templates) {
+            if (types.containsKey(t.getType())) {
+                continue;
+            }
+            Long itemCount = baselineItemMapper.selectCount(
+                    new LambdaQueryWrapper<BaselineItem>().eq(BaselineItem::getBaselineId, t.getId()));
+            Map<String, Object> meta = new LinkedHashMap<>();
+            meta.put("version", t.getVersion() == null ? 1 : t.getVersion());
+            meta.put("itemCount", itemCount == null ? 0 : itemCount);
+            meta.put("baselineId", t.getId());
+            meta.put("scope", "GLOBAL");
+            types.put(t.getType(), meta);
         }
 
         Map<String, Object> resp = new LinkedHashMap<>();
@@ -307,17 +331,176 @@ public class BaselineService {
     }
 
     private Baseline requireActiveBaseline(String agentId, String type) {
-        Baseline baseline = baselineMapper.selectOne(
+        Baseline baseline = findActiveBaseline(agentId, type);
+        if (baseline == null) {
+            throw new BusinessException("未找到生效的" + type + "基线");
+        }
+        return baseline;
+    }
+
+    /**
+     * 取某台终端某类型生效中的基线：本地优先，没有本地则回退全局模板。
+     *
+     * 有了这条回退，"全网基线"才成立 —— 否则 500 台终端要一台台点"开始学习"，
+     * 等 7 天再一台台审批，实际结果就是一条基线都没有（线上现状）。
+     */
+    private Baseline findActiveBaseline(String agentId, String type) {
+        Baseline local = baselineMapper.selectOne(
                 new LambdaQueryWrapper<Baseline>()
                         .eq(Baseline::getAgentId, agentId)
                         .eq(Baseline::getType, type)
                         .eq(Baseline::getStatus, "ACTIVE")
                         .orderByDesc(Baseline::getVersion)
                         .last("LIMIT 1"));
-        if (baseline == null) {
-            throw new BusinessException("未找到生效的" + type + "基线");
+        if (local != null) {
+            return local;
         }
-        return baseline;
+        return baselineMapper.selectOne(
+                new LambdaQueryWrapper<Baseline>()
+                        .eq(Baseline::getAgentId, GLOBAL_AGENT)
+                        .eq(Baseline::getType, type)
+                        .eq(Baseline::getStatus, "ACTIVE")
+                        .orderByDesc(Baseline::getVersion)
+                        .last("LIMIT 1"));
+    }
+
+    /** 模板命中后给这台终端落一条本地基线，让基线页能看见、后续比对不必再走模板 */
+    private Baseline materializeFromTemplate(Baseline template, String agentId) {
+        synchronized (this) {
+            Baseline again = baselineMapper.selectOne(
+                    new LambdaQueryWrapper<Baseline>()
+                            .eq(Baseline::getAgentId, agentId)
+                            .eq(Baseline::getType, template.getType())
+                            .eq(Baseline::getStatus, "ACTIVE")
+                            .last("LIMIT 1"));
+            if (again != null) {
+                return again;
+            }
+            Baseline local = new Baseline();
+            local.setAgentId(agentId);
+            local.setType(template.getType());
+            local.setStatus("ACTIVE");
+            local.setVersion(template.getVersion() == null ? 1 : template.getVersion());
+            local.setLearningStart(LocalDateTime.now());
+            local.setLearningEnd(LocalDateTime.now());
+            local.setLearningDurationHours(template.getLearningDurationHours());
+            local.setUnitLevel1(template.getUnitLevel1());
+            local.setUnitLevel2(template.getUnitLevel2());
+            local.setUnitLevel3(template.getUnitLevel3());
+            local.setUnitLevel4(template.getUnitLevel4());
+            local.setResponsiblePerson(template.getResponsiblePerson());
+            baselineMapper.insert(local);
+            copyItems(template.getId(), local.getId());
+            log.info("终端 {} 按模板建立 {} 基线（模板 {}）", agentId, template.getType(), template.getId());
+            return local;
+        }
+    }
+
+    private void copyItems(String fromBaselineId, String toBaselineId) {
+        List<BaselineItem> items = baselineItemMapper.selectList(
+                new LambdaQueryWrapper<BaselineItem>().eq(BaselineItem::getBaselineId, fromBaselineId));
+        for (BaselineItem item : items) {
+            BaselineItem copy = new BaselineItem();
+            copy.setBaselineId(toBaselineId);
+            copy.setItemKey(item.getItemKey());
+            copy.setItemData(item.getItemData());
+            baselineItemMapper.insert(copy);
+        }
+    }
+
+    /** 把某条已生效基线提升为全网模板（同类型只保留一条模板） */
+    @Transactional
+    public Baseline promoteToTemplate(String baselineId) {
+        Baseline src = baselineMapper.selectById(baselineId);
+        if (src == null) {
+            throw new BusinessException("基线不存在");
+        }
+        if (!"ACTIVE".equals(src.getStatus())) {
+            throw new BusinessException("只有 ACTIVE 状态的基线可以设为模板，当前为 " + src.getStatus());
+        }
+        if (GLOBAL_AGENT.equals(src.getAgentId())) {
+            return src;
+        }
+        removeTemplate(src.getType());
+
+        Baseline template = new Baseline();
+        template.setAgentId(GLOBAL_AGENT);
+        template.setType(src.getType());
+        template.setStatus("ACTIVE");
+        template.setVersion(src.getVersion() == null ? 1 : src.getVersion());
+        template.setLearningStart(src.getLearningStart());
+        template.setLearningEnd(src.getLearningEnd());
+        template.setLearningDurationHours(src.getLearningDurationHours());
+        template.setUnitLevel1(src.getUnitLevel1());
+        template.setUnitLevel2(src.getUnitLevel2());
+        template.setUnitLevel3(src.getUnitLevel3());
+        template.setUnitLevel4(src.getUnitLevel4());
+        template.setResponsiblePerson(src.getResponsiblePerson());
+        baselineMapper.insert(template);
+        copyItems(src.getId(), template.getId());
+        log.info("基线 {} 已提升为 {} 全局模板", baselineId, src.getType());
+        template.setScope("GLOBAL");
+        return template;
+    }
+
+    /** 删除某类型的全局模板，终端已落地的本地基线不受影响 */
+    @Transactional
+    public void removeTemplate(String type) {
+        List<Baseline> templates = baselineMapper.selectList(
+                new LambdaQueryWrapper<Baseline>()
+                        .eq(Baseline::getAgentId, GLOBAL_AGENT)
+                        .eq(Baseline::getType, type));
+        for (Baseline template : templates) {
+            baselineItemMapper.delete(
+                    new LambdaQueryWrapper<BaselineItem>().eq(BaselineItem::getBaselineId, template.getId()));
+            baselineMapper.deleteById(template.getId());
+        }
+    }
+
+    /** 当前全网模板列表 */
+    public List<Baseline> listTemplates() {
+        List<Baseline> templates = baselineMapper.selectList(
+                new LambdaQueryWrapper<Baseline>()
+                        .eq(Baseline::getAgentId, GLOBAL_AGENT)
+                        .orderByAsc(Baseline::getType));
+        templates.forEach(b -> b.setScope("GLOBAL"));
+        return templates;
+    }
+
+    /** 列表返回前补 scope，前端据此区分"这台机器的基线"与"全网模板" */
+    private void fillScope(Baseline baseline) {
+        if (baseline == null) {
+            return;
+        }
+        baseline.setScope(GLOBAL_AGENT.equals(baseline.getAgentId()) ? "GLOBAL" : "LOCAL");
+    }
+
+    /**
+     * 「修改」判定不参与的字段：这些值每轮快照都会变，拿它们比等于每台机器每轮都报大量偏差。
+     *
+     * 典型是被 pid 拖死的 PROCESS：进程重启、PID 重排后同一条基线项看起来"变了"，
+     * 于是偏差数恒等于进程数，趋势图是一条高位横线，报表完全不可读。
+     * 这里按类型列出不稳定字段，比对前先剔掉，只比"这条基线该项应该长什么样"的稳定部分。
+     */
+    private static final Map<String, Set<String>> VOLATILE_FIELDS = Map.of(
+            "PROCESS", Set.of("pid", "cpuPercent", "memoryPercent", "username", "startTime", "createTime"),
+            "PORT", Set.of("pid", "processName", "state", "lastSeen", "timestamp"),
+            "LOGIN", Set.of("loginTime", "logonId", "sessionId", "timestamp"),
+            "USB", Set.of("lastSeen", "mountPoint", "timestamp"),
+            "SOFTWARE", Set.of("installDate", "lastUsed", "timestamp"));
+
+    /** 全局模板基线用的保留 agentId。真实终端 ID 都是 AGENT-xxx，不会撞。 */
+    public static final String GLOBAL_AGENT = "__GLOBAL__";
+
+    /** 去掉不稳定字段后的视图，用于「修改」判定 */
+    private Map<String, Object> stableView(String type, Map<String, Object> data) {
+        Set<String> volatileFields = VOLATILE_FIELDS.get(type);
+        if (volatileFields == null || volatileFields.isEmpty() || data == null) {
+            return data;
+        }
+        Map<String, Object> view = new HashMap<>(data);
+        view.keySet().removeAll(volatileFields);
+        return view;
     }
 
     /** 比对核心：新增 / 缺失 / 修改 */
@@ -353,7 +536,8 @@ public class BaselineService {
                 try {
                     Map<String, Object> baselineData = objectMapper.readValue(entry.getValue(), Map.class);
                     Map<String, Object> currentVal = currentMap.get(entry.getKey());
-                    if (!baselineData.equals(currentVal)) {
+                    // 只比稳定字段：pid、登录时间这类每轮必变的值不参与「修改」判定
+                    if (!stableView(type, baselineData).equals(stableView(type, currentVal))) {
                         Map<String, Object> diff = new LinkedHashMap<>();
                         diff.put("baseline", baselineData);
                         diff.put("current", currentVal);

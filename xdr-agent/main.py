@@ -16,7 +16,10 @@ import subprocess
 _original_popen_init = subprocess.Popen.__init__
 
 def _patched_popen_init(self, *args, **kwargs):
-    if platform.system() == 'Windows':
+    # 判系统必须用 sys.platform，不能用 platform.system()：
+    # Python 3.8 的 platform.system() 在 Windows 上会执行 `ver` 命令探测版本，
+    # 即"Popen → platform.system() → Popen"，与本补丁形成无限递归（打包后表现为启动即崩）。
+    if sys.platform == 'win32':
         if 'creationflags' not in kwargs:
             kwargs['creationflags'] = 0x08000000  # CREATE_NO_WINDOW
     _original_popen_init(self, *args, **kwargs)
@@ -29,6 +32,10 @@ from datetime import datetime, timedelta
 
 from agent.core.config import load_config, get_config, get_agent_id, set_agent_id, save_config, get_int, get_bool, get_value, validate_config
 from agent.core.logger import setup_logger
+from agent.core.platform_info import capabilities as detect_capabilities, capability_summary
+
+# 启动时就固定下来：Win7 与 Win10 的可用检测能力不同，运行期不会变
+DETECT_CAPS = detect_capabilities()
 from agent.collector.process_collector import ProcessCollector
 from agent.collector.host_collector import HostCollector
 from agent.collector.port_collector import PortCollector
@@ -43,6 +50,7 @@ from agent.compliance.checker import ComplianceChecker
 
 from agent.detector.ransomware import RansomwareDetector
 from agent.detector.command_monitor import CommandMonitor
+from agent.detector.usb_control import UsbControl
 from agent.detector.signature_matcher import SignatureMatcher
 from agent.detector.event_detector import EventDetector
 from agent.core.watchdog import AgentWatchdog
@@ -466,6 +474,8 @@ def main():
 
         # 1. 启动实时检测模块 (线程驱动)
         logger.info("启动实时检测模块...")
+        # 能力一栏先打出来：现场排查「为什么没告警」时，先看这行就知道是不是系统不支持
+        logger.info(f"运行环境能力: {capability_summary()}")
         
         # 指令监控
         cmd_monitor = CommandMonitor(report_alert)
@@ -475,22 +485,34 @@ def main():
         ransom_detector = RansomwareDetector(report_alert)
         ransom_detector.start()
 
+        # USB 存储管控：策略到位后按 usb.enabled / mode 写注册表，并监控可移动盘接入
+        usb_control = UsbControl(report_alert)
+        usb_control.start()
+
         # 检测器就绪后再绑定策略，避免策略在实例创建前到达而丢失
         if policy_sync:
-            policy_sync.bind(command_monitor=cmd_monitor, ransomware=ransom_detector)
+            policy_sync.bind(command_monitor=cmd_monitor, ransomware=ransom_detector,
+                             usb_control=usb_control)
             try:
                 policy_sync.sync(force=True)
             except Exception as e:
                 logger.warning(f"首次拉取策略失败，将在下个周期重试: {e}")
         
         # 4104 PowerShell 挂钩与注册表事件监控 (A 队列强化)
-        event_detector = EventDetector(report_alert)
-        event_detector.start()
+        # Win7 出厂是 PowerShell 2.0，没有脚本块日志（4104），硬订阅只会拿到空流
+        if DETECT_CAPS.get('scriptBlockLog'):
+            event_detector = EventDetector(report_alert)
+            event_detector.start()
+        else:
+            logger.warning("当前系统不支持 PowerShell 4104 脚本块日志（需 Win8+/PS 5.0），该检测不启用")
         
         # 2. 启动流量监听 (混杂模式)
-        logger.info("开启网卡混杂模式流量监听...")
-        traffic_collector = TrafficCollector()
-        traffic_collector.start_sniffing()
+        if DETECT_CAPS.get('traffic'):
+            logger.info("开启网卡混杂模式流量监听...")
+            traffic_collector = TrafficCollector()
+            traffic_collector.start_sniffing()
+        else:
+            logger.warning("流量监听不可用（scapy 或 Npcap 缺失），跳过；资产与告警上报不受影响")
 
         # 3. 初始化周期采集器
         proc_coll = ProcessCollector()
@@ -563,6 +585,7 @@ def main():
         if watchdog: watchdog.stop()
         if 'cmd_monitor' in locals(): cmd_monitor.stop()
         if 'ransom_detector' in locals(): ransom_detector.stop()
+        if 'usb_control' in locals(): usb_control.stop()
         if 'event_detector' in locals(): event_detector.stop()
         if traffic_collector: traffic_collector.stop()
     except Exception as e:

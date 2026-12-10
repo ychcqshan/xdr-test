@@ -43,6 +43,9 @@ all.sql
 
 # Releases（一版一目录：xdr-release-vX.Y.Z，整体不进 Git，避免 300M+ 产物被 git add -A 带入）
 xdr-agent/build/
+# Win7 产线（Python 3.8）构建产物
+xdr-agent/build-win7/
+xdr-agent/dist-win7/
 xdr-release-v*/
 xdr-releases-*/
 *.rar

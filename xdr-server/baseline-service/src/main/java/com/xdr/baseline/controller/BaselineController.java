@@ -123,6 +123,30 @@ public class BaselineController {
         return ApiResponse.ok(baselineService.getBaselineStats(agentId));
     }
 
+    // ==================== 全网模板基线 ====================
+
+    /**
+     * 把某台终端的生效基线提升为全网模板。
+     * 之后所有没建本地基线的终端都会自动按模板比对，并在首次上报时落地一条本地基线。
+     */
+    @PostMapping("/{baselineId}/promote")
+    public ApiResponse<Baseline> promoteToTemplate(@PathVariable String baselineId) {
+        return ApiResponse.ok(baselineService.promoteToTemplate(baselineId));
+    }
+
+    /** 当前全网模板列表 */
+    @GetMapping("/templates")
+    public ApiResponse<List<Baseline>> listTemplates() {
+        return ApiResponse.ok(baselineService.listTemplates());
+    }
+
+    /** 取消某类型的全网模板；已落地到终端的本地基线保留，不会被连带删除 */
+    @DeleteMapping("/templates/{type}")
+    public ApiResponse<Void> removeTemplate(@PathVariable String type) {
+        baselineService.removeTemplate(type);
+        return ApiResponse.ok();
+    }
+
     // ==================== Agent 快照闭环 ====================
 
     /**

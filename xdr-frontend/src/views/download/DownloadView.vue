@@ -15,7 +15,7 @@
             </div>
             <div class="info">
               <h3 class="agent-title">Windows 探针 (x64)</h3>
-              <p class="agent-desc">支持 Windows 10/11, Windows Server 2016 及以上版本。压缩包内含配置文件、开机自启与故障重启安装脚本，双击 install-service.bat 即可完成部署。</p>
+              <p class="agent-desc">支持 Windows 10/11, Windows Server 2016 及以上版本。压缩包内含配置文件、开机自启与故障重启安装脚本，双击 install-service.bat 即可完成部署。Windows 7 SP1 请下载右侧“Windows 7 专用版”（内嵌 Python 3.8，安装前需 KB2999226，命令审计与 4104 检测降级）。</p>
               <div class="meta">
                 <el-tag size="small" type="info">{{ agentVersion }}</el-tag>
                 <span class="size">约 23 MB</span>
@@ -30,6 +30,9 @@
               </el-button>
               <el-button class="elite-button secondary" @click="copyCommand('windows')">
                 复制下载命令
+              </el-button>
+              <el-button class="elite-button secondary" :loading="downloading === 'win7'" @click="downloadAgent('win7')">
+                Windows 7 专用版
               </el-button>
             </div>
           </template>
@@ -88,7 +91,7 @@ const agentVersion = 'v2.3.0'
  * 中途刷新还会前功尽弃。改走直链后由浏览器接管，立即出进度、内存不占、
  * 也顺带支持了浏览器的断点续传。
  */
-const downloadAgent = async (os: 'windows' | 'linux') => {
+const downloadAgent = async (os: 'windows' | 'win7' | 'linux') => {
   downloading.value = os
   try {
     const res: any = await getAgentDownloadTicket(os)
@@ -110,11 +113,17 @@ const downloadAgent = async (os: 'windows' | 'linux') => {
 }
 
 /** 命令里的地址取当前访问域名，避免写死 IP 后换环境就失效 */
+const AGENT_FILE: Record<string, string> = {
+  windows: 'xdr-agent-win.zip',
+  win7: 'xdr-agent-win7.zip',
+  linux: 'xdr-agent-linux.zip'
+}
+
 const copyCommand = (os: string) => {
   const base = window.location.origin
   const token = localStorage.getItem('accessToken') || '<登录后的Token>'
-  const platform = os === 'windows' ? 'windows' : 'linux'
-  const fileName = os === 'windows' ? 'xdr-agent-win.zip' : 'xdr-agent-linux.zip'
+  const platform = AGENT_FILE[os] ? os : 'windows'
+  const fileName = AGENT_FILE[platform]
 
   const cmd = `curl -L -o ${fileName} "${base}/api/v1/upgrades/agent/${platform}" -H "Authorization: Bearer ${token}"`
 

@@ -1,7 +1,16 @@
-from scapy.all import sniff, IP, UDP, DNS, DNSQR
+try:
+    from scapy.all import sniff, IP, UDP, DNS, DNSQR
+    SCAPY_AVAILABLE = True
+except Exception:  # Win7 产线刻意不打 scapy_available：缺 Npcap 时导入失败也要能起来
+    sniff = IP = UDP = DNS = DNSQR = None
+    SCAPY_AVAILABLE = False
+
+import logging
 import threading
 from datetime import datetime
 from .base import BaseCollector
+
+logger = logging.getLogger(__name__)
 
 class TrafficCollector(BaseCollector):
     """
@@ -42,10 +51,19 @@ class TrafficCollector(BaseCollector):
                 self.connections[key] = self.connections.get(key, 0) + 1
 
     def start_sniffing(self, iface=None):
+        if not SCAPY_AVAILABLE:
+            # Win7 产线不带 scapy（需旧版 Npcap 0.99x，新版要求 Win10+），
+            # 硬上只会让整个 Agent 在导入阶段崩掉，这里降级为"不采集流量"。
+            logger.warning("未安装 scapy，流量采集不可用；资产/告警上报不受影响")
+            return
+
         def run():
             # promisc=True 开启混杂模式
-            sniff(iface=iface, prn=self._packet_callback, store=0, promisc=True, stop_filter=lambda x: self._stop_event.is_set())
-        
+            try:
+                sniff(iface=iface, prn=self._packet_callback, store=0, promisc=True, stop_filter=lambda x: self._stop_event.is_set())
+            except Exception as e:
+                logger.warning(f"流量嗅探启动失败（需 Npcap 与管理员权限）: {e}")
+
         self._sniffer_thread = threading.Thread(target=run, daemon=True)
         self._sniffer_thread.start()
 
