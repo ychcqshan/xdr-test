@@ -70,7 +70,57 @@
 
 ---
 
-## 四、已在本轮修掉、留档备查
+## 四、Win7 终端采集缺口（2026-12-10 逐行核查）
+
+背景：Win7 产线已可运行，但"能启动"与"能支撑入侵痕迹排查"是两件事。以下 6 项均在探针侧，不改库、不改服务端。核对方法是把每个采集器拆开看它在 Win7 上依赖什么 API。
+
+### 13. USB 设备接入史在 Win7 恒空
+- **位置**：`agent/collector/extra_collectors.py:163`
+- **现象**：`_get_usb_devices()` 依赖 `Get-PnpDevice`（PnpDevice 模块，Windows 8 / PS 3.0 起才有）。Win7 出厂 PS 2.0 无此 cmdlet，`run_text` 抛 `CalledProcessError` 后被裸 `except: pass` 吞掉，返回空列表且不留日志。
+- **影响**：USB 基线变成空基线（服务端 ACTIVE 但明细 0 条），USB 告警永不触发。摆渡攻击、数据外带的痕迹完全不可见——这是 Win7 资产"看起来干净"的主因之一。
+- **建议**：改读 `HKLM\SYSTEM\CurrentControlSet\Enum\USBSTOR`（XP 起就有，记录**所有历史接入过的存储设备**，含序列号与首次接入时间）。对取证而言比 `Get-PnpDevice` 更强，因为它保留已拔出设备。建议两个平台都改。
+- **工时**：3h　**优先级**：P0
+
+### 14. WMI 永久事件订阅在 Win7 恒空
+- **位置**：`agent/collector/forensic_collector.py:290`
+- **现象**：`_check_wmi_subscriptions()` 用 `Get-CimInstance`（PS 3.0+），Win7 无此 cmdlet，且该函数**没有降级分支**。
+- **影响**：T1546.003（WMI 事件订阅持久化）在 Win7 上完全检测不到。Win7 恰恰是这类无文件持久化的高发平台。
+- **建议**：改 `Get-WmiObject -Namespace root/subscription`（PS 2.0 自带）或 `wmic /namespace:\\root\subscription path __EventFilter get /format:csv`。
+- **工时**：2h　**优先级**：P0
+
+### 15. 计划任务降级分支在中文系统取不到值
+- **位置**：`agent/collector/forensic_collector.py:169`
+- **现象**：`Get-ScheduledTask` 失败后降级为 `schtasks /query /fo csv /v`，但按 `row.get("Task To Run")` / `row.get("Author")` / `row.get("TaskName")` 取列。中文系统 CSV 表头是「要运行的任务 / 作者 / 任务名」，全部返回 `None`。
+- **影响**：**中文 Win10 同样为空**，不只 Win7。计划任务持久化（T1053）在国内环境基本无数据。
+- **建议**：按列序号或双表头映射取列，不依赖表头文字。
+- **工时**：2h　**优先级**：P0
+
+### 16. DNS 缓存降级分支在中文系统恒空
+- **位置**：`agent/collector/forensic_collector.py:96`
+- **现象**：降级解析 `ipconfig /displaydns` 只匹配英文 `Record Name` / `A (Host) Record`，中文输出是「记录名称」/「A (主机) 记录」。
+- **影响**：外联域名痕迹在中文系统为空，**Win10 同样受影响**。
+- **建议**：中英双关键字匹配。
+- **工时**：1h　**优先级**：P1
+
+### 17. 短命进程的命令行必然漏采
+- **位置**：`agent/collector/process_collector.py:22`，触发侧在 `agent/detector/command_monitor.py`
+- **现象**：Win7 的 4688 没有 `CommandLine` 字段，只能靠 60 秒周期快照读 PEB 拿命令行，两次快照之间起停的进程拿不到。
+- **影响**：`certutil -urlcache` / `mshta` / `curl | powershell` 这类 1–3 秒完成的下载执行链整条丢失——而这正是攻击载荷的典型形态。**Win7 上"看得见的很全，看不见的最可疑"**。
+- **建议**：用 4688 的 `NewProcessId` 做触发，事件到达时立刻 `psutil.Process(pid).cmdline()` 补读。必须校验 `create_time` 与事件时间差 ≤5s 且进程名匹配 `NewProcessName`，否则 PID 复用会把命令行记到别的进程上，污染取证结论。
+- **工时**：4h　**优先级**：P1
+
+### 18. 采集失败不可见，缺口被误读成"没有问题"
+- **位置**：全部采集器 + `agent/core/platform_info.py`
+- **现象**：各处裸 `except: pass`，采集失败返回空列表，与"确实没有该项"无法区分；`capabilities()` 全项目只在 `main.py:38` 出现，**只打印本地日志，从不上报服务端**。
+- **影响**：控制台看到"这台机器没有 DNS 记录 / 没有 USB 设备"，会被当成安全结论而不是采集故障。这比缺能力更危险。
+- **建议**：每个采集项返回 `{status: ok|degraded|failed, reason}`；`capabilities` 随心跳上报；资产详情页展示能力徽标，报表标注数据完整度。
+- **工时**：6h　**优先级**：P0（把"降级"从隐性缺陷变成显性契约的前提）
+
+> 合计约 18h（2.5 人日）。其中 #13–#15 是"必查项静默为空"，应优先于任何新增功能。
+
+---
+
+## 五、已在本轮修掉、留档备查
 
 | 问题 | 结论 |
 |---|---|
