@@ -23,16 +23,23 @@ class CDP:
         self.send("Runtime.enable")
 
     def _pick(self, url_contains):
-        with urllib.request.urlopen("http://127.0.0.1:%d/json/list" % self.port, timeout=5) as r:
-            pages = json.load(r)
-        pages = [p for p in pages if p.get("type") == "page"]
+        pages = self._pages()
         if url_contains:
             for p in pages:
                 if url_contains in p.get("url", ""):
                     return p["webSocketDebuggerUrl"]
-        if not pages:
-            raise RuntimeError("没有可用的页面")
-        return pages[0]["webSocketDebuggerUrl"]
+        if pages:
+            return pages[0]["webSocketDebuggerUrl"]
+        # 浏览器里一个标签页都没有（被关掉或刚启动）时自建一个，避免测试因环境状态失败
+        req = urllib.request.Request(
+            "http://127.0.0.1:%d/json/new?url=about:blank" % self.port, method="PUT")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return json.load(r)["webSocketDebuggerUrl"]
+
+    def _pages(self):
+        with urllib.request.urlopen("http://127.0.0.1:%d/json/list" % self.port, timeout=5) as r:
+            pages = json.load(r)
+        return [p for p in pages if p.get("type") == "page"]
 
     def send(self, method, **params):
         self._id += 1
