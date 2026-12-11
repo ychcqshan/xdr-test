@@ -3,7 +3,7 @@
 用途：发布前验证 xdr-release-vX.Y.Z/frontend 这份**编译产物**能不能用，
 而不是只验证 Vite 开发服务器。生产环境是 Nginx 干这三件事，这里用 60 行 Python 对齐行为。
 
-    python scripts/serve_dist.py [--root xdr-release-v2.8.0/frontend] [--port 5274] [--api http://127.0.0.1:8000]
+    python scripts/serve_dist.py [--root xdr-release-v2.9.0/frontend] [--port 5274] [--api http://127.0.0.1:8000]
 """
 import argparse
 import http.server
@@ -87,7 +87,7 @@ def main():
     global API, ROOT
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                                   "xdr-release-v2.8.0", "frontend"))
+                                                   "xdr-release-v2.9.0", "frontend"))
     ap.add_argument("--port", type=int, default=5274)
     ap.add_argument("--api", default="http://127.0.0.1:8000")
     a = ap.parse_args()
