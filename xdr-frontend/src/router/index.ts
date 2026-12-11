@@ -86,6 +86,12 @@ const routes: RouteRecordRaw[] = [
                 meta: { title: '探针下载', icon: 'Download' },
             },
             {
+                path: 'settings/llm',
+                name: 'LlmSettings',
+                component: () => import('@/views/settings/LlmView.vue'),
+                meta: { title: '大模型配置', icon: 'MagicStick' },
+            },
+            {
                 path: 'users',
                 name: 'Users',
                 component: () => import('@/views/user/UserView.vue'),

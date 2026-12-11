@@ -6,9 +6,9 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 
 const request = axios.create({
     baseURL: API_BASE,
-    // 默认 20s：资产详情、合规结果这类聚合查询在数据量大时会超过 10s，
-    // 原先 10s 会被误判成"网络错误"。上传/导出各自在调用处单独放宽。
-    timeout: 20000,
+    // 默认 45s：资产详情、合规结果这类聚合查询在数据量大时会超过 10s；
+    // 接入大模型后单轮回答还要叠加模型耗时（服务端上限 40s），20s 会被误判成"网络错误"。
+    timeout: 45000,
 })
 
 // 请求拦截器

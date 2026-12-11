@@ -58,6 +58,10 @@ export interface MessageView {
     actions?: ActionItem[]
     steps?: StepItem[]
     followUps?: string[]
+    /** 参与措辞改写的模型名（mode=hybrid 时才有） */
+    llmModel?: string
+    /** 模型未生效的原因：超时 / 守卫拦截 / 鉴权失败 */
+    llmFallback?: string
 }
 
 export interface AgentRoleVo {

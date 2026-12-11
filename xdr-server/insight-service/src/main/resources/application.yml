@@ -33,8 +33,15 @@ xdr:
   insight:
     # 会话保留天数，过期由清理任务删除（设计文档 11.5：保留 30 天）
     session-retention-days: 30
-    # 模型措辞开关：S1 阶段只用规则模板，接模型后改为 true
-    llm-enabled: false
+    # 大模型（只作用于措辞层）：默认关闭。
+    # 页面上保存过配置后以库里那份为准，下面这组只在库里没有记录时生效 ——
+    # 保留它，是为了容器化部署时可以用环境变量预置，不必进页面点一遍。
+    llm:
+      enabled: ${XDR_LLM_ENABLED:false}
+      base-url: ${XDR_LLM_BASE_URL:}
+      api-key: ${XDR_LLM_API_KEY:}
+      model: ${XDR_LLM_MODEL:}
+      timeout-ms: ${XDR_LLM_TIMEOUT_MS:15000}
 
 logging:
   level:

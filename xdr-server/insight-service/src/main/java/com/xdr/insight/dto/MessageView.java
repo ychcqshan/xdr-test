@@ -27,4 +27,8 @@ public class MessageView {
     private List<Map<String, Object>> steps;
     /** 追问建议 */
     private List<String> followUps;
+    /** 回答由哪个模型润色（空表示纯规则） */
+    private String llmModel;
+    /** 模型未生效原因：超时/守卫拦截等，前端据此在回答卡上给出说明 */
+    private String llmFallback;
 }

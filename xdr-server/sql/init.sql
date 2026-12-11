@@ -401,6 +401,29 @@ CREATE TABLE IF NOT EXISTS insight_skill_pref (
     INDEX idx_user (user_id)
 );
 
+-- 大模型配置（单行，固定 id='llm-main'）：页面改完立即生效，不需要重启服务。
+-- 只影响「措辞层」：意图识别、取数、结论、依据、动作仍然由确定性代码产出，
+-- 所以模型挂掉时只是回答变朴素，不会变成编数字。
+-- api_key 只在服务端使用：读取接口一律返回掩码，前端永远拿不到明文。
+CREATE TABLE IF NOT EXISTS llm_config (
+    id VARCHAR(36) PRIMARY KEY,
+    enabled TINYINT NOT NULL DEFAULT 0 COMMENT '1=启用模型改写',
+    base_url VARCHAR(500) COMMENT 'OpenAI 兼容地址，可填根地址或完整 /chat/completions',
+    api_key VARCHAR(500) COMMENT '仅服务端使用，接口返回掩码',
+    model VARCHAR(120) COMMENT '模型名，如 deepseek-chat / qwen-plus',
+    scope VARCHAR(24) NOT NULL DEFAULT 'wording' COMMENT 'wording=只润色；analysis=只追加研判；full=润色+研判',
+    temperature DECIMAL(3,2) NOT NULL DEFAULT 0.30,
+    max_tokens INT NOT NULL DEFAULT 900,
+    timeout_ms INT NOT NULL DEFAULT 15000 COMMENT '单次调用超时，超过即回退规则模式',
+    updated_by VARCHAR(64) COMMENT '最后一次修改人（网关 X-Username）',
+    last_test_at DATETIME(3) COMMENT '最近一次连通测试时间',
+    last_test_ok TINYINT COMMENT '1=通过 0=失败',
+    last_test_msg VARCHAR(500) COMMENT '测试结果摘要（不含密钥）',
+    deleted INT NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
 -- =============================================
 -- 内置种子数据（幂等，可重复执行）
 -- 没有这些数据，合规页与策略页打开是空白，用户无法判断是"没数据"还是"坏了"

@@ -307,6 +307,8 @@ public class ChatSessionService {
             p.put("actions", a.getActions());
             p.put("steps", a.getSteps());
             p.put("followUps", a.getFollowUps());
+            p.put("llmModel", a.getLlmModel());
+            p.put("llmFallback", a.getLlmFallback());
             return objectMapper.writeValueAsString(p);
         } catch (Exception e) {
             log.warn("序列化回答载荷失败", e);
@@ -352,6 +354,10 @@ public class ChatSessionService {
                     }
                 }
                 v.setFollowUps(fu);
+                String model = node.path("llmModel").asText("");
+                v.setLlmModel(model.isBlank() ? null : model);
+                String fb = node.path("llmFallback").asText("");
+                v.setLlmFallback(fb.isBlank() ? null : fb);
             } catch (Exception e) {
                 log.warn("解析消息载荷失败 id={}", m.getId());
             }

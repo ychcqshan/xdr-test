@@ -18,8 +18,9 @@ import java.util.function.Supplier;
 /**
  * 回答引擎：意图 → 角色/视角 → 查询计划 → 取数 → 装配。
  * <p>
- * 全链路确定性代码，没有一步依赖大模型。模型以后只接管"措辞"，
- * 所以即使模型完全不可用，结论、依据、动作三段仍然齐全 —— 降级是体验降级，不是能力降级。
+ * 全链路确定性代码：意图识别、取数、结论、依据、动作没有一步依赖大模型。
+ * 模型只在最后一步接管"措辞"（{@link LlmAnswerEnhancer}），所以即使模型完全不可用，
+ * 结论、依据、动作三段仍然齐全 —— 降级是体验降级，不是能力降级。
  * <p>
  * 视角决定"同一份事实怎么讲"：管理视角算影响面、工作量、决策项与汇报口径；
  * 运营视角给复核入口、验证方式与操作顺序。事实层完全共用，不会出现两套数字。
@@ -30,6 +31,7 @@ import java.util.function.Supplier;
 public class AnswerEngine {
 
     private final InsightQueryClient query;
+    private final LlmAnswerEnhancer enhancer;
 
     public InsightAnswer answer(String question, AgentRole role, Bound bound, String lastIntent) {
         long t0 = System.currentTimeMillis();
@@ -138,6 +140,11 @@ public class AnswerEngine {
         ans.setFollowUps(followUps(role, intent, bound));
         ans.setEvidence(c.evidence);
         ans.setSteps(c.steps);
+
+        // 措辞层：事实已全部装配完毕，才有资格交给模型。
+        // 模型只能改"怎么说"，改不了结论、依据、动作与数字（守卫在 enhancer 里）。
+        enhancer.enhance(question, role, bound, ans);
+
         ans.setDurationMs(System.currentTimeMillis() - t0);
         return ans;
     }

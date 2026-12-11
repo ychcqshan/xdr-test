@@ -91,7 +91,9 @@
               <el-icon><Link /></el-icon> {{ boundLabel }}
             </span>
             <el-tooltip :content="modeTip" placement="bottom">
-              <span class="mode-badge">规则模式</span>
+              <span class="mode-badge" :class="{ hybrid: llmStatus.ready }">
+                {{ llmStatus.ready ? '规则 + 模型' : '规则模式' }}
+              </span>
             </el-tooltip>
           </div>
         </div>
@@ -154,6 +156,13 @@
                   </span>
                   <span class="tag-intent">{{ intentLabel(m.intent) }}</span>
                   <span class="ans-dur">{{ m.durationMs ?? 0 }} ms</span>
+                  <span
+                    v-if="m.mode === 'hybrid' && m.llmModel"
+                    class="ans-llm"
+                    :title="'措辞由 ' + m.llmModel + ' 改写；事实、数字与结论来自只读查询与规则引擎'"
+                  >
+                    <el-icon><MagicStick /></el-icon>{{ m.llmModel }}
+                  </span>
                   <span class="ans-tools">
                     <el-tooltip content="复制回答" placement="top" :show-after="300">
                       <span class="ans-tool" @click="copyMessage(m)">
@@ -164,6 +173,10 @@
                 </div>
 
                 <div class="ans-conclusion">{{ m.content }}</div>
+                <div v-if="m.llmFallback" class="llm-fallback">
+                  <el-icon><WarningFilled /></el-icon>
+                  <span>模型这次没有生效，已保留规则原文：{{ m.llmFallback }}</span>
+                </div>
                 <div class="ans-body" v-html="mdToHtml(m.answer || '')"></div>
 
                 <!-- 依据 -->
@@ -450,12 +463,14 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  Plus, Search, Link, SetUp, EditPen, Delete, DocumentCopy, ArrowDown, ArrowRight
+  Plus, Search, Link, SetUp, EditPen, Delete, DocumentCopy, ArrowDown, ArrowRight,
+  MagicStick, WarningFilled
 } from '@element-plus/icons-vue'
 import {
   listSessions, createSession, getSession, updateSession, deleteSession, ask,
   getAgents, getPerspectives, getSkills, toggleSkill, getTargets
 } from '@/api/insight'
+import { getLlmStatus } from '@/api/llm'
 import type {
   AgentRoleVo, PerspectiveVo, ChatSession, MessageView, SkillVo, ActionItem, TargetVo
 } from '@/api/insight'
@@ -509,7 +524,23 @@ const boundLabel = computed(() => {
   if (!s || !s.boundId) return ''
   return s.boundLabel || s.boundId
 })
-const modeTip = '当前为规则模式：意图识别、取数、装配全部是确定性代码，模型只负责措辞且尚未接入'
+/** 模型状态只决定徽标与提示文案；取不到时按规则模式展示，不影响问答 */
+const llmStatus = ref<{ enabled: boolean; ready: boolean; mode: string; model: string; scope: string }>({
+  enabled: false,
+  ready: false,
+  mode: 'rule',
+  model: '',
+  scope: '',
+})
+
+const modeTip = computed(() => {
+  if (llmStatus.value.ready) {
+    const scope = llmStatus.value.scope
+    const how = scope === 'analysis' ? '只追加一段模型研判' : scope === 'full' ? '改写措辞并追加研判' : '只改写措辞'
+    return `规则 + 模型（${llmStatus.value.model || '已配置'}）：意图识别、取数、结论与依据全部是确定性代码，模型${how}；模型超时或输出不合格会自动回退规则原文`
+  }
+  return '当前为规则模式：意图识别、取数、装配全部是确定性代码，模型只负责措辞；可在「系统 → 大模型配置」接入模型'
+})
 
 const welcomeTitle = computed(() => perspective.value === 'manage'
   ? '今天想先看哪个数？'
@@ -916,11 +947,20 @@ function confirmAction(a: ActionItem) {
 }
 
 onMounted(async () => {
+  loadLlmStatus()
   await loadCatalog()
   await loadSessions()
   const first: ChatSession | undefined = sessions.value[0]
   if (first) await openSession(first.id)
 })
+
+async function loadLlmStatus() {
+  try {
+    llmStatus.value = await getLlmStatus()
+  } catch {
+    // 拿不到就按规则模式显示，问答本身不依赖这个状态
+  }
+}
 
 onUnmounted(() => {
   if (timer) clearInterval(timer)
@@ -1168,6 +1208,12 @@ onUnmounted(() => {
   cursor: help;
 }
 
+/* 接入模型后不再是「只有规则」，用靛蓝区分，避免和「需人工复核」的琥珀色混淆 */
+.mode-badge.hybrid {
+  color: #4338CA;
+  background: #EEF2FF;
+}
+
 .chat-body {
   flex: 1;
   overflow-y: auto;
@@ -1410,6 +1456,37 @@ onUnmounted(() => {
   font-size: 12.8px;
   line-height: 1.8;
   color: var(--text-secondary);
+}
+
+/* 单条回答上的模型署名：显示"谁改的"，一眼能分出规则回答与模型回答 */
+.ans-llm {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  color: #4338CA;
+  background: #EEF2FF;
+  padding: 1px 7px;
+  border-radius: 5px;
+  cursor: help;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.llm-fallback {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.22);
+  color: #92400E;
+  font-size: 11.5px;
+  line-height: 1.65;
 }
 
 .ans-body :deep(p) { margin: 0 0 8px; }

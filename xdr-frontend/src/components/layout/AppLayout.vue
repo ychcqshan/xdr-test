@@ -70,6 +70,10 @@
         </el-menu-item>
 
         <div class="menu-section">系统</div>
+        <el-menu-item index="/settings/llm">
+          <el-icon><MagicStick /></el-icon>
+          <span>大模型配置</span>
+        </el-menu-item>
         <el-menu-item index="/users">
           <el-icon><User /></el-icon>
           <span>账户管理</span>

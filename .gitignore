@@ -83,3 +83,5 @@ test/*.zip
 # 本地自测截图（ui_test.py 产物），不入库
 .tmp_shots/
 .tmp_*.png
+# 本地无头浏览器调试用的临时 profile，不入库
+.tmp_chrome_*/

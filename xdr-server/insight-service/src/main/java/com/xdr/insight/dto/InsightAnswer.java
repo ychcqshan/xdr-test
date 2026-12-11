@@ -27,4 +27,10 @@ public class InsightAnswer {
     /** 追问建议：点一下就能继续，避免演示时"接下来问什么"卡壳 */
     private List<String> followUps = new ArrayList<>();
     private long durationMs;
+    /** 实际参与改写的模型名（未启用模型时为空） */
+    private String llmModel;
+    /** 模型调用耗时；失败时也记，便于判断是超时还是守卫拦下 */
+    private long llmMs;
+    /** 模型未生效时的原因（超时/守卫拦截/鉴权失败），为空表示要么没用模型、要么用得正常 */
+    private String llmFallback;
 }
