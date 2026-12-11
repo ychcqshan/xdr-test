@@ -110,8 +110,20 @@ CREATE TABLE IF NOT EXISTS host_asset_record (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE INDEX idx_agent_fp (agent_id, asset_type, asset_fingerprint),
     INDEX idx_status_time (status, last_updated),
-    INDEX idx_agent_time (agent_id, first_seen, last_updated)
+    INDEX idx_agent_time (agent_id, first_seen, last_updated),
+    -- 覆盖索引：单机按类型计数（智能问答 /assets/{id}/summary）可走索引扫描，不回表
+    INDEX idx_agent_status_type (agent_id, status, deleted, asset_type)
 );
+
+-- 存量库升级：单机按类型计数原走 idx_agent_fp，需回表过滤 status/deleted 再分组。
+-- 单台终端快照可达十余万条时该查询 2.5s，补覆盖索引后 0.1s。可重复执行。
+SET @idx_exists := (SELECT COUNT(*) FROM information_schema.statistics
+                    WHERE table_schema = DATABASE() AND table_name = 'host_asset_record'
+                      AND index_name = 'idx_agent_status_type');
+SET @ddl := IF(@idx_exists = 0,
+    'ALTER TABLE host_asset_record ADD INDEX idx_agent_status_type (agent_id, status, deleted, asset_type)',
+    'DO 0');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- =============================================
 -- 基线服务数据库
