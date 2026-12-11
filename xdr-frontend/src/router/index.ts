@@ -50,6 +50,18 @@ const routes: RouteRecordRaw[] = [
                 meta: { title: '智能分析', icon: 'ChatDotRound' },
             },
             {
+                path: 'board/manage',
+                name: 'BoardManage',
+                component: () => import('@/views/board/ManageView.vue'),
+                meta: { title: '管理视图', icon: 'DataBoard' },
+            },
+            {
+                path: 'board/ops',
+                name: 'BoardOps',
+                component: () => import('@/views/board/OpsView.vue'),
+                meta: { title: '运营视图', icon: 'Tickets' },
+            },
+            {
                 path: 'compliance',
                 name: 'Compliance',
                 component: () => import('@/views/compliance/ComplianceView.vue'),

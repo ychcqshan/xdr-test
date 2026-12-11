@@ -56,9 +56,17 @@
         </el-menu-item>
 
         <div class="menu-section">分析</div>
+        <el-menu-item index="/board/manage">
+          <el-icon><DataBoard /></el-icon>
+          <span>管理视图</span>
+        </el-menu-item>
+        <el-menu-item index="/board/ops">
+          <el-icon><Tickets /></el-icon>
+          <span>运营视图</span>
+        </el-menu-item>
         <el-menu-item index="/insight">
           <el-icon><ChatDotRound /></el-icon>
-          <span>智能分析</span>
+          <span>智能问答</span>
         </el-menu-item>
 
         <div class="menu-section">系统</div>
