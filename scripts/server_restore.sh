@@ -18,7 +18,11 @@ fi
 
 echo "==> 回撤来源: $BK"
 if [ -f "$BK/SHA256SUMS" ]; then
-  ( cd "$BK" && sha256sum -c SHA256SUMS --quiet ) || { echo "[!] 备份文件校验失败，已中止"; exit 1; }
+  # SHA256SUMS 自身不参与校验（生成顺序不同会自指）
+  if grep -v 'SHA256SUMS' "$BK/SHA256SUMS" > "$BK/.sums.tmp"; then
+    ( cd "$BK" && sha256sum -c .sums.tmp --quiet ) || { echo "[!] 备份文件校验失败，已中止"; rm -f "$BK/.sums.tmp"; exit 1; }
+    rm -f "$BK/.sums.tmp"
+  fi
   echo "    校验和通过"
 fi
 
@@ -42,9 +46,15 @@ if [ -f "$BK/html.tar.gz" ]; then
 fi
 
 if [ -f "$BK/backend.tar.gz" ]; then
-  echo "==> 恢复后端程序"
-  rm -rf /root/xdr/backend
-  tar -xzf "$BK/backend.tar.gz" -C /root/xdr
+  # 注意：备份刻意排除了 backend/data（MySQL 数据目录），所以这里绝不能 rm -rf backend，
+  # 只能覆盖式解包，否则会把正在使用的库文件删掉。
+  echo "==> 恢复后端程序（覆盖式解包，保留 data/ 数据目录）"
+  tar -xzf "$BK/backend.tar.gz" -C /root/xdr --overwrite
+  # 备份里没有 insight-service（旧版本没有该服务），解包后清掉新版残留，避免 compose 拉起不存在的服务
+  if ! grep -q 'insight-service' /root/xdr/backend/docker-compose.yml 2>/dev/null; then
+    rm -f /root/xdr/backend/insight-service-1.0.0-SNAPSHOT.jar
+    echo "    已移除新版 insight-service jar（旧 compose 不含该服务）"
+  fi
 fi
 
 if [ -f "$BK/agent.tar.gz" ]; then

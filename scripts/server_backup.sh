@@ -21,8 +21,9 @@ nginx -v >> "$BK/system.txt" 2>&1 || true
 
 echo "==> 2/6 后端程序与配置"
 if [ -d /root/xdr/backend ]; then
+  # data/ 是 MySQL 数据目录（约 1.2G），逻辑备份已覆盖，不重复打包，也避免拷贝运行中的表空间
   tar -czf "$BK/backend.tar.gz" -C /root/xdr \
-      --exclude='backend/logs' --exclude='*.log' backend
+      --exclude='backend/logs' --exclude='backend/data' --exclude='*.log' backend
 fi
 
 echo "==> 3/6 前端静态资源"
