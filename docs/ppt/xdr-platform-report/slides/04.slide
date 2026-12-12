@@ -1,83 +1,42 @@
 <Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
     <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
-        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>终端采集、网关收口、九个服务各管一段</Text>
-        <Text style={{ fontSize: 15, color: '#6B7280' }}>部署形态</Text>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>通报回头看：三个问题，三处缺口</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>2026 年 · 上级监管通报</Text>
     </Box>
 
-    <Box style={{ flexDirection: 'row', marginTop: 24, gap: 40 }}>
-        <Box style={{ width: 740, flexDirection: 'column', gap: 16 }}>
-            <Box style={{ background: '#EDF1F6', borderRadius: 8, padding: 14, flexDirection: 'column' }}>
-                <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text style={{ fontSize: 20, color: '#26282E', fontWeight: 'bold' }}>终端层 · Windows 探针</Text>
-                    <Text style={{ fontSize: 13, color: '#6B7280' }}>Win10/11 与 Win7 双包，单文件 + 计划任务自启</Text>
-                </Box>
-                <Box style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
-                    {[
-                        { k: '采集', v: '60 秒' },
-                        { k: '心跳', v: '300 秒' },
-                        { k: '指令', v: '10 秒' },
-                        { k: '取证', v: '1 小时' },
-                    ].map((t, i) => (
-                        <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, background: '#DDE5EF', borderRadius: 4, paddingLeft: 10, paddingRight: 10, paddingTop: 5, paddingBottom: 5 }}>
-                            <Text style={{ fontSize: 13, color: '#4A73A8' }}>{t.k}</Text>
-                            <Text style={{ fontSize: 13, color: '#1A3358', fontWeight: 'bold', fontFamily: 'Arial' }}>{t.v}</Text>
-                        </Box>
-                    ))}
-                </Box>
-            </Box>
+    <Box style={{ background: '#EDF1F6', borderRadius: 6, paddingLeft: 20, paddingRight: 20, paddingTop: 14, paddingBottom: 14, marginTop: 20 }}>
+        <Text style={{ fontSize: 16, color: '#1A3358', lineHeight: 1.7 }}>
+            今年以来，上级监管部门已就互联网终端管控问题多次通报，指向集中在三个问题上：有没有手段、能不能预警、掌不掌握属性。
+        </Text>
+    </Box>
 
-            <Box style={{ height: 2, width: 40, background: '#82A1C4', alignSelf: 'center' }} />
-
-            <Box style={{ background: '#1A3358', borderRadius: 8, padding: 14, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ fontSize: 19, color: '#FFFFFF', fontWeight: 'bold' }}>api-gateway　:8000</Text>
-                <Text style={{ fontSize: 14, color: '#C9D6E6' }}>JWT 校验 · 身份透传 · 唯一对外端口</Text>
-            </Box>
-
-            <Box style={{ height: 2, width: 40, background: '#82A1C4', alignSelf: 'center' }} />
-
-            <Box style={{ background: '#EDF1F6', borderRadius: 8, padding: 14, flexDirection: 'column' }}>
-                <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text style={{ fontSize: 20, color: '#26282E', fontWeight: 'bold' }}>业务层 · 8 个服务</Text>
-                    <Text style={{ fontSize: 13, color: '#6B7280' }}>每个服务一个库，互不直连数据库</Text>
-                </Box>
-                <Box style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 12 }}>
-                    {[
-                        ['auth', '8001'], ['asset', '8002'], ['baseline', '8003'], ['threat', '8004'],
-                        ['policy', '8005'], ['upgrade', '8006'], ['compliance', '8007'], ['insight', '8008'],
-                    ].map((s, i) => (
-                        <Box key={i} style={{ width: 168, background: '#DDE5EF', borderRadius: 6, paddingLeft: 12, paddingTop: 8, paddingBottom: 8, flexDirection: 'row', justifyContent: 'space-between', paddingRight: 12 }}>
-                            <Text style={{ fontSize: 14, color: '#26282E', fontWeight: 'bold' }}>{s[0]}</Text>
-                            <Text style={{ fontSize: 12, color: '#4A73A8', fontFamily: 'Arial' }}>{s[1]}</Text>
-                        </Box>
-                    ))}
+    <Box style={{ flexDirection: 'row', gap: 22, marginTop: 22 }}>
+        {[
+            { q: 'Q1', t: '有没有监控手段', now: '终端侧只有人工巡检与杀毒软件日志，没有统一的采集通道', bad: '出了问题只能事后翻查，日常态势无从谈起' },
+            { q: 'Q2', t: '能不能及时预警', now: '没有实时采集与本地检测，异常靠人发现、靠事后回溯', bad: '通报往往先于自查，处置窗口被压到最短' },
+            { q: 'Q3', t: '端侧属性掌握没有', now: '进程、端口、软件、外设、账号没有台账，变更无记录', bad: '说不清一台机器上跑着什么，也证不明处置是否彻底' },
+        ].map((c, i) => (
+            <Box key={i} style={{ width: 365, background: '#F5F7FA', borderRadius: 6, padding: 20, flexDirection: 'column' }}>
+                <Text style={{ fontSize: 13, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold' }}>{c.q}</Text>
+                <Text style={{ fontSize: 21, color: '#1A3358', fontWeight: 'bold', marginTop: 8, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>{c.t}</Text>
+                <Box style={{ height: 1, background: '#D3DBE5', marginTop: 14, marginBottom: 14 }} />
+                <Text style={{ fontSize: 13, color: '#6B7280', marginBottom: 6 }}>现状</Text>
+                <Text style={{ fontSize: 15, color: '#40444C', lineHeight: 1.75, minHeight: 78 }}>{c.now}</Text>
+                <Text style={{ fontSize: 13, color: '#6B7280', marginTop: 8, marginBottom: 6 }}>后果</Text>
+                <Box style={{ borderLeft: '3px solid #C0392B', paddingLeft: 10 }}>
+                    <Text style={{ fontSize: 15, color: '#26282E', lineHeight: 1.75 }}>{c.bad}</Text>
                 </Box>
             </Box>
+        ))}
+    </Box>
 
-            <Box style={{ height: 2, width: 40, background: '#82A1C4', alignSelf: 'center' }} />
-
-            <Box style={{ background: '#EDF1F6', borderRadius: 8, padding: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ fontSize: 19, color: '#26282E', fontWeight: 'bold' }}>数据层</Text>
-                <Text style={{ fontSize: 14, color: '#40444C' }}>MySQL 8 每服务独立库　·　Redis 7 缓存会话与令牌</Text>
-            </Box>
-        </Box>
-
-        <Box style={{ flex: 1, flexDirection: 'column', gap: 14 }}>
-            {[
-                { t: '没有注册中心', d: '服务地址写在配置里，容器内用服务名覆盖。少一个中间件，就少一类启动失败。' },
-                { t: '只用 REST 调用', d: '服务之间不引 Feign、不接消息队列；一次请求的链路能在一张图里画完。' },
-                { t: '探针可离线', d: '采集在本地落缓存，断网重连后补报；升级包与配置都由 upgrade 服务分发。' },
-            ].map((c, i) => (
-                <Box key={i} style={{ background: '#F5F7FA', borderLeft: '3px solid #234B80', borderRadius: 6, padding: 20, flexDirection: 'column' }}>
-                    <Text style={{ fontSize: 18, color: '#234B80', fontWeight: 'bold' }}>{c.t}</Text>
-                    <Text style={{ fontSize: 15, color: '#40444C', lineHeight: 1.7, marginTop: 8 }}>{c.d}</Text>
-                </Box>
-            ))}
-            <Text style={{ fontSize: 13, color: '#6B7280', marginTop: 2 }}>单机可跑：4 核 3.6G 云主机，九个容器加 MySQL、Redis 共 11 个进程</Text>
-        </Box>
+    <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 24 }}>
+        <Box style={{ width: 28, height: 2, background: '#234B80' }} />
+        <Text style={{ fontSize: 17, color: '#234B80', fontWeight: 'bold' }}>三个问题合起来是一句话：终端既看不见，也说不清。</Text>
     </Box>
 
     <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
-        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.10.0</Text>
-        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>04 / 12</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>04 / 24</Text>
     </Box>
 </Slide>

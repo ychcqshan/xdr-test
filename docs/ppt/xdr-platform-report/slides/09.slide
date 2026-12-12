@@ -1,65 +1,93 @@
 <Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
     <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
-        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>大模型只改说法，不改事实</Text>
-        <Text style={{ fontSize: 15, color: '#6B7280' }}>/settings/llm</Text>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>功能架构：采集在下，功能在中，入口在上</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>四层，各做一件事</Text>
     </Box>
 
-    <Box style={{ flexDirection: 'row', marginTop: 22, gap: 32 }}>
-        <Box style={{ width: 520, flexDirection: 'column' }}>
-            <Text style={{ fontSize: 13, color: '#6B7280', letterSpacing: 2, marginBottom: 12 }}>调用链路</Text>
-            {[
-                { t: '规则引擎先出底稿', d: '意图、角色、Skill 查询都走完，拿到一份带数字和固定小节的完整回答', dark: false },
-                { t: '模型只在底稿上动手', d: '润色措辞，或在末尾追加一节「模型研判」，不允许新增事实', dark: false },
-                { t: '三道守卫校验', d: '数字白名单、标题锁定、长度下限，任一不过整段作废', dark: false },
-                { t: '输出，或原样回退', d: '通过则标「规则 + 模型」，不通过或超时则回规则原文并写明原因', dark: true },
-            ].map((s, i) => (
-                <Box key={i} style={{ flexDirection: 'row', gap: 14, alignItems: 'stretch' }}>
-                    <Box style={{ width: 3, background: '#D3DBE5', marginLeft: 15 }} />
-                    <Box style={{ flex: 1, background: s.dark ? '#1A3358' : '#EDF1F6', borderRadius: 6, padding: 14, marginBottom: 10, flexDirection: 'column' }}>
-                        <Text style={{ fontSize: 16, color: s.dark ? '#FFFFFF' : '#26282E', fontWeight: 'bold' }}>{s.t}</Text>
-                        <Text style={{ fontSize: 13, color: s.dark ? '#C9D6E6' : '#6B7280', marginTop: 5, lineHeight: 1.6 }}>{s.d}</Text>
-                    </Box>
+    <Box style={{ flexDirection: 'row', marginTop: 18, gap: 26 }}>
+        <Box style={{ width: 754, flexDirection: 'column', gap: 10 }}>
+            <Box style={{ background: '#EDF1F6', borderRadius: 6, paddingLeft: 14, paddingRight: 14, paddingTop: 10, paddingBottom: 10, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                <Text style={{ fontSize: 12, color: '#4A73A8', width: 62 }}>入口层</Text>
+                <Box style={{ flexDirection: 'row', gap: 8, flex: 1 }}>
+                    {['管理视图 · 看投入与归属', '运营视图 · 看处置顺序', '智能问答 · 用中文问'].map((t, i) => (
+                        <Box key={i} style={{ flex: 1, background: '#FFFFFF', borderRadius: 4, paddingTop: 6, paddingBottom: 6, alignItems: 'center' }}>
+                            <Text style={{ fontSize: 12, color: '#26282E' }}>{t}</Text>
+                        </Box>
+                    ))}
                 </Box>
-            ))}
+            </Box>
+
+            <Box style={{ background: '#EDF1F6', borderRadius: 6, paddingLeft: 14, paddingRight: 14, paddingTop: 10, paddingBottom: 10, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                <Text style={{ fontSize: 12, color: '#4A73A8', width: 62 }}>功能域</Text>
+                <Box style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, flex: 1 }}>
+                    {['资产测绘', '安全基线', '威胁检测', '策略管控', '合规核查', '运营分析'].map((t, i) => (
+                        <Box key={i} style={{ width: 106, background: '#FFFFFF', borderRadius: 4, paddingTop: 6, paddingBottom: 6, alignItems: 'center' }}>
+                            <Text style={{ fontSize: 12, color: '#26282E' }}>{t}</Text>
+                        </Box>
+                    ))}
+                </Box>
+            </Box>
+
+            <Box style={{ background: '#1A3358', borderRadius: 6, paddingLeft: 14, paddingRight: 14, paddingTop: 10, paddingBottom: 10, flexDirection: 'column', gap: 8 }}>
+                <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                    <Text style={{ fontSize: 12, color: '#8FA8C8', width: 62 }}>服务层</Text>
+                    <Text style={{ fontSize: 13, color: '#FFFFFF' }}>api-gateway :8000　JWT 校验 · 身份透传 · 唯一对外端口</Text>
+                </Box>
+                <Box style={{ flexDirection: 'row', gap: 6 }}>
+                    <Box style={{ width: 62 }} />
+                    {[
+                        ['auth', '8001'], ['asset', '8002'], ['baseline', '8003'], ['threat', '8004'],
+                        ['policy', '8005'], ['upgrade', '8006'], ['compliance', '8007'], ['insight', '8008'],
+                    ].map((s, i) => (
+                        <Box key={i} style={{ flex: 1, background: '#2C4A72', borderRadius: 4, paddingTop: 5, paddingBottom: 5, alignItems: 'center' }}>
+                            <Text style={{ fontSize: 11, color: '#FFFFFF', fontFamily: 'Arial' }}>{s[0]}</Text>
+                            <Text style={{ fontSize: 10, color: '#8FA8C8', fontFamily: 'Arial' }}>{s[1]}</Text>
+                        </Box>
+                    ))}
+                </Box>
+            </Box>
+
+            <Box style={{ background: '#EDF1F6', borderRadius: 6, paddingLeft: 14, paddingRight: 14, paddingTop: 10, paddingBottom: 10, flexDirection: 'column', gap: 8 }}>
+                <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                    <Text style={{ fontSize: 12, color: '#4A73A8', width: 62 }}>采集层</Text>
+                    <Text style={{ fontSize: 13, color: '#26282E' }}>Windows 探针 · 单文件 + 计划任务自启</Text>
+                </Box>
+                <Box style={{ flexDirection: 'row', gap: 6 }}>
+                    <Box style={{ width: 62 }} />
+                    {['进程', '端口', '软件', '外设', '登录', '账号', '流量', 'DNS'].map((t, i) => (
+                        <Box key={i} style={{ flex: 1, background: '#FFFFFF', borderRadius: 4, paddingTop: 5, paddingBottom: 5, alignItems: 'center' }}>
+                            <Text style={{ fontSize: 11, color: '#26282E' }}>{t}</Text>
+                        </Box>
+                    ))}
+                </Box>
+                <Box style={{ flexDirection: 'row', gap: 6 }}>
+                    <Box style={{ width: 62 }} />
+                    {['命令行 4688', 'PowerShell 4104', '诱饵文件勒索行为'].map((t, i) => (
+                        <Box key={i} style={{ flex: 1, background: '#DDE5EF', borderRadius: 4, paddingTop: 5, paddingBottom: 5, alignItems: 'center' }}>
+                            <Text style={{ fontSize: 11, color: '#234B80' }}>{t}</Text>
+                        </Box>
+                    ))}
+                </Box>
+            </Box>
         </Box>
 
-        <Box style={{ flex: 1, flexDirection: 'column', gap: 14 }}>
-            <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                <Text style={{ fontSize: 13, color: '#6B7280', letterSpacing: 2 }}>三道守卫</Text>
-                <Text style={{ fontSize: 12, color: '#8C2C38' }}>任一不通过即回退</Text>
-            </Box>
+        <Box style={{ flex: 1, flexDirection: 'column', gap: 12 }}>
             {[
-                { n: '01', t: '数字白名单', d: '回答里出现的每个数字，必须在底稿中出现过；模型新编一个，整段作废。' },
-                { n: '02', t: '标题锁定', d: '规则生成的小节标题不许改，避免把「判断」改成「综合分析」这类模糊说法。' },
-                { n: '03', t: '长度与结构', d: '改写后不得短于底稿六成、不得丢段，防止模型把结论压成一句空话。' },
-            ].map((g, i) => (
-                <Box key={i} style={{ flexDirection: 'row', gap: 14, background: '#F5F7FA', borderRadius: 6, padding: 14 }}>
-                    <Text style={{ fontSize: 20, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold', width: 34 }}>{g.n}</Text>
-                    <Box style={{ flexDirection: 'column', flex: 1 }}>
-                        <Text style={{ fontSize: 16, color: '#26282E', fontWeight: 'bold' }}>{g.t}</Text>
-                        <Text style={{ fontSize: 13, color: '#40444C', marginTop: 5, lineHeight: 1.6 }}>{g.d}</Text>
-                    </Box>
+                { t: '分层不分家', d: '每层只做一件事。换采集口径不动服务，加服务不动页面。' },
+                { t: '功能域是组合', d: '一个功能域背后是两三个服务，用户只看到一个页面，不感知拆分。' },
+                { t: '端侧最薄', d: '探针只采集与上报，判断全在平台；探针升级不牵动服务端逻辑。' },
+            ].map((c, i) => (
+                <Box key={i} style={{ background: '#F5F7FA', borderLeft: '3px solid #234B80', borderRadius: 4, padding: 16, flexDirection: 'column' }}>
+                    <Text style={{ fontSize: 17, color: '#234B80', fontWeight: 'bold' }}>{c.t}</Text>
+                    <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.75, marginTop: 6 }}>{c.d}</Text>
                 </Box>
             ))}
-            <Box style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
-                {['只润色', '只追加研判', '两者都做'].map((x, i) => (
-                    <Box key={i} style={{ background: '#DDE5EF', borderRadius: 12, paddingLeft: 12, paddingRight: 12, paddingTop: 5, paddingBottom: 5 }}>
-                        <Text style={{ fontSize: 12, color: '#234B80' }}>{x}</Text>
-                    </Box>
-                ))}
-                <Text style={{ fontSize: 12, color: '#6B7280', marginLeft: 4, alignSelf: 'center' }}>三种参与方式，随时可切回纯规则</Text>
-            </Box>
+            <Text style={{ fontSize: 12, color: '#6B7280', lineHeight: 1.7 }}>数据流：探针按周期增量上报 → 网关鉴权 → 对应服务归一化入库 → 看板与问答同源读取。</Text>
         </Box>
-    </Box>
-
-    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 52, height: 50, background: '#EDF1F6', borderLeft: '4px solid #1A3358', flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 18 }}>
-        <Text style={{ fontSize: 17, color: '#26282E' }}>
-            实测：模型编造一个数字即被拦下，回答回到规则原文；3 秒超时，请求不会拖到第 6 秒。
-        </Text>
     </Box>
 
     <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
-        <Text style={{ fontSize: 14, color: '#6B7280' }}>OpenAI 兼容协议，支持云端与本地部署模型</Text>
-        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>09 / 12</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>09 / 24</Text>
     </Box>
 </Slide>

@@ -1,71 +1,29 @@
-<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
-    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
-        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>运营视图：把「先处理哪一条」变成一条队列</Text>
-        <Text style={{ fontSize: 15, color: '#6B7280' }}>/board/ops</Text>
+<Slide style={{ width: 1280, height: 720, background: '#FAFBFC', position: 'relative', padding: 0, fontFamily: '腾讯体 W3, Microsoft YaHei', overflow: 'hidden' }}>
+    <Box style={{ position: 'absolute', left: 0, top: 0, width: 10, height: 720, background: '#234B80' }} />
+    <Text style={{ position: 'absolute', left: 92, top: 96, fontSize: 120, color: '#E3EAF2', fontFamily: 'Arial', fontWeight: 'bold' }}>02</Text>
+
+    <Box style={{ position: 'absolute', left: 96, top: 250, width: 660, flexDirection: 'column' }}>
+        <Text style={{ fontSize: 40, color: '#1A3358', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>产品概述</Text>
+        <Box style={{ width: 52, height: 3, background: '#234B80', marginTop: 22, marginBottom: 22 }} />
+        <Text style={{ fontSize: 18, color: '#40444C', lineHeight: 1.9 }}>
+            一台终端放一个探针，一套平台管住全部终端：
+            <br />
+            功能怎么分、技术怎么跑、现场怎么部署，三段讲清。
+        </Text>
     </Box>
 
-    <Box style={{ flexDirection: 'row', marginTop: 22, gap: 24 }}>
-        <Box style={{ width: 660, background: '#F5F7FA', borderRadius: 10, padding: 20, flexDirection: 'column' }}>
-            <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ fontSize: 20, color: '#26282E', fontWeight: 'bold' }}>今日待办</Text>
-                <Text style={{ fontSize: 13, color: '#6B7280' }}>P0 → P1 → P2，同级按影响面</Text>
+    <Box style={{ position: 'absolute', right: 96, top: 250, width: 300, flexDirection: 'column' }}>
+        {['功能架构', '技术架构', '部署模式'].map((k, i) => (
+            <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 14, paddingBottom: 14, borderTop: i === 0 ? '1px solid #D3DBE5' : 'none', borderBottom: '1px solid #D3DBE5' }}>
+                <Text style={{ fontSize: 13, color: '#4A73A8', fontFamily: 'Arial' }}>0{i + 1}</Text>
+                <Text style={{ fontSize: 17, color: '#26282E' }}>{k}</Text>
             </Box>
-            <Box style={{ flexDirection: 'column', gap: 12, marginTop: 16 }}>
-                {[
-                    { p: 'P0', t: '诱饵文件被批量改写', h: '财务-03 · 疑似勒索', s: '建议 30 分钟内处置', tone: '#8C2C38' },
-                    { p: 'P1', t: '编码 PowerShell 执行', h: '研发-11 · 命令审计', s: '当日闭环，需取证', tone: '#234B80' },
-                    { p: 'P2', t: '非工作时间登录', h: '行政-07 · 登录记录', s: '本周内确认', tone: '#4A73A8' },
-                ].map((r, i) => (
-                    <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', background: '#EDF1F6', borderRadius: 6, paddingLeft: 14, paddingRight: 14, paddingTop: 12, paddingBottom: 12, gap: 14 }}>
-                        <Box style={{ background: r.tone, borderRadius: 4, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3 }}>
-                            <Text style={{ fontSize: 12, color: '#FFFFFF', fontFamily: 'Arial', fontWeight: 'bold' }}>{r.p}</Text>
-                        </Box>
-                        <Box style={{ flexDirection: 'column', flex: 1 }}>
-                            <Text style={{ fontSize: 16, color: '#26282E', fontWeight: 'bold' }}>{r.t}</Text>
-                            <Text style={{ fontSize: 13, color: '#6B7280', marginTop: 3 }}>{r.h}</Text>
-                        </Box>
-                        <Text style={{ fontSize: 13, color: '#40444C' }}>{r.s}</Text>
-                    </Box>
-                ))}
-            </Box>
-            <Text style={{ fontSize: 13, color: '#6B7280', marginTop: 14, lineHeight: 1.6 }}>
-                队列只放「需要人动手」的条目；同一主机同一类问题合并成一条，避免一个人被十条告警追着跑。
-            </Text>
-        </Box>
-
-        <Box style={{ flex: 1, flexDirection: 'column', gap: 16 }}>
-            <Box style={{ background: '#EDF1F6', borderRadius: 10, padding: 18 }}>
-                <Text style={{ fontSize: 19, color: '#26282E', fontWeight: 'bold' }}>处置工作台：六类证据</Text>
-                <Box style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
-                    {['进程', '端口', '软件', 'USB', '登录', '入侵痕迹'].map((x, i) => (
-                        <Box key={i} style={{ width: 132, background: '#DDE5EF', borderRadius: 4, paddingLeft: 10, paddingTop: 7, paddingBottom: 7 }}>
-                            <Text style={{ fontSize: 14, color: '#26282E' }}>{x}</Text>
-                        </Box>
-                    ))}
-                </Box>
-                <Text style={{ fontSize: 13, color: '#6B7280', marginTop: 12, lineHeight: 1.6 }}>
-                    刻意不放流量与 DNS 明细：六万多条记录塞进卡片，等于把处置人重新推回日志里。
-                </Text>
-            </Box>
-
-            <Box style={{ borderLeft: '3px solid #234B80', paddingLeft: 14, paddingTop: 4, paddingBottom: 4 }}>
-                <Text style={{ fontSize: 16, color: '#234B80', fontWeight: 'bold' }}>误报治理</Text>
-                <Text style={{ fontSize: 13, color: '#40444C', marginTop: 5, lineHeight: 1.65 }}>
-                    告警表没有独立误报标记，暂按「已忽略」近似统计，并在页面上写明口径，不冒充准确率。
-                </Text>
-            </Box>
-
-            <Box style={{ borderLeft: '3px solid #82A1C4', paddingLeft: 14, paddingTop: 4, paddingBottom: 4 }}>
-                <Text style={{ fontSize: 16, color: '#234B80', fontWeight: 'bold' }}>值班交接</Text>
-                <Text style={{ fontSize: 13, color: '#40444C', marginTop: 5, lineHeight: 1.65 }}>
-                    未闭环 P0/P1、正在取证的终端、当班已确认误报、需要下一班跟进的动作，共四项。
-                </Text>
-            </Box>
-        </Box>
+        ))}
     </Box>
 
-    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
-        <Text style={{ fontSize: 14, color: '#6B7280' }}>队列条目为演示数据，排序规则取自真实接口</Text>
-        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>07 / 12</Text>
+    <Box style={{ position: 'absolute', left: 96, bottom: 64, flexDirection: 'row', gap: 10, alignItems: 'center' }}>
+        <Text style={{ fontSize: 13, color: '#6B7280', fontFamily: 'Arial' }}>PART 02</Text>
+        <Box style={{ width: 22, height: 1, background: '#D3DBE5' }} />
+        <Text style={{ fontSize: 13, color: '#6B7280' }}>共 11 页，P7–P17</Text>
     </Box>
 </Slide>

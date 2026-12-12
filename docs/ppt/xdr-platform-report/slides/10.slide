@@ -1,67 +1,81 @@
 <Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
     <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
-        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>204 项自测通过，问答单轮 0.2 秒</Text>
-        <Text style={{ fontSize: 15, color: '#6B7280' }}>2026-12-11 构建产物验收</Text>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>技术架构：九个进程，一条请求链</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>终端 · 接入 · 运行 · 存储</Text>
     </Box>
 
-    <Box style={{ flexDirection: 'row', marginTop: 20, gap: 28 }}>
-        <Box style={{ width: 560, flexDirection: 'column' }}>
-            <Text style={{ fontSize: 14, color: '#26282E', fontWeight: 'bold' }}>五条链路，自测项数</Text>
-            <Chart
-                style={{ width: 560, height: 280 }}
-                chartType='barChart'
-                grouping='clustered'
-                showLegend={false}
-                showDataLabels={true}
-                title=''
-                colors={['#234B80']}
-                axisColor='#6B7280'
-                dataLabelColor='#26282E'
-                data={[
-                    ['链路', '用例数'],
-                    ['问答接口', 44],
-                    ['问答回归', 48],
-                    ['配置页 UI', 24],
-                    ['看板 UI', 43],
-                    ['问答页 UI', 45],
-                ]}
-            />
-            <Text style={{ fontSize: 13, color: '#6B7280', lineHeight: 1.6 }}>合计 204 项，失败 0；每套脚本可重复执行，不依赖人工点选。</Text>
+    <Box style={{ flexDirection: 'row', marginTop: 20, gap: 30 }}>
+        <Box style={{ width: 726, flexDirection: 'column', gap: 12 }}>
+            <Box style={{ background: '#EDF1F6', borderRadius: 6, padding: 14, flexDirection: 'column' }}>
+                <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={{ fontSize: 18, color: '#26282E', fontWeight: 'bold' }}>① 终端：单文件探针</Text>
+                    <Text style={{ fontSize: 12, color: '#6B7280' }}>PyInstaller 打包，Win10/11 与 Win7 双产线</Text>
+                </Box>
+                <Box style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                    {[['采集', '60 s'], ['心跳', '300 s'], ['指令', '10 s'], ['取证', '1 h']].map((t, i) => (
+                        <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, background: '#FFFFFF', borderRadius: 4, paddingLeft: 10, paddingRight: 10, paddingTop: 5, paddingBottom: 5 }}>
+                            <Text style={{ fontSize: 12, color: '#4A73A8' }}>{t[0]}</Text>
+                            <Text style={{ fontSize: 12, color: '#1A3358', fontWeight: 'bold', fontFamily: 'Arial' }}>{t[1]}</Text>
+                        </Box>
+                    ))}
+                    <Text style={{ fontSize: 12, color: '#6B7280', marginLeft: 4 }}>本地 SQLite 缓存 7 天，断网补报</Text>
+                </Box>
+            </Box>
+
+            <Box style={{ background: '#1A3358', borderRadius: 6, padding: 14, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ fontSize: 18, color: '#FFFFFF', fontWeight: 'bold' }}>② 接入：api-gateway :8000</Text>
+                <Text style={{ fontSize: 13, color: '#C9D6E6' }}>JWT 校验 · X-User-* 身份透传 · 唯一对外端口</Text>
+            </Box>
+
+            <Box style={{ background: '#EDF1F6', borderRadius: 6, padding: 14, flexDirection: 'column' }}>
+                <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={{ fontSize: 18, color: '#26282E', fontWeight: 'bold' }}>③ 运行：8 个业务服务 + 1 个网关</Text>
+                    <Text style={{ fontSize: 12, color: '#6B7280' }}>一个服务一个容器、一个 jar、一个库</Text>
+                </Box>
+                <Box style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                    {[
+                        ['auth', '8001'], ['asset', '8002'], ['baseline', '8003'], ['threat', '8004'],
+                        ['policy', '8005'], ['upgrade', '8006'], ['compliance', '8007'], ['insight', '8008'],
+                    ].map((s, i) => (
+                        <Box key={i} style={{ width: 168, background: '#FFFFFF', borderRadius: 4, paddingLeft: 10, paddingRight: 10, paddingTop: 7, paddingBottom: 7, flexDirection: 'row', justifyContent: 'space-between' }}>
+                            <Text style={{ fontSize: 13, color: '#26282E', fontWeight: 'bold' }}>{s[0]}</Text>
+                            <Text style={{ fontSize: 11, color: '#4A73A8', fontFamily: 'Arial' }}>{s[1]}</Text>
+                        </Box>
+                    ))}
+                </Box>
+            </Box>
+
+            <Box style={{ background: '#EDF1F6', borderRadius: 6, padding: 14, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ fontSize: 18, color: '#26282E', fontWeight: 'bold' }}>④ 存储：MySQL 8 + Redis 7</Text>
+                <Text style={{ fontSize: 13, color: '#40444C' }}>每服务独立库，互不直连；Redis 管会话令牌与看板缓存</Text>
+            </Box>
         </Box>
 
-        <Box style={{ flex: 1, flexDirection: 'column' }}>
-            <Text style={{ fontSize: 14, color: '#26282E', fontWeight: 'bold' }}>接口实测耗时（毫秒）</Text>
-            <Chart
-                style={{ width: 560, height: 280 }}
-                chartType='barChart'
-                barDirection='bar'
-                grouping='clustered'
-                showLegend={false}
-                showDataLabels={true}
-                title=''
-                colors={['#4A73A8']}
-                axisColor='#6B7280'
-                dataLabelColor='#26282E'
-                data={[
-                    ['接口', '耗时'],
-                    ['看板 运营', 254],
-                    ['看板 管理', 137],
-                    ['问答 管理视角', 192],
-                    ['问答 绑定终端', 1406],
-                ]}
-            />
-            <Text style={{ fontSize: 13, color: '#6B7280', lineHeight: 1.6 }}>绑定终端的 1.4 秒来自单机明细查询，属预期；管理视角为全网聚合。</Text>
+        <Box style={{ flex: 1, flexDirection: 'column', gap: 12 }}>
+            {[
+                { t: '没有注册中心', d: '服务地址写在配置里，容器内用服务名解析。少一个中间件，就少一类启动失败。' },
+                { t: '只用 REST', d: '服务之间不引 Feign、不接消息队列，一次请求的链路能在一张图里画完。' },
+                { t: '单机可跑', d: '4 核 3.7G 云主机实测跑满 11 个进程（9 服务 + MySQL + Redis），不依赖集群。' },
+            ].map((c, i) => (
+                <Box key={i} style={{ background: '#F5F7FA', borderLeft: '3px solid #234B80', borderRadius: 4, padding: 16, flexDirection: 'column' }}>
+                    <Text style={{ fontSize: 17, color: '#234B80', fontWeight: 'bold' }}>{c.t}</Text>
+                    <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.75, marginTop: 6 }}>{c.d}</Text>
+                </Box>
+            ))}
         </Box>
     </Box>
 
-    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 50, height: 50, background: '#EDF1F6', borderLeft: '4px solid #1A3358', flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 18 }}>
-        <Text style={{ fontSize: 17, color: '#26282E' }}>
-            资产聚合补一个覆盖索引，单机问答从 <span style={{ fontWeight: 'bold', color: '#1A3358' }}>2.5 秒降到 0.1 秒</span>——多数慢查询是索引问题，不是代码问题。
-        </Text>
+    <Box style={{ flexDirection: 'row', gap: 8, marginTop: 20, alignItems: 'center' }}>
+        <Text style={{ fontSize: 12, color: '#6B7280', width: 62 }}>技术栈</Text>
+        {['Spring Boot 3.2.3', 'Java 17', 'MyBatis-Plus', 'MySQL 8', 'Redis 7', 'Vue 3 + Vite', 'Element Plus', 'ECharts', 'Docker Compose'].map((t, i) => (
+            <Box key={i} style={{ background: '#EDF1F6', borderRadius: 3, paddingLeft: 9, paddingRight: 9, paddingTop: 4, paddingBottom: 4 }}>
+                <Text style={{ fontSize: 12, color: '#234B80' }}>{t}</Text>
+            </Box>
+        ))}
     </Box>
 
     <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
-        <Text style={{ fontSize: 14, color: '#6B7280' }}>数据来源：本地构建产物 + 真实库环境</Text>
-        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>10 / 12</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>10 / 24</Text>
     </Box>
 </Slide>

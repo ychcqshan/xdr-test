@@ -1,0 +1,47 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>效能：三类角色，各得什么</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>领导 · 运营 · 监管应对</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', gap: 18, marginTop: 22 }}>
+        {[
+            { r: '领导', q: '投多少、归谁管', d: '一屏看结论', p: ['态势等级与一句话判断', '五项 KPI：失败风险、暴露面、探针覆盖、版本风险、处置积压', '部门风险排名与合规达标情况'], n: '不再为一次汇报临时做报表' },
+            { r: '运营', q: '先处理哪一条', d: '排队加取证', p: ['按 P0 / P1 排序的今日待办', '处置工作台：该终端的进程、端口、软件、外设、登录、入侵痕迹一次摆齐', '误报治理与值班交接留痕'], n: '一条告警从看到到处置在同一页' },
+            { r: '监管应对', q: '过程能不能拿出来', d: '全链路留痕', p: ['事件、告警、处置、复核各有时间与责任人', '回答有据可展开到原始查询', '报表与记录可随时导出'], n: '问询时拿得出，不用再倒查' },
+        ].map((c, i) => (
+            <Box key={i} style={{ flex: 1, background: '#F5F7FA', borderRadius: 6, paddingLeft: 18, paddingRight: 18, paddingTop: 16, paddingBottom: 16, flexDirection: 'column' }}>
+                <Text style={{ fontSize: 13, color: '#4A73A8', letterSpacing: 1 }}>{c.r}</Text>
+                <Text style={{ fontSize: 21, color: '#1A3358', fontWeight: 'bold', marginTop: 6, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>{c.d}</Text>
+                <Text style={{ fontSize: 13, color: '#6B7280', marginTop: 4 }}>最关心：{c.q}</Text>
+                <Box style={{ height: 1, background: '#D3DBE5', marginTop: 12, marginBottom: 12 }} />
+                <Box style={{ flexDirection: 'column', gap: 7, flex: 1 }}>
+                    {c.p.map((t, j) => (
+                        <Box key={j} style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}>
+                            <Text style={{ fontSize: 10, color: '#4A73A8', fontFamily: 'Arial', marginTop: 4 }}>●</Text>
+                            <Text style={{ fontSize: 13, color: '#40444C', lineHeight: 1.7, flex: 1 }}>{t}</Text>
+                        </Box>
+                    ))}
+                </Box>
+                <Box style={{ borderTop: '1px solid #D3DBE5', paddingTop: 10, marginTop: 10 }}>
+                    <Text style={{ fontSize: 13, color: '#234B80', fontWeight: 'bold' }}>{c.n}</Text>
+                </Box>
+            </Box>
+        ))}
+    </Box>
+
+    <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16, marginTop: 20, background: '#EDF1F6', borderRadius: 6, paddingLeft: 20, paddingRight: 20, paddingTop: 12, paddingBottom: 12 }}>
+        <Text style={{ fontSize: 12, color: '#6B7280', letterSpacing: 1 }}>资源账</Text>
+        {['11 个进程跑在 4 核 3.7G 云主机', '探针单文件 24.5 MB / Win7 16.3 MB', '无需改造现有客户端与网络'].map((t, i) => (
+            <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 16, flex: 1 }}>
+                <Text style={{ fontSize: 14, color: '#1A3358' }}>{t}</Text>
+                {i < 2 && <Box style={{ width: 1, height: 14, background: '#D3DBE5' }} />}
+            </Box>
+        ))}
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>20 / 24</Text>
+    </Box>
+</Slide>

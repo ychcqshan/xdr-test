@@ -1,24 +1,29 @@
 <Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
     <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 18, borderBottom: '1px solid #D3DBE5' }}>
         <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>四个部分</Text>
-        <Text style={{ fontSize: 15, color: '#6B7280' }}>从平台形态，到看板、问答与质量</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>问题 → 产品 → 效能 → 规划</Text>
     </Box>
 
-    <Box style={{ flexDirection: 'column', marginTop: 6 }}>
+    <Box style={{ flexDirection: 'column', marginTop: 8 }}>
         {[
-            { n: '01', t: '平台现状', d: '九个服务、一个探针、十二个页面，能力覆盖到哪一步', page: 'P3–P5' },
-            { n: '02', t: '双视角看板', d: '同一批数据，管理看投入与归属，运营看处置顺序', page: 'P6–P7' },
-            { n: '03', t: '智能问答与大模型', d: '规则出底稿，模型只改说法；三道守卫拦住编造', page: 'P8–P9' },
-            { n: '04', t: '质量与下一步', d: '204 项自测、接口耗时，以及四个待补的缺口', page: 'P10–P11' },
+            { n: '01', t: '问题痛点', d: '监管通报指出的三处缺口，收敛成五句能记住的话', page: 'P3–P6' },
+            { n: '02', t: '产品概述', d: '功能、技术、部署三段架构，以及六个核心功能', page: 'P7–P17' },
+            { n: '03', t: '产品效能', d: '五个缺口对应五项变化，三类角色各自的收益', page: 'P18–P20' },
+            { n: '04', t: '未来规划', d: '六件必做的事，收敛到一句「防患于未然」', page: 'P21–P23' },
         ].map((it, i) => (
-            <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', paddingTop: 30, paddingBottom: 30, borderBottom: i < 3 ? '1px solid #D3DBE5' : 'none', gap: 36 }}>
-                <Text style={{ fontSize: 40, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold', width: 96 }}>{it.n}</Text>
+            <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', paddingTop: 28, paddingBottom: 28, borderBottom: i < 3 ? '1px solid #D3DBE5' : 'none', gap: 34 }}>
+                <Text style={{ fontSize: 36, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold', width: 88 }}>{it.n}</Text>
                 <Box style={{ flexDirection: 'column', flex: 1 }}>
-                    <Text style={{ fontSize: 28, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>{it.t}</Text>
-                    <Text style={{ fontSize: 17, color: '#6B7280', marginTop: 10 }}>{it.d}</Text>
+                    <Text style={{ fontSize: 26, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>{it.t}</Text>
+                    <Text style={{ fontSize: 16, color: '#6B7280', marginTop: 10 }}>{it.d}</Text>
                 </Box>
                 <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>{it.page}</Text>
             </Box>
         ))}
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>02 / 24</Text>
     </Box>
 </Slide>

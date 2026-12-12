@@ -1,0 +1,52 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>核心功能 ④　一处配置，全网生效</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>策略管控</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 20, gap: 26 }}>
+        <Box style={{ flexDirection: 'column' }}>
+            <Image src='assets/13-policy.png' style={{ width: 680, height: 425, objectFit: 'cover', borderRadius: 6, border: '1px solid #D3DBE5' }} />
+            <Text style={{ fontSize: 12, color: '#6B7280', marginTop: 8 }}>防护策略中心 · 三类策略同页配置（真实界面 v2.13.0）</Text>
+        </Box>
+
+        <Box style={{ flex: 1, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 24, color: '#1A3358', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>策略下到终端，不靠人跑</Text>
+            <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.8, marginTop: 8 }}>
+                勒索防护、外设准入、高危指令阻断统一在一页配置，保存即下发，探针按指令周期取。
+            </Text>
+
+            <Box style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+                {[['3', '策略类别'], ['2', '阻断规则'], ['10 s', '指令周期']].map((s, i) => (
+                    <Box key={i} style={{ flex: 1, background: '#EDF1F6', borderRadius: 4, paddingTop: 8, paddingBottom: 8, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 24, color: '#234B80', fontFamily: 'Arial', fontWeight: 'bold' }}>{s[0]}</Text>
+                        <Text style={{ fontSize: 11, color: '#6B7280', marginTop: 2 }}>{s[1]}</Text>
+                    </Box>
+                ))}
+            </Box>
+
+            <Box style={{ flexDirection: 'column', gap: 10, marginTop: 16 }}>
+                {[
+                    '勒索防护：诱饵文件 + 加密频率阈值，单位时间超阈值即触发响应动作',
+                    '外设准入：移动硬盘、光驱、便携设备三档管控——只读、完全阻断、仅审计',
+                    '高危指令：正则命中即 BLOCK 或 ALERT，Mimikatz、编码 PowerShell 已内置',
+                ].map((t, i) => (
+                    <Box key={i} style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
+                        <Text style={{ fontSize: 11, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold', marginTop: 4 }}>0{i + 1}</Text>
+                        <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.7, flex: 1 }}>{t}</Text>
+                    </Box>
+                ))}
+            </Box>
+
+            <Box style={{ background: '#F5F7FA', borderLeft: '3px solid #234B80', borderRadius: 4, paddingLeft: 12, paddingTop: 10, paddingBottom: 10, marginTop: 16 }}>
+                <Text style={{ fontSize: 12, color: '#6B7280' }}>对准的缺口</Text>
+                <Text style={{ fontSize: 15, color: '#1A3358', fontWeight: 'bold', marginTop: 3 }}>看得见，却管不住</Text>
+            </Box>
+        </Box>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>15 / 24</Text>
+    </Box>
+</Slide>

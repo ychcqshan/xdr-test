@@ -1,0 +1,53 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>三个时间点，同一个目标</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>路线节奏</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'column', marginTop: 34 }}>
+        <Box style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <Box style={{ flex: 1, height: 2, background: '#D3DBE5' }} />
+            {[0, 1, 2].map((i) => (
+                <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', flex: i < 2 ? 0 : 0 }}>
+                    <Box style={{ width: 12, height: 12, borderRadius: 6, background: '#234B80' }} />
+                    {i < 2 && <Box style={{ width: 372, height: 2, background: '#D3DBE5' }} />}
+                </Box>
+            ))}
+            <Box style={{ flex: 1, height: 2, background: '#D3DBE5' }} />
+        </Box>
+
+        <Box style={{ flexDirection: 'row', gap: 20, marginTop: 20 }}>
+            {[
+                { d: '30 天', t: '跑得稳', b: ['探针看门狗与崩溃自拉起', '升级下发补回执，任务不再挂起'] },
+                { d: '90 天', t: '判得准', b: ['接入威胁情报：IOC、域名与 IP 信誉', '告警降噪与处置回执打通'] },
+                { d: '180 天', t: '管得住', b: ['国产化系统与 ARM 适配', '多级部署与报表导出'] },
+            ].map((c, i) => (
+                <Box key={i} style={{ flex: 1, flexDirection: 'column', background: '#F5F7FA', borderRadius: 6, paddingLeft: 18, paddingRight: 18, paddingTop: 16, paddingBottom: 16 }}>
+                    <Box style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
+                        <Text style={{ fontSize: 26, color: '#234B80', fontFamily: 'Arial', fontWeight: 'bold' }}>{c.d}</Text>
+                        <Text style={{ fontSize: 16, color: '#1A3358', fontWeight: 'bold' }}>{c.t}</Text>
+                    </Box>
+                    <Box style={{ height: 1, background: '#D3DBE5', marginTop: 12, marginBottom: 12 }} />
+                    {c.b.map((t, j) => (
+                        <Box key={j} style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start', marginBottom: 6 }}>
+                            <Text style={{ fontSize: 10, color: '#4A73A8', fontFamily: 'Arial', marginTop: 4 }}>●</Text>
+                            <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.7, flex: 1 }}>{t}</Text>
+                        </Box>
+                    ))}
+                </Box>
+            ))}
+        </Box>
+    </Box>
+
+    <Box style={{ background: '#1A3358', borderRadius: 6, paddingLeft: 26, paddingRight: 26, paddingTop: 20, paddingBottom: 20, marginTop: 30, flexDirection: 'column' }}>
+        <Text style={{ fontSize: 15, color: '#8FA8C8', letterSpacing: 2 }}>最终要的一句话</Text>
+        <Text style={{ fontSize: 30, color: '#FFFFFF', fontWeight: 'bold', marginTop: 8, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>
+            及时感知，有效预警，防患于未然。
+        </Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>23 / 24</Text>
+    </Box>
+</Slide>

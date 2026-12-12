@@ -1,0 +1,52 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>核心功能 ③　命令与行为，命中即留证</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>威胁检测</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 20, gap: 26 }}>
+        <Box style={{ flexDirection: 'column' }}>
+            <Image src='assets/12-alerts.png' style={{ width: 680, height: 425, objectFit: 'cover', borderRadius: 6, border: '1px solid #D3DBE5' }} />
+            <Text style={{ fontSize: 12, color: '#6B7280', marginTop: 8 }}>事件响应列表 · 按时间倒序（真实界面 v2.13.0）</Text>
+        </Box>
+
+        <Box style={{ flex: 1, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 24, color: '#1A3358', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>检测在两端同时进行</Text>
+            <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.8, marginTop: 8 }}>
+                探针侧盯命令行与文件行为，平台侧做基线与关联判断；每条告警都带着原始事件。
+            </Text>
+
+            <Box style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+                {[['148', '在册告警'], ['137', '高危'], ['5', '检测类型']].map((s, i) => (
+                    <Box key={i} style={{ flex: 1, background: '#EDF1F6', borderRadius: 4, paddingTop: 8, paddingBottom: 8, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 24, color: '#234B80', fontFamily: 'Arial', fontWeight: 'bold' }}>{s[0]}</Text>
+                        <Text style={{ fontSize: 11, color: '#6B7280', marginTop: 2 }}>{s[1]}</Text>
+                    </Box>
+                ))}
+            </Box>
+
+            <Box style={{ flexDirection: 'column', gap: 10, marginTop: 16 }}>
+                {[
+                    '命令行审计抓 4688 与 PowerShell 4104，凭据窃取、编码执行直接命中',
+                    '诱饵文件监控勒索行为，异常见即告警；无文件攻击与入侵痕迹单独归类',
+                    '告警可回溯到具体进程、连接与发生时间，处置状态与责任人一并留存',
+                ].map((t, i) => (
+                    <Box key={i} style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
+                        <Text style={{ fontSize: 11, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold', marginTop: 4 }}>0{i + 1}</Text>
+                        <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.7, flex: 1 }}>{t}</Text>
+                    </Box>
+                ))}
+            </Box>
+
+            <Box style={{ background: '#F5F7FA', borderLeft: '3px solid #234B80', borderRadius: 4, paddingLeft: 12, paddingTop: 10, paddingBottom: 10, marginTop: 16 }}>
+                <Text style={{ fontSize: 12, color: '#6B7280' }}>对准的缺口</Text>
+                <Text style={{ fontSize: 15, color: '#1A3358', fontWeight: 'bold', marginTop: 3 }}>感知不敏，事后才发现</Text>
+            </Box>
+        </Box>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>14 / 24</Text>
+    </Box>
+</Slide>

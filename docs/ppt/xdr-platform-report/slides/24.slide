@@ -1,0 +1,28 @@
+<Slide style={{ width: 1280, height: 720, background: '#FAFBFC', position: 'relative', padding: 0, fontFamily: '腾讯体 W3, Microsoft YaHei', overflow: 'hidden' }}>
+    <Box style={{ position: 'absolute', left: 0, bottom: 0, width: 1280, height: 8, background: '#234B80' }} />
+
+    <Box style={{ position: 'absolute', left: 100, top: 186, width: 880, flexDirection: 'column' }}>
+        <Box style={{ width: 64, height: 3, background: '#234B80', marginBottom: 34 }} />
+        <Text style={{ fontSize: 46, color: '#1A3358', fontWeight: 'bold', lineHeight: 1.45, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>
+            先让每台终端说得清，
+            <br />
+            再让每条告警判得准。
+        </Text>
+        <Text style={{ fontSize: 18, color: '#6B7280', marginTop: 38, lineHeight: 1.8 }}>
+            XDR 轻量化终端安全检测系统　·　v2.13.0　·　2026 年 12 月
+        </Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', right: 100, bottom: 92, flexDirection: 'row', gap: 34, alignItems: 'flex-end' }}>
+        {[
+            { n: '9', t: '服务' },
+            { n: '6', t: '功能域' },
+            { n: '13', t: '页面' },
+        ].map((x, i) => (
+            <Box key={i} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6 }}>
+                <Text style={{ fontSize: 30, color: '#82A1C4', fontFamily: 'Arial', fontWeight: 'bold' }}>{x.n}</Text>
+                <Text style={{ fontSize: 13, color: '#6B7280' }}>{x.t}</Text>
+            </Box>
+        ))}
+    </Box>
+</Slide>

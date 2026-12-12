@@ -1,37 +1,46 @@
 <Slide style={{ width: 1280, height: 720, background: '#FFFFFF', position: 'relative', padding: 0, fontFamily: '腾讯体 W3, Microsoft YaHei', overflow: 'hidden' }}>
-    <Box style={{ position: 'absolute', right: 0, top: 0, width: 430, height: 720, background: '#234B80' }} />
-    <Box style={{ position: 'absolute', right: 430, top: 0, width: 6, height: 720, background: '#1A3358' }} />
+    <Box style={{ position: 'absolute', right: 0, top: 0, width: 470, height: 720, background: '#1A3358' }} />
+    <Box style={{ position: 'absolute', left: 0, bottom: 0, width: 810, height: 8, background: '#234B80' }} />
 
-    <Box style={{ position: 'absolute', left: 60, top: 132, width: 700, flexDirection: 'column' }}>
-        <Text style={{ fontSize: 18, color: '#4A73A8', letterSpacing: 4, fontWeight: 'bold' }}>XDR 轻量化终端安全检测系统</Text>
-        <Text style={{ fontSize: 58, color: '#26282E', fontWeight: 'bold', lineHeight: 1.22, marginTop: 26, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>
-            从能看见，到能判断
-        </Text>
-        <Text style={{ fontSize: 30, color: '#4A73A8', marginTop: 16, lineHeight: 1.4 }}>
-            两种视角的看板，加一层可用的大模型
-        </Text>
-        <Box style={{ width: 96, height: 3, background: '#234B80', marginTop: 34 }} />
-        <Text style={{ fontSize: 17, color: '#6B7280', marginTop: 26, lineHeight: 1.7 }}>
-            阶段汇报 ｜ 版本 v2.10.0 ｜ 2026 年 12 月 11 日
+    <Box style={{ position: 'absolute', left: 90, top: 168, width: 640, flexDirection: 'column' }}>
+        <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 26 }}>
+            <Box style={{ width: 26, height: 2, background: '#234B80' }} />
+            <Text style={{ fontSize: 15, color: '#4A73A8', letterSpacing: 3 }}>终端安全 · 轻量化建设</Text>
+        </Box>
+        <Text style={{ fontSize: 58, color: '#1A3358', fontWeight: 'bold', lineHeight: 1.28, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>
+            从看不见，
             <br />
-            安全研发组 · 端-管-云一体化终端检测
+            到防得住。
+        </Text>
+        <Text style={{ fontSize: 20, color: '#40444C', marginTop: 30, lineHeight: 1.7 }}>
+            XDR 轻量化终端安全检测系统
+        </Text>
+        <Text style={{ fontSize: 16, color: '#6B7280', marginTop: 10, lineHeight: 1.7 }}>
+            一台终端一个探针，一套平台管住全网互联网终端
         </Text>
     </Box>
 
-    <Box style={{ position: 'absolute', right: 0, top: 0, width: 430, height: 720, flexDirection: 'column', justifyContent: 'center', paddingLeft: 56, paddingRight: 48, gap: 34 }}>
-        <Box style={{ flexDirection: 'column' }}>
-            <Text style={{ fontSize: 60, color: '#FFFFFF', fontFamily: 'Arial', fontWeight: 'bold', lineHeight: 1 }}>9</Text>
-            <Text style={{ fontSize: 16, color: '#C9D6E6', marginTop: 10 }}>后端微服务，各自独立库</Text>
-        </Box>
-        <Box style={{ width: 60, height: 1, background: '#4A73A8' }} />
-        <Box style={{ flexDirection: 'column' }}>
-            <Text style={{ fontSize: 60, color: '#FFFFFF', fontFamily: 'Arial', fontWeight: 'bold', lineHeight: 1 }}>12</Text>
-            <Text style={{ fontSize: 16, color: '#C9D6E6', marginTop: 10 }}>功能页面，含两块新看板</Text>
-        </Box>
-        <Box style={{ width: 60, height: 1, background: '#4A73A8' }} />
-        <Box style={{ flexDirection: 'column' }}>
-            <Text style={{ fontSize: 60, color: '#FFFFFF', fontFamily: 'Arial', fontWeight: 'bold', lineHeight: 1 }}>204</Text>
-            <Text style={{ fontSize: 16, color: '#C9D6E6', marginTop: 10 }}>项自测用例，当前全绿</Text>
-        </Box>
+    <Box style={{ position: 'absolute', left: 90, bottom: 62, flexDirection: 'row', gap: 22, alignItems: 'center' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>产品汇报</Text>
+        <Box style={{ width: 1, height: 12, background: '#D3DBE5' }} />
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>v2.13.0</Text>
+        <Box style={{ width: 1, height: 12, background: '#D3DBE5' }} />
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>2026 年 12 月</Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', right: 90, top: 168, width: 290, flexDirection: 'column' }}>
+        {[
+            { n: '9', t: '后端服务', d: '网关 + 8 个业务服务，各管一段' },
+            { n: '6', t: '核心功能域', d: '资产 · 基线 · 威胁 · 策略 · 分析 · 问答' },
+            { n: '8', t: '端侧资产面', d: '进程 · 端口 · 软件 · 外设 · 登录 · 账号 · 流量 · DNS' },
+        ].map((x, i) => (
+            <Box key={i} style={{ flexDirection: 'column', paddingBottom: 26, marginBottom: 26, borderBottom: i < 2 ? '1px solid #33507A' : 'none' }}>
+                <Box style={{ flexDirection: 'row', alignItems: 'baseline', gap: 10 }}>
+                    <Text style={{ fontSize: 40, color: '#FFFFFF', fontFamily: 'Arial', fontWeight: 'bold' }}>{x.n}</Text>
+                    <Text style={{ fontSize: 15, color: '#C9D6E6' }}>{x.t}</Text>
+                </Box>
+                <Text style={{ fontSize: 13, color: '#8FA8C8', marginTop: 8, lineHeight: 1.6 }}>{x.d}</Text>
+            </Box>
+        ))}
     </Box>
 </Slide>

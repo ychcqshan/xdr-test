@@ -1,75 +1,31 @@
 <Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
     <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
-        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>数据怎么进来：一次采集走五步，检测在终端就做完</Text>
-        <Text style={{ fontSize: 15, color: '#6B7280' }}>探针工作方式</Text>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>五个缺口，五句总结</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>每句八个字，后附一句解释</Text>
     </Box>
 
-    <Box style={{ flexDirection: 'row', marginTop: 26, gap: 44 }}>
-        <Box style={{ width: 470, flexDirection: 'column' }}>
-            <Text style={{ fontSize: 13, color: '#6B7280', letterSpacing: 2, marginBottom: 14 }}>采集链路</Text>
-            {[
-                { n: '1', t: '本地采集', d: '进程、端口、软件、外设、登录，按类型分别落库' },
-                { n: '2', t: '归一化', d: '统一成资产与事件两套结构，字段口径由服务端定义' },
-                { n: '3', t: '增量上报', d: '只传变化的行，每小时强制一次全量对齐' },
-                { n: '4', t: '服务端比对', d: '资产指纹幂等，基线快照与上次比对出差异' },
-                { n: '5', t: '告警与工单', d: '命中规则即入告警表，按等级进入运营待办' },
-            ].map((s, i) => (
-                <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingTop: 10, paddingBottom: 10 }}>
-                    <Box style={{ width: 34, height: 34, borderRadius: 17, background: i === 4 ? '#1A3358' : '#EDF1F6', alignItems: 'center', justifyContent: 'center' }}>
-                        <Text style={{ fontSize: 15, color: i === 4 ? '#FFFFFF' : '#234B80', fontFamily: 'Arial', fontWeight: 'bold' }}>{s.n}</Text>
-                    </Box>
-                    <Box style={{ flexDirection: 'column', flex: 1 }}>
-                        <Text style={{ fontSize: 17, color: '#26282E', fontWeight: 'bold' }}>{s.t}</Text>
-                        <Text style={{ fontSize: 14, color: '#6B7280', marginTop: 4, lineHeight: 1.5 }}>{s.d}</Text>
-                    </Box>
-                </Box>
-            ))}
-            <Box style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid #D3DBE5' }}>
-                <Text style={{ fontSize: 13, color: '#6B7280' }}>节奏：采集 60 秒 / 心跳 300 秒 / 指令 10 秒 / 取证 1 小时</Text>
-            </Box>
-        </Box>
-
-        <Box style={{ flex: 1, flexDirection: 'column', gap: 20 }}>
-            <Box style={{ background: '#EDF1F6', borderRadius: 8, padding: 20 }}>
-                <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text style={{ fontSize: 20, color: '#26282E', fontWeight: 'bold' }}>四条采集线，落到六类资产</Text>
-                    <Text style={{ fontSize: 13, color: '#4A73A8', fontFamily: 'Arial' }}>60s</Text>
-                </Box>
-                <Box style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 16 }}>
-                    {['进程与命令行', '网络连接与端口', '安装软件', 'USB 外设', '登录记录', '本地账号'].map((x, i) => (
-                        <Box key={i} style={{ background: '#DDE5EF', borderRadius: 4, paddingLeft: 12, paddingRight: 12, paddingTop: 7, paddingBottom: 7 }}>
-                            <Text style={{ fontSize: 14, color: '#26282E' }}>{x}</Text>
-                        </Box>
-                    ))}
-                </Box>
-                <Text style={{ fontSize: 14, color: '#6B7280', marginTop: 14, lineHeight: 1.6 }}>
-                    资产表按指纹去重，同一台机器的历史记录保留为失效状态，可查「某天装过什么、什么时候被卸掉」。
-                </Text>
-            </Box>
-
-            <Box style={{ background: '#EDF1F6', borderRadius: 8, padding: 20 }}>
-                <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text style={{ fontSize: 20, color: '#26282E', fontWeight: 'bold' }}>三类实时检测，不等下发</Text>
-                    <Text style={{ fontSize: 13, color: '#4A73A8' }}>终端侧完成</Text>
-                </Box>
-                <Box style={{ flexDirection: 'column', gap: 10, marginTop: 14 }}>
-                    {[
-                        { k: '命令审计', v: '事件 4688，命中 Mimikatz、编码 PowerShell 等规则即报' },
-                        { k: '脚本审计', v: 'PowerShell 4104 记录脚本块，还原混淆后的实际执行内容' },
-                        { k: '勒索行为', v: '诱饵文件被改写或删除超过阈值，直接触发高危告警' },
-                    ].map((r, i) => (
-                        <Box key={i} style={{ flexDirection: 'row', gap: 12 }}>
-                            <Text style={{ fontSize: 14, color: '#234B80', fontWeight: 'bold', width: 74 }}>{r.k}</Text>
-                            <Text style={{ fontSize: 14, color: '#40444C', flex: 1, lineHeight: 1.6 }}>{r.v}</Text>
-                        </Box>
-                    ))}
+    <Box style={{ flexDirection: 'column', marginTop: 12 }}>
+        {[
+            { n: '01', s: '底数不清，家底难明', d: '互联网终端分散各处，谁在用、装的什么软件、什么时候上线，靠人工台账，一变就失真。', g: '台账' },
+            { n: '02', s: '属性不全，现场难还原', d: '端口、进程、外设、账号拿不到，出了问题只能到机器前逐项翻查，事后无从回溯。', g: '采集' },
+            { n: '03', s: '感知不敏，事后才发现', d: '没有实时采集与本地检测，从发生到发现以天计，通报往往比自查更早到。', g: '检测' },
+            { n: '04', s: '判断不准，告警难采信', d: '缺少基线与行为比对，告警要么不报、要么成片噪声，一线不敢信、不愿处置。', g: '判断' },
+            { n: '05', s: '闭环不严，举证难交付', d: '发现、处置、复核、留痕分散在人和表格里，监管问询时拼不出完整的过程数据。', g: '留痕' },
+        ].map((r, i) => (
+            <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 26, paddingTop: 17, paddingBottom: 17, borderBottom: i < 4 ? '1px solid #EDF1F6' : 'none' }}>
+                <Text style={{ fontSize: 18, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold', width: 34 }}>{r.n}</Text>
+                <Box style={{ width: 3, height: 34, background: '#234B80' }} />
+                <Text style={{ fontSize: 24, color: '#1A3358', fontWeight: 'bold', width: 300, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>{r.s}</Text>
+                <Text style={{ fontSize: 15, color: '#40444C', lineHeight: 1.7, flex: 1 }}>{r.d}</Text>
+                <Box style={{ width: 76, background: '#EDF1F6', borderRadius: 3, paddingTop: 5, paddingBottom: 5, alignItems: 'center' }}>
+                    <Text style={{ fontSize: 13, color: '#234B80' }}>{r.g}</Text>
                 </Box>
             </Box>
-        </Box>
+        ))}
     </Box>
 
     <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
-        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.10.0</Text>
-        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>05 / 12</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>05 / 24</Text>
     </Box>
 </Slide>

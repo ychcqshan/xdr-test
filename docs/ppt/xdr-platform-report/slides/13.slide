@@ -1,0 +1,52 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>核心功能 ②　配置该长什么样，系统自己学</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>安全基线</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 20, gap: 26 }}>
+        <Box style={{ flexDirection: 'column' }}>
+            <Image src='assets/11-baseline.png' style={{ width: 680, height: 425, objectFit: 'cover', borderRadius: 6, border: '1px solid #D3DBE5' }} />
+            <Text style={{ fontSize: 12, color: '#6B7280', marginTop: 8 }}>基线审计 · 五类偏差分面（真实界面 v2.13.0）</Text>
+        </Box>
+
+        <Box style={{ flex: 1, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 24, color: '#1A3358', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>先学习，再比对</Text>
+            <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.8, marginTop: 8 }}>
+                每台终端按自己的稳态学一轮，成稿之后才开始比对——不拿一套模板硬套所有机器。
+            </Text>
+
+            <Box style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+                {[['2', '生效基线'], ['220', '基线项'], ['4901', '近 7 天偏差']].map((s, i) => (
+                    <Box key={i} style={{ flex: 1, background: '#EDF1F6', borderRadius: 4, paddingTop: 8, paddingBottom: 8, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 24, color: '#234B80', fontFamily: 'Arial', fontWeight: 'bold' }}>{s[0]}</Text>
+                        <Text style={{ fontSize: 11, color: '#6B7280', marginTop: 2 }}>{s[1]}</Text>
+                    </Box>
+                ))}
+            </Box>
+
+            <Box style={{ flexDirection: 'column', gap: 10, marginTop: 16 }}>
+                {[
+                    '学习期只累积样本，达成阈值才成稿；没学完不判偏差',
+                    '偏差按运行进程、监听端口、账号登录、外设授权、已装软件五类分面',
+                    '每条偏差可做漂移分析，区分一次性变化与持续漂移',
+                ].map((t, i) => (
+                    <Box key={i} style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
+                        <Text style={{ fontSize: 11, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold', marginTop: 4 }}>0{i + 1}</Text>
+                        <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.7, flex: 1 }}>{t}</Text>
+                    </Box>
+                ))}
+            </Box>
+
+            <Box style={{ background: '#F5F7FA', borderLeft: '3px solid #234B80', borderRadius: 4, paddingLeft: 12, paddingTop: 10, paddingBottom: 10, marginTop: 16 }}>
+                <Text style={{ fontSize: 12, color: '#6B7280' }}>对准的缺口</Text>
+                <Text style={{ fontSize: 15, color: '#1A3358', fontWeight: 'bold', marginTop: 3 }}>判断不准，告警难采信</Text>
+            </Box>
+        </Box>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>13 / 24</Text>
+    </Box>
+</Slide>

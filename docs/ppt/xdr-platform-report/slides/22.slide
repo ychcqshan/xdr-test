@@ -1,0 +1,44 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>规划：六件事，一张表</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>按「先能跑稳，再能扩展」排序</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'column', marginTop: 16 }}>
+        <Box style={{ flexDirection: 'row', paddingBottom: 8, borderBottom: '1px solid #D3DBE5' }}>
+            <Text style={{ fontSize: 12, color: '#6B7280', width: 30 }}>#</Text>
+            <Text style={{ fontSize: 12, color: '#6B7280', width: 150 }}>方向</Text>
+            <Text style={{ fontSize: 12, color: '#6B7280', width: 350 }}>现在</Text>
+            <Text style={{ fontSize: 12, color: '#6B7280', width: 380 }}>下一步</Text>
+            <Text style={{ fontSize: 12, color: '#6B7280', flex: 1 }}>目标</Text>
+        </Box>
+        {[
+            ['01', '端侧 Agent 健壮性', '单实例互斥、坏库自愈已上线', '看门狗守护、崩溃自拉起、资源上限', '7×24 不掉线'],
+            ['02', '数据采集核心功能', '八类资产面 + 流量与 DNS 聚合', '采集口径标准化、上报压缩、断网补报', '一台终端不漏一条'],
+            ['03', '兼容性与可扩展性', 'Win10/11 与 Win7 双产线安装包', '国产化系统与 ARM 适配、探针插件化', '一套平台管多种终端'],
+            ['04', '运营分析功能', '管理视图 + 运营视图 + 误报治理', '指标口径固化、告警降噪、处置回执、报表导出', '从看到，到管住'],
+            ['05', '接入威胁情报', '规则检测 + 基线比对', 'IOC 匹配、域名与 IP 信誉、ATT&CK 映射', '已知威胁分钟级识别'],
+            ['06', '大模型赋能', '规则出底稿，模型只改说法（三守卫）', '告警降噪研判、报告自动生成、语音问答', '判得准，说得清'],
+        ].map((r, i) => (
+            <Box key={i} style={{ flexDirection: 'row', paddingTop: 12, paddingBottom: 12, borderBottom: i < 5 ? '1px solid #EDF1F6' : 'none', alignItems: 'flex-start' }}>
+                <Text style={{ fontSize: 11, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold', width: 30, marginTop: 3 }}>{r[0]}</Text>
+                <Text style={{ fontSize: 14, color: '#1A3358', fontWeight: 'bold', width: 150, lineHeight: 1.6 }}>{r[1]}</Text>
+                <Text style={{ fontSize: 13, color: '#6B7280', width: 350, lineHeight: 1.6 }}>{r[2]}</Text>
+                <Text style={{ fontSize: 13, color: '#40444C', width: 380, lineHeight: 1.6 }}>{r[3]}</Text>
+                <Text style={{ fontSize: 13, color: '#234B80', flex: 1, lineHeight: 1.6, fontWeight: 'bold' }}>{r[4]}</Text>
+            </Box>
+        ))}
+    </Box>
+
+    <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 14 }}>
+        <Box style={{ width: 28, height: 2, background: '#234B80' }} />
+        <Text style={{ fontSize: 15, color: '#234B80', lineHeight: 1.6 }}>
+            六件事的顺序不是并列的：前两件决定能不能长期跑，后四件决定能跑多远。
+        </Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>22 / 24</Text>
+    </Box>
+</Slide>

@@ -1,0 +1,52 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>核心功能 ⑥　用中文问，答案能追到数据</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>智能问答与大模型</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 20, gap: 26 }}>
+        <Box style={{ flexDirection: 'column' }}>
+            <Image src='assets/16-insight-answer.png' style={{ width: 680, height: 425, objectFit: 'cover', borderRadius: 6, border: '1px solid #D3DBE5' }} />
+            <Text style={{ fontSize: 12, color: '#6B7280', marginTop: 8 }}>智能问答 · 单轮回答与依据（真实会话，v2.13.0）</Text>
+        </Box>
+
+        <Box style={{ flex: 1, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 24, color: '#1A3358', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>规则出底稿，模型只改说法</Text>
+            <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.8, marginTop: 8 }}>
+                问题先落到角色与意图，再由只读查询取真实数据，装配成四段式回答；大模型只做措辞。
+            </Text>
+
+            <Box style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+                {[['5', '角色视角'], ['7', '只读 Skill'], ['3', '模型守卫']].map((s, i) => (
+                    <Box key={i} style={{ flex: 1, background: '#EDF1F6', borderRadius: 4, paddingTop: 8, paddingBottom: 8, alignItems: 'center' }}>
+                        <Text style={{ fontSize: 24, color: '#234B80', fontFamily: 'Arial', fontWeight: 'bold' }}>{s[0]}</Text>
+                        <Text style={{ fontSize: 11, color: '#6B7280', marginTop: 2 }}>{s[1]}</Text>
+                    </Box>
+                ))}
+            </Box>
+
+            <Box style={{ flexDirection: 'column', gap: 8, marginTop: 12 }}>
+                {[
+                    '五个角色分管理与运营：事实层共用、说法层分离，同一问题不给出两种结论',
+                    '答案固定四段——判断、依据、待确认动作、执行过程，依据可展开到原始查询',
+                    '大模型越界即回退：数字白名单、标题锁定、长度下限三道守卫，编造不出去',
+                ].map((t, i) => (
+                    <Box key={i} style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
+                        <Text style={{ fontSize: 11, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold', marginTop: 4 }}>0{i + 1}</Text>
+                        <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.7, flex: 1 }}>{t}</Text>
+                    </Box>
+                ))}
+            </Box>
+
+            <Box style={{ background: '#F5F7FA', borderLeft: '3px solid #234B80', borderRadius: 4, paddingLeft: 12, paddingTop: 9, paddingBottom: 9, marginTop: 12 }}>
+                <Text style={{ fontSize: 12, color: '#6B7280' }}>对准的缺口</Text>
+                <Text style={{ fontSize: 15, color: '#1A3358', fontWeight: 'bold', marginTop: 3 }}>说不清，也证不明</Text>
+            </Box>
+        </Box>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>17 / 24</Text>
+    </Box>
+</Slide>

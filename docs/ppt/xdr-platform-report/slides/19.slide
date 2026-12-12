@@ -1,0 +1,41 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>效能：五个缺口，五项变化</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>数据来自现网与自测，不取理论值</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'column', marginTop: 18 }}>
+        <Box style={{ flexDirection: 'row', paddingBottom: 8, borderBottom: '1px solid #D3DBE5' }}>
+            <Text style={{ fontSize: 12, color: '#6B7280', width: 196 }}>原来的缺口</Text>
+            <Text style={{ fontSize: 12, color: '#6B7280', width: 330 }}>现在的做法</Text>
+            <Text style={{ fontSize: 12, color: '#6B7280', flex: 1 }}>实测证据</Text>
+        </Box>
+        {[
+            ['底数不清，家底难明', '八类资产面按终端归集，问哪一项答哪一项', '单台 480 进程 / 386 端口 / 89 软件 / 50 外设，秒级返回'],
+            ['属性不全，现场难还原', '流量与 DNS 独立成表，按时间窗回看', '十万级事件检索 15 ms，聚合详情页 1.8 s 出全量'],
+            ['感知不敏，事后才发现', '采集 60 秒一轮，事件入库即上列表', '450 条事件入库 0.19 s；看板聚合 255 ms'],
+            ['判断不准，告警难采信', '基线自动成稿，偏差分五类面呈现', '近 7 天 4901 条偏差按类分面，逐条可判可漂移分析'],
+            ['闭环不严，举证难交付', '告警带原始事件、责任人、处置状态', '148 条告警全链路可追，交班记录可查'],
+        ].map((r, i) => (
+            <Box key={i} style={{ flexDirection: 'row', paddingTop: 13, paddingBottom: 13, borderBottom: i < 4 ? '1px solid #EDF1F6' : 'none', alignItems: 'center' }}>
+                <Box style={{ width: 196, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={{ fontSize: 11, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold' }}>0{i + 1}</Text>
+                    <Text style={{ fontSize: 15, color: '#1A3358', fontWeight: 'bold' }}>{r[0]}</Text>
+                </Box>
+                <Text style={{ fontSize: 14, color: '#40444C', width: 330, lineHeight: 1.6 }}>{r[1]}</Text>
+                <Text style={{ fontSize: 14, color: '#26282E', flex: 1, lineHeight: 1.6 }}>{r[2]}</Text>
+            </Box>
+        ))}
+    </Box>
+
+    <Box style={{ background: '#EDF1F6', borderRadius: 6, paddingLeft: 20, paddingRight: 20, paddingTop: 14, paddingBottom: 14, marginTop: 18 }}>
+        <Text style={{ fontSize: 16, color: '#1A3358', lineHeight: 1.7 }}>
+            同样是这几件事：原来以天计、以人工计；现在以秒计、以页面计。
+        </Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>19 / 24</Text>
+    </Box>
+</Slide>
