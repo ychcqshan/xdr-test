@@ -1,17 +1,58 @@
-<Slide style={{ width: 1280, height: 720, background: '#1A3358', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
-    <Box style={{ width: 760, height: 600, flexDirection: 'column', justifyContent: 'space-between' }}>
-        <Box style={{ flexDirection: 'column' }}>
-            <Text style={{ fontSize: 14, color: '#82A1C4', letterSpacing: 4, fontWeight: 'bold' }}>XDR · 轻量化终端安全检测与运营平台</Text>
-            <Text style={{ fontSize: 54, color: '#FFFFFF', fontWeight: 'bold', lineHeight: 1.42, marginTop: 26, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>把安全从看日志，{'\n'}变成看结论。</Text>
-            <Box style={{ width: 72, height: 3, background: '#82A1C4', marginTop: 30 }} />
-            <Text style={{ fontSize: 17, color: '#C9D6E6', marginTop: 26, lineHeight: 1.8 }}>一台 4 核机器、一个 zip 探针，{'\n'}让三五个人的安全组，看住几百台终端。</Text>
-        </Box>
-        <Box style={{ flexDirection: 'column' }}>
-            <Box style={{ height: 1, background: '#2F4C74' }} />
-            <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 16 }}>
-                <Text style={{ fontSize: 13, color: '#82A1C4' }}>2026 年 12 月 · v2.10.0</Text>
-                <Text style={{ fontSize: 13, color: '#82A1C4' }}>验证环境：4 核 3.6G 云主机，17 台测试终端</Text>
-            </Box>
-        </Box>
+<Slide style={{ width: 1280, height: 720, padding: 0, background: '#FFFFFF' }}>
+    <Text style={{ position: 'absolute', left: 64, top: 44, fontSize: 12, letterSpacing: 2, color: '#12B886' }}>
+        03 效能 · 收口
+    </Text>
+    <Text style={{ position: 'absolute', left: 64, top: 68, width: 1000, fontSize: 31, fontWeight: 'bold', color: '#0F1B2D' }}>
+        四条价值，每条都能指回一页证据
+    </Text>
+    <Box style={{ position: 'absolute', left: 64, top: 118, width: 1152, height: 1, background: '#E4EBF6' }} />
+
+    <Box style={{ position: 'absolute', left: 64, top: 138, width: 1152, flexDirection: 'row', paddingBottom: 8, borderBottom: '1px solid #E4EBF6' }}>
+        <Text style={{ width: 150, fontSize: 11.5, color: '#6B7A91' }}>价值</Text>
+        <Text style={{ width: 560, fontSize: 11.5, color: '#6B7A91' }}>一页能读到什么</Text>
+        <Text style={{ width: 300, fontSize: 11.5, color: '#6B7A91' }}>证据</Text>
+        <Text style={{ width: 142, fontSize: 11.5, color: '#6B7A91', textAlign: 'right' }}>实测</Text>
     </Box>
+
+    <Box style={{ position: 'absolute', left: 64, top: 178, width: 1152, flexDirection: 'row', alignItems: 'center', height: 84, borderBottom: '1px solid #EDF1F8' }}>
+        <Text style={{ width: 150, fontSize: 18, fontWeight: 'bold', color: '#0F1B2D' }}>判断快</Text>
+        <Text style={{ width: 560, fontSize: 13, color: '#44536B', lineHeight: 1.7 }}>值班的人不用翻表格，问一句就拿到结论、依据和下一步</Text>
+        <Text style={{ width: 300, fontSize: 12.5, color: '#6B7A91' }}>智能问答（第 11 页）</Text>
+        <Text style={{ width: 142, fontSize: 22, fontWeight: 'bold', color: '#12B886', textAlign: 'right' }}>103 ms</Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 64, top: 262, width: 1152, flexDirection: 'row', alignItems: 'center', height: 84, borderBottom: '1px solid #EDF1F8' }}>
+        <Text style={{ width: 150, fontSize: 18, fontWeight: 'bold', color: '#0F1B2D' }}>决策清</Text>
+        <Text style={{ width: 560, fontSize: 13, color: '#44536B', lineHeight: 1.7 }}>投了多少、缺在哪、谁该补，一屏说完，缺口不拿 0 美化</Text>
+        <Text style={{ width: 300, fontSize: 12.5, color: '#6B7A91' }}>管理视图（第 12 页）</Text>
+        <Text style={{ width: 142, fontSize: 22, fontWeight: 'bold', color: '#12B886', textAlign: 'right' }}>311 ms</Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 64, top: 346, width: 1152, flexDirection: 'row', alignItems: 'center', height: 84, borderBottom: '1px solid #EDF1F8' }}>
+        <Text style={{ width: 150, fontSize: 18, fontWeight: 'bold', color: '#0F1B2D' }}>处置顺</Text>
+        <Text style={{ width: 560, fontSize: 13, color: '#44536B', lineHeight: 1.7 }}>队列按优先级排好，六类现场证据随单奉上，点开就能处置</Text>
+        <Text style={{ width: 300, fontSize: 12.5, color: '#6B7A91' }}>运营视图（第 13 页）</Text>
+        <Text style={{ width: 142, fontSize: 22, fontWeight: 'bold', color: '#12B886', textAlign: 'right' }}>485 ms</Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 64, top: 430, width: 1152, flexDirection: 'row', alignItems: 'center', height: 84 }}>
+        <Text style={{ width: 150, fontSize: 18, fontWeight: 'bold', color: '#0F1B2D' }}>落地轻</Text>
+        <Text style={{ width: 560, fontSize: 13, color: '#44536B', lineHeight: 1.7 }}>一个 zip、一条 compose、一台四核机器，当天上线，断网可跑</Text>
+        <Text style={{ width: 300, fontSize: 12.5, color: '#6B7A91' }}>部署清单（第 9 页）</Text>
+        <Text style={{ width: 142, fontSize: 22, fontWeight: 'bold', color: '#12B886', textAlign: 'right' }}>11 个进程</Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 64, top: 546, width: 1152, height: 104, background: 'linear-gradient(120deg, #071C15 0%, #0D2E23 100%)', borderRadius: 10, padding: '20 26', flexDirection: 'column' }}>
+        <Text style={{ fontSize: 12, letterSpacing: 2, color: '#43D9A8' }}>四条加起来</Text>
+        <Text style={{ fontSize: 19, fontWeight: 'bold', color: '#FFFFFF', lineHeight: 1.5, marginTop: 8 }}>
+            把「看清—判断—处置」从几小时压到几秒，而且不多加一个人手。
+        </Text>
+    </Box>
+
+    <Text style={{ position: 'absolute', left: 64, top: 672, fontSize: 11, color: '#6B7A91' }}>
+        XDR · 轻量化终端安全检测与运营平台
+    </Text>
+    <Text style={{ position: 'absolute', left: 1120, top: 672, width: 96, fontSize: 11, color: '#6B7A91', textAlign: 'right' }}>
+        14 / 16
+    </Text>
 </Slide>

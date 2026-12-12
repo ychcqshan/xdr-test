@@ -1,0 +1,89 @@
+<Slide style={{ width: 1280, height: 720, padding: 0, background: '#FFFFFF' }}>
+    <Text style={{ position: 'absolute', left: 64, top: 44, fontSize: 12, letterSpacing: 2, color: '#2F6BFF' }}>
+        边界与路线
+    </Text>
+    <Text style={{ position: 'absolute', left: 64, top: 68, width: 1050, fontSize: 31, fontWeight: 'bold', color: '#0F1B2D' }}>
+        先把不做的说清楚，再说下一步做什么
+    </Text>
+    <Box style={{ position: 'absolute', left: 64, top: 118, width: 1152, height: 1, background: '#E4EBF6' }} />
+
+    <Box style={{ position: 'absolute', left: 64, top: 148, width: 540, flexDirection: 'column' }}>
+        <Text style={{ fontSize: 12, letterSpacing: 2, color: '#6B7A91' }}>我们不做的四件事</Text>
+        <Box style={{ flexDirection: 'row', marginTop: 32 }}>
+            <Text style={{ width: 28, fontSize: 13, fontWeight: 'bold', color: '#FF6A4D' }}>01</Text>
+            <Box style={{ flex: 1, flexDirection: 'column' }}>
+                <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#0F1B2D' }}>不做全流量分析</Text>
+                <Text style={{ fontSize: 12.5, color: '#5A6B85', lineHeight: 1.7, marginTop: 4 }}>DNS 与流量只作旁证，不承诺 NDR 那套东西。</Text>
+            </Box>
+        </Box>
+        <Box style={{ flexDirection: 'row', marginTop: 32 }}>
+            <Text style={{ width: 28, fontSize: 13, fontWeight: 'bold', color: '#FF6A4D' }}>02</Text>
+            <Box style={{ flex: 1, flexDirection: 'column' }}>
+                <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#0F1B2D' }}>不做托管 SOC</Text>
+                <Text style={{ fontSize: 12.5, color: '#5A6B85', lineHeight: 1.7, marginTop: 4 }}>不替客户值班，只把该看的排好队交给人。</Text>
+            </Box>
+        </Box>
+        <Box style={{ flexDirection: 'row', marginTop: 32 }}>
+            <Text style={{ width: 28, fontSize: 13, fontWeight: 'bold', color: '#FF6A4D' }}>03</Text>
+            <Box style={{ flex: 1, flexDirection: 'column' }}>
+                <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#0F1B2D' }}>不拼规则数量</Text>
+                <Text style={{ fontSize: 12.5, color: '#5A6B85', lineHeight: 1.7, marginTop: 4 }}>规则可枚举，误报要能解释，否则只是换个地方堆日志。</Text>
+            </Box>
+        </Box>
+        <Box style={{ flexDirection: 'row', marginTop: 32 }}>
+            <Text style={{ width: 28, fontSize: 13, fontWeight: 'bold', color: '#FF6A4D' }}>04</Text>
+            <Box style={{ flex: 1, flexDirection: 'column' }}>
+                <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#0F1B2D' }}>不做重型客户端</Text>
+                <Text style={{ fontSize: 12.5, color: '#5A6B85', lineHeight: 1.7, marginTop: 4 }}>探针只采证据，不常驻做拦截引擎，不抢业务机器的资源。</Text>
+            </Box>
+        </Box>
+
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 680, top: 148, width: 536, flexDirection: 'column' }}>
+        <Text style={{ fontSize: 12, letterSpacing: 2, color: '#6B7A91' }}>路线只排能验收的事</Text>
+
+        <Box style={{ marginTop: 18, background: '#EEF3FE', borderRadius: 10, padding: 18, flexDirection: 'column' }}>
+            <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <Text style={{ fontSize: 10.5, fontWeight: 'bold', color: '#FFFFFF', background: '#2F6BFF', borderRadius: 3, padding: '3 7' }}>已交付</Text>
+                <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#0F1B2D' }}>阶段一 · 单机全栈</Text>
+            </Box>
+            <Text style={{ fontSize: 12.5, color: '#44536B', lineHeight: 1.7, marginTop: 8 }}>
+                九个服务、探针采集、基线比对、双视角看板与问答，全部在运行环境中验收过。
+            </Text>
+        </Box>
+
+        <Box style={{ marginTop: 16, background: '#F5F8FD', borderRadius: 10, padding: 18, flexDirection: 'column' }}>
+            <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <Text style={{ fontSize: 10.5, fontWeight: 'bold', color: '#FFFFFF', background: '#12B886', borderRadius: 3, padding: '3 7' }}>进行中</Text>
+                <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#0F1B2D' }}>阶段二 · 国产化与瘦身</Text>
+            </Box>
+            <Text style={{ fontSize: 12.5, color: '#44536B', lineHeight: 1.7, marginTop: 8 }}>
+                麒麟与统信适配、ARM 构建，探针资源占用与自保护；Win7 产线补齐采集缺口。
+            </Text>
+        </Box>
+
+        <Box style={{ marginTop: 16, background: '#F5F8FD', borderRadius: 10, padding: 18, flexDirection: 'column' }}>
+            <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <Text style={{ fontSize: 10.5, fontWeight: 'bold', color: '#FFFFFF', background: '#6E7C93', borderRadius: 3, padding: '3 7' }}>规划</Text>
+                <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#0F1B2D' }}>阶段三 · 闭环做深</Text>
+            </Box>
+            <Text style={{ fontSize: 12.5, color: '#44536B', lineHeight: 1.7, marginTop: 8 }}>
+                处置动作二次确认与审计留痕、流式回答、模型接入后的研判建议。
+            </Text>
+        </Box>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 64, top: 540, width: 1152, height: 64, background: '#F5F8FD', borderRadius: 8, padding: '0 24', flexDirection: 'row', alignItems: 'center' }}>
+        <Text style={{ fontSize: 14, color: '#0F1B2D', fontWeight: 'bold' }}>
+            边界不是谦虚，是承诺：先把不做的说清楚，才敢对做的部分负责。
+        </Text>
+    </Box>
+
+    <Text style={{ position: 'absolute', left: 64, top: 672, fontSize: 11, color: '#6B7A91' }}>
+        XDR · 轻量化终端安全检测与运营平台
+    </Text>
+    <Text style={{ position: 'absolute', left: 1120, top: 672, width: 96, fontSize: 11, color: '#6B7A91', textAlign: 'right' }}>
+        15 / 16
+    </Text>
+</Slide>

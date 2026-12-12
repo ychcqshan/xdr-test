@@ -1,65 +1,68 @@
-<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
-    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
-        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>三层结构，加上四个刻意的取舍</Text>
-        <Text style={{ fontSize: 15, color: '#6B7280' }}>技术架构</Text>
-    </Box>
+<Slide style={{ width: 1280, height: 720, padding: 0, background: '#FFFFFF' }}>
+    <Text style={{ position: 'absolute', left: 64, top: 44, fontSize: 12, letterSpacing: 2, color: '#2F6BFF' }}>
+        02 产品
+    </Text>
+    <Text style={{ position: 'absolute', left: 64, top: 68, width: 1060, fontSize: 31, fontWeight: 'bold', color: '#0F1B2D' }}>
+        四个能力域，每个都落到能看见的服务上
+    </Text>
+    <Box style={{ position: 'absolute', left: 64, top: 118, width: 1152, height: 1, background: '#E4EBF6' }} />
 
-    <Box style={{ flexDirection: 'row', marginTop: 26, gap: 34 }}>
-        <Box style={{ width: 660, flexDirection: 'column' }}>
-            {[
-                {
-                    t: '终端探针', s: 'Windows 单文件 · Win7 与 Win10/11 双包',
-                    d: '采集 60s、心跳 300s、指令 10s、取证 1h；命令 4688、PowerShell 4104、诱饵文件勒索、正则签名四类检测在本地完成。',
-                    bg: '#1A3358', fg: '#FFFFFF', sub: '#C9D6E6',
-                },
-                {
-                    t: '网关 8000', s: '唯一入口 · JWT 校验与身份透传',
-                    d: '白名单只放登录与注册，Agent 用 30 天轻量令牌；下游服务只认透传的身份头，不各自造鉴权。',
-                    bg: '#234B80', fg: '#FFFFFF', sub: '#C9D6E6',
-                },
-                {
-                    t: '业务服务 8001–8008', s: '资产 · 基线 · 威胁 · 策略 · 升级 · 合规 · 洞察',
-                    d: '每个服务一个独立库，一个服务慢不拖垮其它；服务之间只用 REST 调用。',
-                    bg: '#EDF1F6', fg: '#26282E', sub: '#40444C',
-                },
-                {
-                    t: '数据层', s: 'MySQL 8 + Redis 7，容器化',
-                    d: '一台 4 核 3.6G 机器跑全套；没有 ES、没有 Kafka，先让系统能装能跑能维护。',
-                    bg: '#EDF1F6', fg: '#26282E', sub: '#40444C',
-                },
-            ].map((b, i) => (
-                <Box key={i} style={{ background: b.bg, borderRadius: 8, padding: 18, marginTop: i === 0 ? 0 : 12, flexDirection: 'column' }}>
-                    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <Text style={{ fontSize: 17, color: b.fg, fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>{b.t}</Text>
-                        <Text style={{ fontSize: 12, color: b.sub }}>{b.s}</Text>
-                    </Box>
-                    <Text style={{ fontSize: 13, color: b.sub, lineHeight: 1.7, marginTop: 8 }}>{b.d}</Text>
-                </Box>
-            ))}
+    <Box style={{ position: 'absolute', left: 64, top: 144, width: 566, height: 214, background: '#F5F8FD', borderRadius: 10, borderLeft: '3px solid #2F6BFF', padding: 22, flexDirection: 'column' }}>
+        <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#FFFFFF', background: '#2F6BFF', borderRadius: 4, padding: '3 8' }}>看见</Text>
+            <Text style={{ fontSize: 19, fontWeight: 'bold', color: '#0F1B2D' }}>把终端上的六类证据采全</Text>
         </Box>
+        <Text style={{ fontSize: 13.5, color: '#44536B', lineHeight: 1.85, marginTop: 12 }}>
+            主机资产、进程、端口、软件、USB 与登录、入侵痕迹，一个探针全采，增量上报、一小时一次全量兜底。
+        </Text>
+        <Box style={{ flex: 1 }} />
+        <Text style={{ fontSize: 11.5, color: '#6B7A91' }}>asset-service · 采集与指纹幂等</Text>
+    </Box>
 
-        <Box style={{ flex: 1, flexDirection: 'column' }}>
-            <Text style={{ fontSize: 13, color: '#6B7280', letterSpacing: 2, fontWeight: 'bold' }}>四个取舍，换来四件事</Text>
-            {[
-                { t: '不用注册中心', d: '少一个故障源，启动顺序可控，排障不必先怀疑注册表。' },
-                { t: '不用消息队列', d: '少一套要值守的中间件；上报走幂等写入，重复不产生脏数据。' },
-                { t: '服务各用独立库', d: '单服务可替换、可单独扩容，一个库锁表不影响另一个域。' },
-                { t: '服务间只用 REST', d: '抓个包就能定位问题，不需要链路追踪也能说清谁慢。' },
-            ].map((b, i) => (
-                <Box key={i} style={{ flexDirection: 'column', paddingTop: 14, marginTop: 14, borderTop: '1px solid #D3DBE5' }}>
-                    <Text style={{ fontSize: 15, color: '#234B80', fontWeight: 'bold' }}>{b.t}</Text>
-                    <Text style={{ fontSize: 13, color: '#40444C', lineHeight: 1.7, marginTop: 6 }}>{b.d}</Text>
-                </Box>
-            ))}
+    <Box style={{ position: 'absolute', left: 650, top: 144, width: 566, height: 214, background: '#F5F8FD', borderRadius: 10, borderLeft: '3px solid #2F6BFF', padding: 22, flexDirection: 'column' }}>
+        <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#FFFFFF', background: '#2F6BFF', borderRadius: 4, padding: '3 8' }}>判断</Text>
+            <Text style={{ fontSize: 19, fontWeight: 'bold', color: '#0F1B2D' }}>三种判法，互不替代</Text>
         </Box>
+        <Text style={{ fontSize: 13.5, color: '#44536B', lineHeight: 1.85, marginTop: 12 }}>
+            基线比对看「变了没有」，规则与正则看「像不像坏东西」，情报碰撞看「有没有人正在打你」。
+        </Text>
+        <Box style={{ flex: 1 }} />
+        <Text style={{ fontSize: 11.5, color: '#6B7A91' }}>baseline-service · threat-service</Text>
     </Box>
 
-    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 50, height: 50, background: '#EDF1F6', borderLeft: '4px solid #8C2C38', flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 18 }}>
-        <Text style={{ fontSize: 15, color: '#26282E' }}>代价也讲清楚：上万台终端要引入消息队列与 ES，那是下一阶段的事。现在不做，是为了先做到<span style={{ fontWeight: 'bold' }}>能装、能跑、能被一个小团队维护</span>。</Text>
+    <Box style={{ position: 'absolute', left: 64, top: 372, width: 566, height: 214, background: '#F5F8FD', borderRadius: 10, borderLeft: '3px solid #2F6BFF', padding: 22, flexDirection: 'column' }}>
+        <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#FFFFFF', background: '#2F6BFF', borderRadius: 4, padding: '3 8' }}>处置</Text>
+            <Text style={{ fontSize: 19, fontWeight: 'bold', color: '#0F1B2D' }}>从队列到指令，隔一次点击</Text>
+        </Box>
+        <Text style={{ fontSize: 13.5, color: '#44536B', lineHeight: 1.85, marginTop: 12 }}>
+            待处置队列按优先级排序，点开带该机全部现场；处置动作下发到探针，隔离、取证、加白都在同一个闭环里。
+        </Text>
+        <Box style={{ flex: 1 }} />
+        <Text style={{ fontSize: 11.5, color: '#6B7A91' }}>policy-service · upgrade-service</Text>
     </Box>
 
-    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
-        <Text style={{ fontSize: 14, color: '#6B7280' }}>端 – 管 – 服务 – 数据 四段链路</Text>
-        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>07 / 14</Text>
+    <Box style={{ position: 'absolute', left: 650, top: 372, width: 566, height: 214, background: '#F5F8FD', borderRadius: 10, borderLeft: '3px solid #2F6BFF', padding: 22, flexDirection: 'column' }}>
+        <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#FFFFFF', background: '#2F6BFF', borderRadius: 4, padding: '3 8' }}>说明</Text>
+            <Text style={{ fontSize: 19, fontWeight: 'bold', color: '#0F1B2D' }}>同一个事实，两种说法</Text>
+        </Box>
+        <Text style={{ fontSize: 13.5, color: '#44536B', lineHeight: 1.85, marginTop: 12 }}>
+            管理视角讲全网口径与达标情况，运营视角讲先打哪一条；回答里每个数字都标回它来自哪次查询。
+        </Text>
+        <Box style={{ flex: 1 }} />
+        <Text style={{ fontSize: 11.5, color: '#6B7A91' }}>insight-service · 五角色 / 七 Skill</Text>
     </Box>
+
+    <Text style={{ position: 'absolute', left: 64, top: 614, fontSize: 13, color: '#44536B' }}>
+        四个域共用同一套数据与权限，换的是看的角度，不是看的事实。
+    </Text>
+
+    <Text style={{ position: 'absolute', left: 64, top: 672, fontSize: 11, color: '#6B7A91' }}>
+        XDR · 轻量化终端安全检测与运营平台
+    </Text>
+    <Text style={{ position: 'absolute', left: 1120, top: 672, width: 96, fontSize: 11, color: '#6B7A91', textAlign: 'right' }}>
+        07 / 16
+    </Text>
 </Slide>

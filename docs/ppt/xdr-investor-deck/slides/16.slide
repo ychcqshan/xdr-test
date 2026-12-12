@@ -1,0 +1,44 @@
+<Slide style={{ width: 1280, height: 720, padding: 0, background: 'linear-gradient(150deg, #08111F 0%, #0C1B2E 50%, #102439 100%)' }}>
+    <Box style={{ position: 'absolute', left: 96, top: 210, width: 48, height: 3, background: '#2F6BFF' }} />
+    <Text style={{ position: 'absolute', left: 96, top: 244, width: 620, fontSize: 44, fontWeight: 'bold', color: '#FFFFFF', lineHeight: 1.5 }}>
+        把安全从看日志，<br />变成看结论。
+    </Text>
+    <Text style={{ position: 'absolute', left: 96, top: 420, width: 560, fontSize: 15, color: '#A7BCD8', lineHeight: 1.9 }}>
+        一个探针、一台机器、一套能说人话的结论。需要现场演示或接口联调，随时约一次。
+    </Text>
+
+    <Box style={{ position: 'absolute', left: 780, top: 216, width: 404, flexDirection: 'column' }}>
+        <Text style={{ fontSize: 12, letterSpacing: 2, color: '#7FA0C8' }}>可以马上验证的三件事</Text>
+        <Box style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12, marginTop: 26 }}>
+            <Text style={{ fontSize: 12, color: '#2F6BFF' }}>01</Text>
+            <Box style={{ flexDirection: 'column' }}>
+                <Text style={{ fontSize: 15, color: '#FFFFFF', fontWeight: 'bold' }}>现场演示</Text>
+                <Text style={{ fontSize: 12.5, color: '#8FA6C4', lineHeight: 1.7, marginTop: 4 }}>用你们的终端跑一遍采集与问答，半小时。</Text>
+            </Box>
+        </Box>
+        <Box style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12, marginTop: 24 }}>
+            <Text style={{ fontSize: 12, color: '#2F6BFF' }}>02</Text>
+            <Box style={{ flexDirection: 'column' }}>
+                <Text style={{ fontSize: 15, color: '#FFFFFF', fontWeight: 'bold' }}>接口联调</Text>
+                <Text style={{ fontSize: 12.5, color: '#8FA6C4', lineHeight: 1.7, marginTop: 4 }}>对接现有 SOC 或工单，给一份接口清单。</Text>
+            </Box>
+        </Box>
+        <Box style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12, marginTop: 24 }}>
+            <Text style={{ fontSize: 12, color: '#2F6BFF' }}>03</Text>
+            <Box style={{ flexDirection: 'column' }}>
+                <Text style={{ fontSize: 15, color: '#FFFFFF', fontWeight: 'bold' }}>试用部署</Text>
+                <Text style={{ fontSize: 12.5, color: '#8FA6C4', lineHeight: 1.7, marginTop: 4 }}>一台机器、一个 zip，当天出第一份结论。</Text>
+            </Box>
+        </Box>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 712, top: 216, width: 1, height: 300, background: 'rgba(255,255,255,0.10)' }} />
+
+    <Box style={{ position: 'absolute', left: 96, top: 540, width: 1088, height: 1, background: 'rgba(255,255,255,0.12)' }} />
+    <Text style={{ position: 'absolute', left: 96, top: 566, fontSize: 12, color: '#7FA0C8' }}>
+        XDR · 轻量化终端安全检测与运营平台
+    </Text>
+    <Text style={{ position: 'absolute', left: 996, top: 566, width: 188, fontSize: 12, color: '#7FA0C8', textAlign: 'right' }}>
+        投资人沟通材料 · 2026.12
+    </Text>
+</Slide>
