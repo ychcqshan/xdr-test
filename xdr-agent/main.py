@@ -27,6 +27,53 @@ def _patched_popen_init(self, *args, **kwargs):
 subprocess.Popen.__init__ = _patched_popen_init
 # ---------------------------------------------------------
 
+# ---------------------------------------------------------
+# 单实例互斥：同一台终端只允许一个采集进程
+#
+# 为什么必须做：计划任务的 MultipleInstancesPolicy 只挡住"任务再起一个"，
+# 用户手工双击 exe、或升级时"旧进程还没退 + 新进程已启动"都会造成双开。
+# 双开的后果是 cache.db 被两个进程抢写（日志里的 database is locked）、
+# 同一台终端上报两份数据，抓包句柄也会互相干扰导致流量采不到。
+# ---------------------------------------------------------
+_instance_handle = None
+
+
+def _acquire_single_instance() -> bool:
+    """拿单实例锁；已有实例在跑返回 False。非 Windows 降级为文件锁。"""
+    global _instance_handle
+    try:
+        if sys.platform == 'win32':
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.windll.kernel32
+            ERROR_ALREADY_EXISTS = 183
+            # Global\\ 覆盖所有会话（SYSTEM 服务 + 用户手工启动）；
+            # 普通用户没有 SeCreateGlobalPrivilege 时退回本会话命名空间。
+            for name in ('Global\\XDR-Agent-SingleInstance', 'Local\\XDR-Agent-SingleInstance'):
+                handle = kernel32.CreateMutexW(None, wintypes.BOOL(True), name)
+                if not handle:
+                    continue
+                if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+                    kernel32.CloseHandle(handle)
+                    return False
+                _instance_handle = handle
+                return True
+            # 连互斥量都建不出来：不阻断启动，宁可重复也不要起不来
+            return True
+
+        import fcntl
+        from agent.core.config import get_base_path
+        lock_path = os.path.join(get_base_path(), 'agent.lock')
+        _instance_handle = open(lock_path, 'w')
+        try:
+            fcntl.flock(_instance_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+    except Exception:
+        return True
+
 from apscheduler.schedulers.blocking import BlockingScheduler
 from datetime import datetime, timedelta
 
@@ -371,6 +418,12 @@ def main():
         logger = setup_logger()
         logger.info("=" * 50)
         logger.info("XDR Agent Phase 2 启动中...")
+
+        # 单实例检查必须在任何后台线程/数据库初始化之前
+        if not _acquire_single_instance():
+            logger.warning("已有 Agent 实例在运行（单实例互斥量已存在），本进程退出，"
+                           "避免重复采集与 cache.db 争用")
+            sys.exit(0)
 
         # 配置自检：server_url 非法直接退出，其余问题只告警
         try:

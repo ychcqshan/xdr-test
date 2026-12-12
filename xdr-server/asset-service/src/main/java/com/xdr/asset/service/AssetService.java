@@ -303,6 +303,28 @@ public class AssetService {
     }
 
     /**
+     * 单类型最近事件（流量 / DNS 标签页轮询专用）。
+     *
+     * 为什么单独开一个接口：DNS 标签页原来每 3 秒调一次 /details，
+     * 而 /details 要跑进程/端口/软件/登录/流量/DNS 六次查询 + 威胁与基线两次远程调用，
+     * 实测 7.5s；3 秒轮询等于请求永远叠着跑，页面反而一直转圈。
+     * 这里只查一类、只取最近 limit 条，配合 (agent_id, asset_type, last_updated) 索引在 20ms 量级。
+     */
+    public List<Map<String, Object>> getRecentEvents(String agentId, String type, int limit) {
+        int capped = Math.min(Math.max(limit, 1), 300);
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (com.xdr.asset.model.HostAssetRecord record : hostAssetRecordService.getRecentEvents(agentId, type, capped)) {
+            try {
+                out.add(objectMapper.readValue(record.getAssetData(),
+                        new TypeReference<Map<String, Object>>() {}));
+            } catch (Exception ignored) {
+                /* 单条脏数据不影响整页 */
+            }
+        }
+        return out;
+    }
+
+    /**
      * S-ASSET-002: 资产聚合详情 (Phase 2, 6, 11 & 15)
      */
     public AssetDetailDTO getAggregatedAssetDetail(String agentId, java.time.LocalDateTime startTime,
@@ -328,7 +350,10 @@ public class AssetService {
         detail.setDnsQueries(new ArrayList<>());
 
         // 1. 获取基础库存快照 (PROCESS, NETWORK, SOFTWARE)
-        List<com.xdr.asset.model.HostAssetRecord> inventoryRecords = hostAssetRecordService.getCurrentSnapshot(agentId);
+        //    用 getInventorySnapshot 而不是 getCurrentSnapshot：后者会把十几万条 TRAFFIC/DNS 一起捞出来，
+        //    再在下面被 continue 掉，纯属白传（实测 7.5s → 数百毫秒）。
+        List<com.xdr.asset.model.HostAssetRecord> inventoryRecords = hostAssetRecordService
+                .getInventorySnapshot(agentId);
         for (com.xdr.asset.model.HostAssetRecord record : inventoryRecords) {
             String type = record.getAssetType();
             if ("USB".equals(type) || "LOGIN".equals(type) || "TRAFFIC".equals(type)) {

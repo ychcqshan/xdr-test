@@ -12,13 +12,32 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class HostAssetRecordService {
+
+    /**
+     * 追加型事件：只落历史、不参与"当前快照/失活"语义。
+     * 这类数据量最大（TRAFFIC 每分钟几百条），必须走批量写，否则整条上报链路会被拖垮。
+     */
+    private static final Set<String> APPEND_ONLY_TYPES = Set.of("TRAFFIC", "DNS");
+
+    /** 单次上报的条数上限：探针一次采集可能有上千条会话，超出部分对审计没有增量价值 */
+    private static final int TRAFFIC_MAX_ITEMS = 300;
+    private static final int DNS_MAX_ITEMS = 200;
+
+    private static final int BATCH_SIZE = 200;
+
+    @org.springframework.beans.factory.annotation.Value("${xdr.asset.event-retention-days:7}")
+    private int eventRetentionDays;
 
     private final HostAssetRecordMapper hostAssetRecordMapper;
     private final ObjectMapper objectMapper;
@@ -43,6 +62,12 @@ public class HostAssetRecordService {
         }
 
         LocalDateTime syncTime = LocalDateTime.now();
+
+        // 追加型事件走批量路径：TRAFFIC/DNS 没有"失活"概念，也不做指纹回查
+        if (APPEND_ONLY_TYPES.contains(type)) {
+            appendEvents(agentId, type, items, syncTime);
+            return;
+        }
 
         if ("FULL".equals(reportType)) {
             log.info("Processing FULL asset sync for agent: {}, type: {}, count: {}", agentId, type, items.size());
@@ -73,6 +98,89 @@ public class HostAssetRecordService {
                     default -> upsertAsset(agentId, type, item, syncTime);
                 }
             }
+        }
+    }
+
+    /**
+     * 追加型事件批量落库（TRAFFIC / DNS）。
+     *
+     * 设计要点：
+     *   1) 不走 upsertAsset —— 那两个类型没有"当前状态"，指纹里带 timestamp，回查永远查不到，
+     *      等于每条都白跑一次 select；
+     *   2) 单次上报按条数封顶，超出部分对审计无增量价值，只会把探针的 15s 预算吃光；
+     *   3) 分批 INSERT IGNORE，重传幂等。
+     */
+    private void appendEvents(String agentId, String type, List<Map<String, Object>> items, LocalDateTime syncTime) {
+        int max = "TRAFFIC".equals(type) ? TRAFFIC_MAX_ITEMS : DNS_MAX_ITEMS;
+        List<Map<String, Object>> effective = items;
+        if (items.size() > max) {
+            if ("TRAFFIC".equals(type)) {
+                // 会话按计数降序：保留流量最大的会话，单次采样的长尾噪声丢掉
+                List<Map<String, Object>> sorted = new ArrayList<>(items);
+                sorted.sort((a, b) -> Long.compare(asLong(b.get("count")), asLong(a.get("count"))));
+                effective = sorted.subList(0, max);
+            } else {
+                // DNS 保留最新的 max 条（采集顺序即时间顺序）
+                effective = items.subList(items.size() - max, items.size());
+            }
+        }
+
+        // 同一次上报里指纹重复（探针补传/重试）先在本进程内去重，少写一条是一条
+        Map<String, HostAssetRecord> dedup = new LinkedHashMap<>();
+        for (Map<String, Object> item : effective) {
+            if (item == null) continue;
+            String fingerprint = buildFingerprint(type, item);
+            if (dedup.containsKey(fingerprint)) continue;
+
+            HostAssetRecord record = new HostAssetRecord();
+            record.setId(UUID.randomUUID().toString());
+            record.setAgentId(agentId);
+            record.setAssetType(type);
+            record.setAssetFingerprint(fingerprint);
+            record.setStatus("ACTIVE");
+            record.setFirstSeen(syncTime);
+            record.setLastUpdated(syncTime);
+            try {
+                record.setAssetData(objectMapper.writeValueAsString(item));
+            } catch (Exception e) {
+                log.warn("事件序列化失败，跳过一条 {}: {}", type, e.getMessage());
+                continue;
+            }
+            dedup.put(fingerprint, record);
+        }
+
+        List<HostAssetRecord> rows = new ArrayList<>(dedup.values());
+        int inserted = 0;
+        long begin = System.currentTimeMillis();
+        for (int i = 0; i < rows.size(); i += BATCH_SIZE) {
+            List<HostAssetRecord> chunk = rows.subList(i, Math.min(i + BATCH_SIZE, rows.size()));
+            inserted += hostAssetRecordMapper.batchInsertIgnore(chunk);
+        }
+        log.info("事件批量入库 agent={} type={} 收到={} 去重后={} 新写入={} 耗时={}ms",
+                agentId, type, items.size(), rows.size(), inserted, System.currentTimeMillis() - begin);
+    }
+
+    private long asLong(Object v) {
+        return v instanceof Number ? ((Number) v).longValue() : 0L;
+    }
+
+    /**
+     * 追加型事件的保留期清理。
+     * 单台终端每分钟几百条会话，不清就是每天几十万行、查询越来越慢，
+     * 所以按天分批删（每批 5000 行），避免大事务把写入锁住。
+     */
+    @Scheduled(cron = "0 10 2 * * ?")
+    public void purgeExpiredEvents() {
+        if (eventRetentionDays <= 0) return;
+        LocalDateTime threshold = LocalDateTime.now().minusDays(eventRetentionDays);
+        int total = 0;
+        for (int round = 0; round < 40; round++) {
+            int deleted = hostAssetRecordMapper.purgeExpiredEvents(threshold, 5000);
+            total += deleted;
+            if (deleted < 5000) break;
+        }
+        if (total > 0) {
+            log.info("清理 {} 天前的流量/DNS 事件 {} 条", eventRetentionDays, total);
         }
     }
 
@@ -178,6 +286,20 @@ public class HostAssetRecordService {
     }
 
     /**
+     * 资产详情用的库存快照：排除追加型事件（TRAFFIC/DNS）与单独加载的事件（USB/LOGIN）。
+     *
+     * 为什么必须排除：这些记录同样是 status=ACTIVE，一台终端累积下来有十几万条，
+     * 全查出来再在 Java 里 filter 掉，光传输就 3~7 秒，还把堆内存顶上去。
+     * 详情页需要的进程/端口/软件只有千级。
+     */
+    public List<HostAssetRecord> getInventorySnapshot(String agentId) {
+        return hostAssetRecordMapper.selectList(new LambdaQueryWrapper<HostAssetRecord>()
+                .eq(HostAssetRecord::getAgentId, agentId)
+                .eq(HostAssetRecord::getStatus, "ACTIVE")
+                .notIn(HostAssetRecord::getAssetType, "TRAFFIC", "DNS", "USB", "LOGIN"));
+    }
+
+    /**
      * Gets active inventory + recent events for USB/LOGIN/TRAFFIC
      */
     public List<HostAssetRecord> getDetailedSnapshot(String agentId) {
@@ -207,7 +329,11 @@ public class HostAssetRecordService {
         LambdaQueryWrapper<HostAssetRecord> query = new LambdaQueryWrapper<HostAssetRecord>()
                 .eq(HostAssetRecord::getAgentId, agentId)
                 .ge(HostAssetRecord::getLastUpdated, startTime)
-                .le(HostAssetRecord::getLastUpdated, endTime);
+                .le(HostAssetRecord::getLastUpdated, endTime)
+                .orderByDesc(HostAssetRecord::getLastUpdated)
+                // 时间范围查询必须封顶：一天的全量 TRAFFIC 有十几万行，
+                // 不分页拉全量会返回 15MB JSON，浏览器解析直接卡死（实测 15.7MB / 7.6s）。
+                .last("LIMIT 1000");
         if (assetType != null) {
             query.eq(HostAssetRecord::getAssetType, assetType);
         }

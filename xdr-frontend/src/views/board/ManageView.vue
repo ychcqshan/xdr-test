@@ -9,9 +9,10 @@
         </div>
       </div>
       <div class="hd-right">
-        <span v-if="board" class="meta">
-          {{ board.generatedAt }} 生成 · 聚合 {{ board.costMs }}ms
+        <span v-if="board" class="board-chip">
+          数据截止 <b>{{ board.generatedAt }}</b>
         </span>
+        <span v-if="board" class="board-chip">聚合 <b>{{ board.costMs }}ms</b></span>
         <el-button size="small" :loading="loading" @click="load">
           <el-icon><Refresh /></el-icon>
           <span style="margin-left: 4px">刷新</span>
@@ -19,20 +20,24 @@
       </div>
     </header>
 
-    <div v-if="error" class="err-box">
-      看板数据加载失败：{{ error }}
+    <div v-if="error" class="board-err">
+      <el-icon><WarningFilled /></el-icon>
+      <span>看板数据加载失败：{{ error }}</span>
       <el-button size="small" text type="primary" @click="load">重试</el-button>
     </div>
 
-    <div v-if="loading && !board" class="skeleton">
+    <div v-if="loading && !board" class="board-skeleton">
       <div class="sk-line" v-for="i in 3" :key="i"></div>
     </div>
 
     <template v-if="board">
       <!-- 一句话态势 -->
       <section class="verdict" :class="'v-' + board.verdict.level.toLowerCase()">
-        <div class="v-mark"></div>
         <div class="v-body">
+          <div class="v-kicker">
+            <span class="v-mark"></span>
+            当前态势
+          </div>
           <div class="v-title">{{ board.verdict.title }}</div>
           <p class="v-text">{{ board.verdict.text }}</p>
         </div>
@@ -52,7 +57,10 @@
           class="kpi"
           :class="['t-' + k.tone, { 'is-gap': k.dataStatus === 'gap' }]"
         >
-          <div class="k-label">{{ k.label }}</div>
+          <div class="k-top">
+            <div class="k-label">{{ k.label }}</div>
+            <span class="k-dot" aria-hidden="true"></span>
+          </div>
           <div class="k-val">
             <template v-if="k.dataStatus === 'gap'"><span class="dash">—</span></template>
             <template v-else>
@@ -64,18 +72,28 @@
       </section>
 
       <!-- 部门排名 + 合规 -->
-      <section class="row">
-        <div class="card">
-          <div class="card-hd">
-            <h3>部门风险排名</h3>
+      <section class="row row-main">
+        <div class="board-card">
+          <div class="board-card-hd">
+            <div class="bh-l">
+              <span class="bh-icon"><el-icon><OfficeBuilding /></el-icon></span>
+              <h3>部门风险排名</h3>
+              <span class="bh-cnt" v-if="board.departments.rows.length">{{ board.departments.rows.length }}</span>
+            </div>
             <span class="hint">风险分 = 高危及以上 ×3 + 离线 ×1</span>
           </div>
-          <div v-if="board.departments.dataStatus === 'gap' || board.departments.dataStatus === 'empty'" class="gap-tip">
-            {{ board.departments.gapReason }}
-            <router-link class="gap-link" to="/assets">去补录</router-link>
+          <div
+            v-if="board.departments.dataStatus === 'gap' || board.departments.dataStatus === 'empty'"
+            class="board-gap"
+          >
+            <el-icon><InfoFilled /></el-icon>
+            <span>
+              {{ board.departments.gapReason }}
+              <router-link class="gap-link" to="/assets">去补录 →</router-link>
+            </span>
           </div>
-          <div class="tbl-wrap">
-            <table class="tbl">
+          <div class="board-tbl-wrap">
+            <table class="board-tbl">
               <thead>
                 <tr>
                   <th>部门</th>
@@ -83,8 +101,7 @@
                   <th class="num">高危告警</th>
                   <th class="num">离线终端</th>
                   <th class="num">已登记责任人</th>
-                  <th class="num">风险分</th>
-                  <th>风险</th>
+                  <th class="risk-col">风险分</th>
                 </tr>
               </thead>
               <tbody>
@@ -96,43 +113,62 @@
                   <td class="num" :class="{ danger: d.high > 0 }">{{ d.high }}</td>
                   <td class="num">{{ d.offline }}</td>
                   <td class="num">{{ d.withOwner }}/{{ d.total }}</td>
-                  <td class="num">{{ d.riskScore }}</td>
                   <td>
-                    <span class="tag" :class="'r-' + d.risk.toLowerCase()">{{ riskLabel(d.risk) }}</span>
+                    <div class="risk-cell">
+                      <span class="risk-bar" :class="'r-' + d.risk.toLowerCase()">
+                        <i :style="{ width: riskPct(d.riskScore) + '%' }"></i>
+                      </span>
+                      <b>{{ d.riskScore }}</b>
+                      <span class="board-tag" :class="'t-' + riskTone(d.risk)">{{ riskLabel(d.risk) }}</span>
+                    </div>
                   </td>
                 </tr>
                 <tr v-if="board.departments.rows.length === 0">
-                  <td colspan="7" class="empty-cell">暂无终端数据</td>
+                  <td colspan="6" class="empty-cell">暂无终端数据</td>
                 </tr>
               </tbody>
             </table>
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-hd">
-            <h3>合规达标情况</h3>
+        <div class="board-card">
+          <div class="board-card-hd">
+            <div class="bh-l">
+              <span class="bh-icon"><el-icon><CircleCheck /></el-icon></span>
+              <h3>合规达标情况</h3>
+            </div>
             <span class="hint">等保 2.0 三级 · 终端安全</span>
           </div>
           <div class="comp">
             <div class="comp-top">
-              <div class="big">
-                <template v-if="board.compliance.rate === null"><span class="dash">—</span></template>
-                <template v-else>{{ board.compliance.rate }}<small>%</small></template>
+              <div
+                class="ring"
+                :style="ringStyle"
+                role="img"
+                :aria-label="board.compliance.rate === null ? '尚无合规结论' : '合规达标率 ' + board.compliance.rate + '%'"
+              >
+                <div class="ring-in">
+                  <span class="ring-num">
+                    <template v-if="board.compliance.rate === null">—</template>
+                    <template v-else>{{ board.compliance.rate }}<small>%</small></template>
+                  </span>
+                  <em>达标率</em>
+                </div>
               </div>
-              <div class="txt">
+              <div class="comp-txt">
                 <template v-if="board.compliance.total === 0">尚无检查结果</template>
                 <template v-else>
-                  达标 {{ board.compliance.pass }} 项 · 警告 {{ board.compliance.warn }} 项<br />
-                  不达标 {{ board.compliance.fail }} 项
+                  <div class="ct-row"><span class="ct-dot ok"></span>达标 <b>{{ board.compliance.pass }}</b> 项</div>
+                  <div class="ct-row"><span class="ct-dot warn"></span>警告 <b>{{ board.compliance.warn }}</b> 项</div>
+                  <div class="ct-row"><span class="ct-dot fail"></span>不达标 <b>{{ board.compliance.fail }}</b> 项</div>
                 </template>
-                <div class="sub">已覆盖 {{ board.compliance.coveredAgents }}/{{ board.compliance.agentTotal }} 台</div>
+                <div class="ct-sub">已覆盖 {{ board.compliance.coveredAgents }}/{{ board.compliance.agentTotal }} 台</div>
               </div>
             </div>
             <div v-if="board.compliance.total > 0" class="stack">
-              <i :style="{ width: pct(board.compliance.pass) + '%', background: '#1f8a5b' }"></i>
-              <i :style="{ width: pct(board.compliance.warn) + '%', background: '#b8791a' }"></i>
-              <i :style="{ width: pct(board.compliance.fail) + '%', background: '#d93a2b' }"></i>
+              <i :style="{ width: pct(board.compliance.pass) + '%', background: '#10B981' }"></i>
+              <i :style="{ width: pct(board.compliance.warn) + '%', background: '#F59E0B' }"></i>
+              <i :style="{ width: pct(board.compliance.fail) + '%', background: '#EF4444' }"></i>
             </div>
             <div v-if="board.compliance.rateNote || board.compliance.gapReason" class="comp-note">
               {{ board.compliance.rateNote || board.compliance.gapReason }}
@@ -146,7 +182,7 @@
                 </div>
               </div>
               <div v-if="board.compliance.gaps.length === 0 && board.compliance.total > 0" class="gap-none">
-                没有不达标项
+                <el-icon><Select /></el-icon> 没有不达标项
               </div>
             </div>
           </div>
@@ -155,9 +191,12 @@
 
       <!-- 效能 + 事件 -->
       <section class="row">
-        <div class="card">
-          <div class="card-hd">
-            <h3>运营效能</h3>
+        <div class="board-card">
+          <div class="board-card-hd">
+            <div class="bh-l">
+              <span class="bh-icon"><el-icon><TrendCharts /></el-icon></span>
+              <h3>运营效能</h3>
+            </div>
             <span class="hint">处置闭环相关指标</span>
           </div>
           <div class="eff">
@@ -172,22 +211,24 @@
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-hd">
-            <h3>重点事件</h3>
-            <span class="hint">
-              最近高危及以上告警
-              <template v-if="board.events.rows.length"> · {{ board.events.rows.length }} 条</template>
-            </span>
+        <div class="board-card">
+          <div class="board-card-hd">
+            <div class="bh-l">
+              <span class="bh-icon"><el-icon><BellFilled /></el-icon></span>
+              <h3>重点事件</h3>
+              <span class="bh-cnt" v-if="board.events.rows.length">{{ board.events.rows.length }}</span>
+            </div>
+            <span class="hint">最近高危及以上告警</span>
           </div>
-          <div v-if="board.events.rows.length === 0" class="gap-tip">
-            {{ board.events.gapReason || '暂无高危告警' }}
+          <div v-if="board.events.rows.length === 0" class="board-gap gap-quiet">
+            <el-icon><InfoFilled /></el-icon>
+            <span>{{ board.events.gapReason || '暂无高危告警' }}</span>
           </div>
           <div class="tl">
             <div v-for="(e, i) in board.events.rows" :key="i" class="tl-i">
               <span class="tl-dot" :class="'lv-' + e.level.toLowerCase()"></span>
               <div class="tl-b">
-                {{ e.title }}
+                <span class="tl-t">{{ e.title }}</span>
                 <em>{{ e.time }} · {{ e.level }} · {{ e.hostname }} · {{ e.state }}</em>
               </div>
             </div>
@@ -196,21 +237,24 @@
       </section>
 
       <!-- 待决策 -->
-      <section class="card">
-        <div class="card-hd">
-          <h3>需要决策的事项</h3>
-          <span class="hint">
-            {{ board.decisions.rows.length }} 项 · 只列需要拍板的事，不替你下结论
-          </span>
+      <section class="board-card">
+        <div class="board-card-hd">
+          <div class="bh-l">
+            <span class="bh-icon"><el-icon><Flag /></el-icon></span>
+            <h3>需要决策的事项</h3>
+            <span class="bh-cnt" v-if="board.decisions.rows.length">{{ board.decisions.rows.length }}</span>
+          </div>
+          <span class="hint">只列需要拍板的事，不替你下结论</span>
         </div>
-        <div v-if="board.decisions.rows.length === 0" class="gap-tip">
-          {{ board.decisions.gapReason || '当前没有需要上报决策的事项' }}
+        <div v-if="board.decisions.rows.length === 0" class="board-gap gap-quiet">
+          <el-icon><InfoFilled /></el-icon>
+          <span>{{ board.decisions.gapReason || '当前没有需要上报决策的事项' }}</span>
         </div>
         <div class="decide">
           <div v-for="(d, i) in board.decisions.rows" :key="i" class="dc" :class="'t-' + d.tone">
             <div class="hd">
               <b>{{ d.title }}</b>
-              <span class="tag" :class="'tag-' + d.tone">{{ d.tag }}</span>
+              <span class="board-tag" :class="'t-' + d.tone">{{ d.tag }}</span>
             </div>
             <p>{{ d.detail }}</p>
             <div class="acts">
@@ -231,7 +275,10 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import {
+  Refresh, WarningFilled, InfoFilled, OfficeBuilding, CircleCheck, TrendCharts, BellFilled, Flag, Select
+} from '@element-plus/icons-vue'
 import BoardSwitch from '@/components/board/BoardSwitch.vue'
 import { getManageBoard } from '@/api/board'
 import type { ManageBoard } from '@/api/board'
@@ -257,157 +304,137 @@ function riskLabel(risk: string) {
   return risk === 'HIGH' ? '高' : risk === 'MEDIUM' ? '中' : '低'
 }
 
+function riskTone(risk: string) {
+  return risk === 'HIGH' ? 'red' : risk === 'MEDIUM' ? 'amber' : 'green'
+}
+
+/** 风险分条：以 100 为满格，超过 60 视为高位 */
+function riskPct(score: number) {
+  return Math.max(4, Math.min(100, Number(score) || 0))
+}
+
 function pct(n: number) {
   const t = board.value?.compliance.total || 0
   return t === 0 ? 0 : Math.round((n * 100) / t)
 }
 
+/** 达标率环形：conic-gradient 比引一个图表库轻，且不依赖 canvas 尺寸 */
+const ringStyle = computed(() => {
+  const rate = board.value?.compliance.rate
+  if (rate === null || rate === undefined) {
+    return { background: 'conic-gradient(#E2E8F0 0% 100%)' }
+  }
+  const deg = Math.max(0, Math.min(100, Number(rate))) * 3.6
+  return { background: `conic-gradient(#4F46E5 0deg ${deg}deg, #E9EEF5 ${deg}deg 360deg)` }
+})
+
 onMounted(load)
 </script>
 
 <style scoped>
-.board-page {
-  padding: 20px 24px 32px;
-  min-height: 100%;
-  background: var(--bg-color);
-}
-
-/* ---------- 头部 ---------- */
-.board-hd {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 18px;
-}
-
-.hd-left {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.hd-title h2 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 700;
-  color: var(--text-primary);
-  letter-spacing: -0.2px;
-}
-
-.hd-sub {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.hd-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.meta {
-  font-size: 11.5px;
-  color: var(--text-light);
-  font-variant-numeric: tabular-nums;
-}
-
-.err-box {
-  margin-bottom: 14px;
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: #fef2f2;
-  border: 1px solid #fecaca;
-  color: #b91c1c;
-  font-size: 13px;
-}
-
-.skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.sk-line {
-  height: 96px;
-  border-radius: 16px;
-  background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 37%, #f1f5f9 63%);
-  background-size: 400% 100%;
-  animation: sk 1.4s ease infinite;
-}
-
-@keyframes sk {
-  0% { background-position: 100% 50%; }
-  100% { background-position: 0 50%; }
-}
-
 /* ---------- 态势结论 ---------- */
 .verdict {
   display: flex;
   align-items: stretch;
-  gap: 18px;
+  gap: 20px;
   padding: 18px 20px;
-  border-radius: 16px;
-  background: var(--card-bg);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(135deg, #FFFFFF 0%, #FCFDFF 100%);
   border: 1px solid var(--card-border);
   box-shadow: var(--shadow-soft);
   margin-bottom: 16px;
+  position: relative;
+  overflow: hidden;
+}
+
+.verdict::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--tone-slate);
+}
+
+.verdict.v-alert::before { background: var(--tone-red); }
+.verdict.v-attention::before { background: var(--tone-amber); }
+.verdict.v-calm::before { background: var(--tone-green); }
+
+.verdict.v-alert { background: linear-gradient(135deg, #FFF9F9 0%, #FFFFFF 55%); }
+.verdict.v-attention { background: linear-gradient(135deg, #FFFDF6 0%, #FFFFFF 55%); }
+.verdict.v-calm { background: linear-gradient(135deg, #F8FEFB 0%, #FFFFFF 55%); }
+
+.v-kicker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-light);
+  margin-bottom: 8px;
 }
 
 .v-mark {
-  width: 4px;
-  border-radius: 4px;
-  background: var(--text-light);
-  flex: 0 0 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
-
-.v-alert .v-mark { background: #dc2626; }
-.v-attention .v-mark { background: #d97706; }
-.v-calm .v-mark { background: #059669; }
 
 .v-body {
   flex: 1;
   min-width: 0;
+  padding-left: 4px;
 }
 
 .v-title {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
   color: var(--text-primary);
-  margin-bottom: 6px;
+  margin-bottom: 7px;
 }
 
 .v-text {
   margin: 0;
   font-size: 13px;
-  line-height: 1.7;
+  line-height: 1.75;
   color: var(--text-secondary);
+  max-width: 78ch;
 }
 
 .v-side {
   display: flex;
-  gap: 22px;
+  gap: 10px;
   align-items: center;
   padding-left: 18px;
-  border-left: 1px dashed #e2e8f0;
+  border-left: 1px dashed #E2E8F0;
 }
 
 .vs {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  min-width: 64px;
+  min-width: 78px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(248, 250, 252, 0.85);
+  border: 1px solid #EEF2F7;
 }
 
 .vs span {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 
 .vs b {
-  font-size: 14px;
+  font-size: 15px;
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
 }
 
 /* ---------- KPI ---------- */
@@ -419,13 +446,19 @@ onMounted(load)
 }
 
 .kpi {
-  padding: 14px 16px;
-  border-radius: 14px;
+  padding: 15px 16px 14px;
+  border-radius: var(--radius-lg);
   background: var(--card-bg);
   border: 1px solid var(--card-border);
   box-shadow: var(--shadow-soft);
   position: relative;
   overflow: hidden;
+  transition: box-shadow 0.25s ease, transform 0.25s ease;
+}
+
+.kpi:hover {
+  box-shadow: var(--shadow-hover);
+  transform: translateY(-2px);
 }
 
 .kpi::after {
@@ -433,149 +466,92 @@ onMounted(load)
   position: absolute;
   left: 0;
   top: 0;
-  width: 3px;
-  height: 100%;
-  background: #cbd5e1;
+  width: 100%;
+  height: 3px;
+  background: var(--tone-slate-line);
 }
 
-.kpi.t-red::after { background: #dc2626; }
-.kpi.t-amber::after { background: #d97706; }
-.kpi.t-green::after { background: #059669; }
-.kpi.t-gray::after { background: #cbd5e1; }
+.kpi.t-red::after { background: linear-gradient(90deg, #EF4444, #FCA5A5); }
+.kpi.t-amber::after { background: linear-gradient(90deg, #F59E0B, #FCD34D); }
+.kpi.t-green::after { background: linear-gradient(90deg, #10B981, #6EE7B7); }
+.kpi.t-gray::after { background: linear-gradient(90deg, #CBD5E1, #E2E8F0); }
 
 .kpi.is-gap {
-  background: #fbfcfe;
+  background: #FCFDFF;
   border-style: dashed;
+}
+
+.k-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 
 .k-label {
   font-size: 12px;
   color: var(--text-muted);
-  margin-bottom: 6px;
+  font-weight: 600;
 }
 
+.k-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tone-slate-line);
+}
+
+.kpi.t-red .k-dot { background: var(--tone-red); }
+.kpi.t-amber .k-dot { background: var(--tone-amber); }
+.kpi.t-green .k-dot { background: var(--tone-green); }
+
 .k-val {
-  font-size: 22px;
-  font-weight: 700;
+  font-size: 26px;
+  font-weight: 800;
   color: var(--text-primary);
-  line-height: 1.1;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
 }
 
 .k-val small {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-muted);
   margin-left: 3px;
+  letter-spacing: 0;
 }
 
 .k-note {
-  margin-top: 6px;
+  margin-top: 7px;
   font-size: 11.5px;
   color: var(--text-light);
-  line-height: 1.5;
+  line-height: 1.55;
+  min-height: 18px;
 }
 
 .dash {
   color: var(--text-light);
-  font-weight: 500;
+  font-weight: 600;
 }
 
-/* ---------- 卡片 ---------- */
+/* ---------- 布局 ---------- */
 .row {
   display: grid;
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-  align-items: start;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  align-items: stretch;
   gap: 14px;
   margin-bottom: 14px;
 }
 
-.card {
-  background: var(--card-bg);
-  border: 1px solid var(--card-border);
-  border-radius: 16px;
-  box-shadow: var(--shadow-soft);
-  overflow: hidden;
+.row-main {
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
 }
 
-.card-hd {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px 10px;
-  border-bottom: 1px solid #f1f5f9;
-}
-
-.card-hd h3 {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.hint {
-  font-size: 11.5px;
-  color: var(--text-light);
-}
-
-.gap-tip {
-  margin: 10px 16px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  color: #92400e;
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.gap-link {
-  margin-left: 6px;
-  color: var(--primary-color);
-  text-decoration: none;
-  font-weight: 500;
-}
-
-/* ---------- 表格 ---------- */
-.tbl-wrap {
-  overflow-x: auto;
-}
-
-.tbl {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12.5px;
-}
-
-.tbl th {
-  text-align: left;
-  padding: 8px 14px;
-  font-weight: 600;
-  font-size: 11.5px;
-  color: var(--text-muted);
-  background: #fafbfc;
-  white-space: nowrap;
-}
-
-.tbl td {
-  padding: 9px 14px;
-  border-top: 1px solid #f1f5f9;
-  color: var(--text-secondary);
-}
-
-.tbl .num {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.tbl tr.hot td {
-  background: #fffbfb;
-}
-
-.tbl td.danger {
-  color: #dc2626;
-  font-weight: 600;
+/* ---------- 部门表 ---------- */
+.board-tbl tbody tr.hot td {
+  background: #FFFBFB;
 }
 
 .dept-none {
@@ -583,64 +559,133 @@ onMounted(load)
   font-style: italic;
 }
 
-.empty-cell {
-  text-align: center;
-  color: var(--text-light);
-  padding: 20px 0 !important;
+.board-tbl td.danger {
+  color: var(--tone-red);
+  font-weight: 700;
 }
 
-.tag {
-  display: inline-block;
-  padding: 1px 7px;
+.risk-col {
+  width: 168px;
+}
+
+.risk-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.risk-cell b {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  min-width: 22px;
+  text-align: right;
+}
+
+.risk-bar {
+  flex: 1;
+  height: 5px;
+  min-width: 40px;
   border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  border: 1px solid transparent;
+  background: #F1F5F9;
+  overflow: hidden;
 }
 
-.r-high { color: #b91c1c; background: #fef2f2; border-color: #fecaca; }
-.r-medium { color: #b45309; background: #fffbeb; border-color: #fde68a; }
-.r-low { color: #047857; background: #ecfdf5; border-color: #a7f3d0; }
+.risk-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
 
-.tag-red { color: #b91c1c; background: #fef2f2; border-color: #fecaca; }
-.tag-amber { color: #b45309; background: #fffbeb; border-color: #fde68a; }
+.risk-bar.r-low i { background: #10B981; }
+.risk-bar.r-medium i { background: #F59E0B; }
+.risk-bar.r-high i { background: #EF4444; }
 
 /* ---------- 合规 ---------- */
 .comp {
-  padding: 14px 16px 16px;
+  padding: 16px 18px 18px;
 }
 
 .comp-top {
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-bottom: 12px;
+  gap: 18px;
+  margin-bottom: 14px;
 }
 
-.comp-top .big {
-  font-size: 30px;
+.ring {
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  position: relative;
+}
+
+.ring-in {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  font-size: 20px;
   font-weight: 800;
   color: var(--text-primary);
-  line-height: 1;
-  letter-spacing: -1px;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
-.comp-top .big small {
-  font-size: 14px;
+.ring-in small {
+  font-size: 11px;
   font-weight: 600;
   color: var(--text-muted);
 }
 
-.comp-top .txt {
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  line-height: 1.6;
+.ring-in em {
+  margin-top: 3px;
+  font-style: normal;
+  font-size: 10px;
+  color: var(--text-light);
 }
 
-.comp-top .sub {
+.comp-txt {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.7;
+  min-width: 0;
+}
+
+.ct-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ct-row b {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.ct-dot.ok { background: #10B981; }
+.ct-dot.warn { background: #F59E0B; }
+.ct-dot.fail { background: #EF4444; }
+
+.ct-sub {
+  margin-top: 4px;
   font-size: 11.5px;
   color: var(--text-light);
-  margin-top: 2px;
 }
 
 .stack {
@@ -648,29 +693,33 @@ onMounted(load)
   height: 8px;
   border-radius: 999px;
   overflow: hidden;
-  background: #f1f5f9;
+  background: #F1F5F9;
   margin-bottom: 12px;
 }
 
 .stack i {
   display: block;
   height: 100%;
+  transition: width 0.5s ease;
 }
 
 .comp-note {
   font-size: 11.5px;
   color: var(--text-light);
-  margin-bottom: 8px;
+  margin-bottom: 10px;
+  line-height: 1.6;
 }
 
 .gap-list {
-  border-top: 1px dashed #e2e8f0;
-  padding-top: 8px;
+  border-top: 1px dashed #E2E8F0;
+  padding-top: 10px;
+  max-height: 190px;
+  overflow-y: auto;
 }
 
 .gap-item {
   display: flex;
-  gap: 8px;
+  gap: 9px;
   padding: 6px 0;
 }
 
@@ -678,13 +727,13 @@ onMounted(load)
   flex: 0 0 18px;
   height: 18px;
   border-radius: 5px;
-  background: #f1f5f9;
+  background: #F1F5F9;
   color: var(--text-muted);
   font-size: 11px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .gap-item .txt {
@@ -702,8 +751,11 @@ onMounted(load)
 }
 
 .gap-none {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
-  color: #047857;
+  color: var(--tone-green);
 }
 
 /* ---------- 效能 ---------- */
@@ -711,25 +763,32 @@ onMounted(load)
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1px;
-  background: #f1f5f9;
+  background: #F1F5F9;
+  flex: 1;
 }
 
 .eff-i {
   background: var(--card-bg);
-  padding: 14px 16px;
+  padding: 16px 18px;
+  transition: background 0.2s ease;
+}
+
+.eff-i:hover {
+  background: #FCFDFF;
 }
 
 .eff-i .k {
   font-size: 12px;
   color: var(--text-muted);
-  margin-bottom: 6px;
+  margin-bottom: 7px;
 }
 
 .eff-i .v {
-  font-size: 20px;
-  font-weight: 700;
+  font-size: 22px;
+  font-weight: 800;
   color: var(--text-primary);
-  line-height: 1.2;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
 
@@ -737,23 +796,32 @@ onMounted(load)
   font-size: 12px;
   color: var(--text-muted);
   margin-left: 2px;
+  font-weight: 600;
 }
 
 .eff-i .n {
-  margin-top: 5px;
+  margin-top: 6px;
   font-size: 11.5px;
   color: var(--text-light);
+  line-height: 1.5;
 }
 
 /* ---------- 时间线 ---------- */
 .tl {
-  padding: 12px 16px 14px;
+  padding: 12px 18px 16px;
+  max-height: 320px;
+  overflow-y: auto;
 }
 
 .tl-i {
   display: flex;
   gap: 10px;
-  padding: 7px 0;
+  padding: 8px 0;
+  border-bottom: 1px dashed #F4F6FA;
+}
+
+.tl-i:last-child {
+  border-bottom: none;
 }
 
 .tl-dot {
@@ -762,18 +830,29 @@ onMounted(load)
   height: 8px;
   border-radius: 50%;
   margin-top: 5px;
-  background: #cbd5e1;
+  background: #CBD5E1;
+  box-shadow: 0 0 0 3px rgba(203, 213, 225, 0.2);
 }
 
-.lv-critical { background: #dc2626; }
-.lv-high { background: #ea580c; }
-.lv-medium { background: #d97706; }
-.lv-low { background: #65a30d; }
+.lv-critical { background: #DC2626; box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14); }
+.lv-high { background: #EA580C; box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.14); }
+.lv-medium { background: #D97706; box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.14); }
+.lv-low { background: #65A30D; box-shadow: 0 0 0 3px rgba(101, 163, 13, 0.14); }
 
 .tl-b {
   font-size: 12.5px;
   color: var(--text-secondary);
   line-height: 1.5;
+  min-width: 0;
+}
+
+.tl-t {
+  display: block;
+  color: var(--text-primary);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tl-b em {
@@ -781,43 +860,52 @@ onMounted(load)
   font-style: normal;
   font-size: 11.5px;
   color: var(--text-light);
+  margin-top: 2px;
 }
 
 /* ---------- 决策 ---------- */
 .decide {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 12px;
-  padding: 14px 16px 16px;
+  padding: 16px 18px 18px;
 }
 
 .dc {
-  border: 1px solid #eef2f7;
-  border-radius: 12px;
-  padding: 12px 14px;
-  background: #fcfdff;
+  border: 1px solid #EEF2F7;
+  border-left: 3px solid #E2E8F0;
+  border-radius: var(--radius-md);
+  padding: 13px 15px;
+  background: #FCFDFF;
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
 }
 
-.dc.t-red { border-color: #fecaca; background: #fffafa; }
-.dc.t-amber { border-color: #fde68a; background: #fffdf7; }
+.dc:hover {
+  box-shadow: var(--shadow-soft);
+  transform: translateY(-1px);
+}
+
+.dc.t-red { border-left-color: var(--tone-red); background: #FFFBFB; }
+.dc.t-amber { border-left-color: var(--tone-amber); background: #FFFDF7; }
 
 .dc .hd {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 7px;
 }
 
 .dc .hd b {
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--text-primary);
+  letter-spacing: -0.01em;
 }
 
 .dc p {
-  margin: 0 0 10px;
-  font-size: 12px;
-  line-height: 1.6;
+  margin: 0 0 11px;
+  font-size: 12.5px;
+  line-height: 1.65;
   color: var(--text-secondary);
 }
 
@@ -829,9 +917,11 @@ onMounted(load)
 
 .act-link {
   font-size: 12px;
-  padding: 3px 10px;
-  border-radius: 7px;
-  border: 1px solid #e2e8f0;
+  font-weight: 600;
+  padding: 4px 11px;
+  border-radius: 8px;
+  border: 1px solid #E2E8F0;
+  background: #fff;
   color: var(--text-secondary);
   text-decoration: none;
   transition: all 0.15s ease;
@@ -843,8 +933,14 @@ onMounted(load)
   background: rgba(79, 70, 229, 0.04);
 }
 
-@media (max-width: 1360px) {
+@media (max-width: 1500px) {
   .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .row { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 1360px) {
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .row, .row-main { grid-template-columns: minmax(0, 1fr); }
+  .verdict { flex-direction: column; }
+  .v-side { border-left: none; border-top: 1px dashed #E2E8F0; padding-left: 0; padding-top: 12px; flex-wrap: wrap; }
 }
 </style>

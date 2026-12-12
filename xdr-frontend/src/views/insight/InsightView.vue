@@ -970,13 +970,15 @@ onUnmounted(() => {
 <style scoped>
 .insight-page {
   display: grid;
-  grid-template-columns: 244px minmax(0, 1fr) 300px;
+  grid-template-columns: 264px minmax(0, 1fr) 320px;
   /* 用百分比而不是 calc(100vh - 64px)：顶部导航实际占 64px + 1px 边框，
      calc 会多出 1px 溢出，外层内容区就冒出滚动条并把三栏挤压。 */
   height: 100%;
   max-height: 100%;
   background: var(--bg-color);
-  gap: 1px;
+  gap: 14px;
+  padding: 14px;
+  box-sizing: border-box;
 }
 
 .pane {
@@ -984,11 +986,14 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-soft);
+  overflow: hidden;
 }
 
 /* ---------- 左：会话列表 ---------- */
 .sessions {
-  border-right: 1px solid var(--card-border);
   background: #FCFDFF;
 }
 
@@ -2067,8 +2072,341 @@ onUnmounted(() => {
 .tgt-status.off { color: #64748B; background: #F1F5F9; }
 
 @media (max-width: 1440px) {
-  .insight-page { grid-template-columns: 224px minmax(0, 1fr) 274px; }
+  .insight-page { grid-template-columns: 224px minmax(0, 1fr) 274px; gap: 10px; padding: 10px; }
 }
+
+/* ==========================================================================
+   第二轮视觉打磨
+   目标：三栏从"贴边的三块白"变成有层次的卡片；回答从"一段段文字"变成
+   结论/依据/动作/过程四级可扫读结构；所有小号灰字提到可读对比度。
+   ========================================================================== */
+
+/* 左栏 */
+.pane-head {
+  padding: 16px 14px 12px;
+}
+
+.brand {
+  font-size: 13.5px;
+  letter-spacing: -0.01em;
+}
+
+.new-btn {
+  --el-button-bg-color: #EEF2FF;
+  --el-button-text-color: var(--primary-color);
+  --el-button-border-color: var(--tone-indigo-line);
+  --el-button-hover-bg-color: #E0E7FF;
+  --el-button-hover-text-color: var(--primary-color);
+  --el-button-hover-border-color: var(--tone-indigo-line);
+  font-weight: 700;
+}
+
+.sess-item {
+  border: 1px solid transparent;
+}
+
+.sess-item.on {
+  border-color: var(--tone-indigo-line);
+}
+
+.sess-item:focus-visible {
+  outline: 2px solid var(--tone-indigo);
+  outline-offset: 1px;
+}
+
+.sess-title {
+  font-size: 12.5px;
+}
+
+.sess-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.sess-foot {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* 中栏 */
+.chat-head {
+  padding: 15px 22px;
+  background: linear-gradient(180deg, #FFFFFF, #FCFDFF);
+}
+
+.ch-left h3 {
+  font-size: 16.5px;
+  letter-spacing: -0.02em;
+}
+
+.chat-body {
+  padding: 22px 24px 8px;
+}
+
+.welcome {
+  max-width: 720px;
+  margin-top: 4vh;
+}
+
+.welcome-title {
+  font-size: 26px;
+  line-height: 1.25;
+}
+
+.welcome-sub {
+  font-size: 13px;
+  color: var(--text-muted);
+  max-width: 62ch;
+}
+
+/* 建议问题：两列卡片，比一列长条更省视线、也更像"可选项" */
+.sugs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sug {
+  align-items: flex-start;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  line-height: 1.55;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.sug-icon {
+  margin-top: 2px;
+}
+
+.sug:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-soft);
+}
+
+.welcome-grid {
+  gap: 12px;
+}
+
+.wg-item {
+  border-style: solid;
+  border-color: #EEF2F7;
+  border-radius: var(--radius-md);
+  background: #fff;
+}
+
+.wg-text {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+/* 回答卡：结论用左侧色条 + 更大字号，正文负责解释 */
+.answer {
+  border-radius: var(--radius-lg);
+  padding: 14px 16px 16px;
+  box-shadow: 0 10px 30px -22px rgba(15, 23, 42, 0.35);
+}
+
+.answer:hover {
+  border-color: #DDE3EE;
+}
+
+.ans-head {
+  padding-bottom: 10px;
+  border-bottom: 1px solid #F4F6FA;
+  margin-bottom: 12px;
+}
+
+.ans-conclusion {
+  position: relative;
+  padding: 2px 0 12px 14px;
+  border-bottom: none;
+  margin-bottom: 4px;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.ans-conclusion::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #6366F1, #3B82F6);
+}
+
+.ans-body {
+  font-size: 13px;
+  line-height: 1.85;
+  color: var(--text-secondary);
+  padding-top: 6px;
+}
+
+/* 依据 / 动作 / 执行过程：三段统一成"可展开的浅色区块" */
+.ev-block,
+.steps,
+.act-block {
+  margin-top: 10px;
+  border-radius: var(--radius-md);
+  background: #FCFDFF;
+}
+
+.ev-block > summary,
+.steps > summary {
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 2px 0;
+}
+
+.ev-block[open] > summary,
+.steps[open] > summary {
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed #EDF1F7;
+}
+
+.ev {
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+
+.ev:hover {
+  background: #fff;
+}
+
+.ev-title {
+  font-size: 12px;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.ev-src {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: var(--text-light);
+  font-weight: 400;
+}
+
+.ev-detail {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.65;
+}
+
+.block-title {
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-light);
+  margin-bottom: 7px;
+}
+
+.act {
+  border-radius: var(--radius-sm);
+  transition: all 0.18s ease;
+}
+
+.act:hover {
+  border-color: var(--tone-indigo-line);
+  background: #F7F8FF;
+  transform: translateY(-1px);
+}
+
+.step {
+  padding: 4px 0;
+  font-size: 11.5px;
+}
+
+.step-ref {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+/* 输入区 */
+.chat-foot {
+  padding: 12px 24px 14px;
+  background: linear-gradient(180deg, rgba(252, 253, 255, 0) 0%, #FFFFFF 40%);
+}
+
+.input-box {
+  border-radius: var(--radius-lg);
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.input-box.focus {
+  box-shadow: 0 0 0 3px var(--primary-glow);
+}
+
+.foot-hint {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+/* 右栏 */
+.pane.side {
+  background: #FCFDFF;
+  overflow-y: auto;
+}
+
+.side-block {
+  padding: 14px 14px 12px;
+}
+
+.side-title {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-light);
+  margin-bottom: 9px;
+}
+
+.side-title .muted {
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.persp-switch {
+  background: #EEF2F7;
+  border-radius: 11px;
+  padding: 3px;
+}
+
+.persp-btn.on {
+  box-shadow: 0 2px 6px -3px rgba(15, 23, 42, 0.3);
+}
+
+.persp-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.65;
+}
+
+.role-card {
+  border-radius: var(--radius-md);
+}
+
+.role-detail {
+  border-radius: var(--radius-md);
+  background: #fff;
+}
+
+.sk-name {
+  font-size: 11.5px;
+}
+
+.sk-tip {
+  color: var(--text-muted);
+}
+
+@media (max-width: 1280px) {
+  .sugs { grid-template-columns: minmax(0, 1fr); }
+  .welcome-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
 
 @media (max-width: 1200px) {
   .insight-page { grid-template-columns: 200px minmax(0, 1fr); }

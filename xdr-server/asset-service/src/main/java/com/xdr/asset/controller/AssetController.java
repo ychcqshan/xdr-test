@@ -79,6 +79,18 @@ public class AssetController {
         return ApiResponse.ok(assetService.getSummary(agentId));
     }
 
+    /**
+     * 单类型最近事件（流量 / DNS 标签页轮询用）。
+     * 与 /{agentId}/details 的区别：只查一类、只回最近 N 条，实测 20ms 量级。
+     */
+    @GetMapping("/{agentId}/events")
+    public ApiResponse<java.util.List<Map<String, Object>>> getRecentEvents(
+            @PathVariable String agentId,
+            @RequestParam(defaultValue = "DNS") String type,
+            @RequestParam(defaultValue = "100") int limit) {
+        return ApiResponse.ok(assetService.getRecentEvents(agentId, type, limit));
+    }
+
     /** S-ASSET-010: 获取指定时间点的资产快照 (时光机) */
     @GetMapping("/{agentId}/timeline")
     public ApiResponse<java.util.List<com.xdr.asset.model.HostAssetRecord>> getAssetTimeline(

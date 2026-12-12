@@ -112,7 +112,9 @@ CREATE TABLE IF NOT EXISTS host_asset_record (
     INDEX idx_status_time (status, last_updated),
     INDEX idx_agent_time (agent_id, first_seen, last_updated),
     -- 覆盖索引：单机按类型计数（智能问答 /assets/{id}/summary）可走索引扫描，不回表
-    INDEX idx_agent_status_type (agent_id, status, deleted, asset_type)
+    INDEX idx_agent_status_type (agent_id, status, deleted, asset_type),
+    -- 最近 N 条事件（流量/DNS 审计、最近登录）：按 (agent,type,时间) 直接倒序取，避免 filesort
+    INDEX idx_agent_type_time (agent_id, asset_type, last_updated)
 );
 
 -- 存量库升级：单机按类型计数原走 idx_agent_fp，需回表过滤 status/deleted 再分组。
@@ -122,6 +124,16 @@ SET @idx_exists := (SELECT COUNT(*) FROM information_schema.statistics
                       AND index_name = 'idx_agent_status_type');
 SET @ddl := IF(@idx_exists = 0,
     'ALTER TABLE host_asset_record ADD INDEX idx_agent_status_type (agent_id, status, deleted, asset_type)',
+    'DO 0');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 存量库升级：流量/DNS 审计按 (agent_id, asset_type, last_updated DESC) 取最近 N 条。
+-- 缺这个索引时 MySQL 走 idx_agent_fp 再 filesort 十万行（实测 2.7s），补上后 20ms 量级。可重复执行。
+SET @idx_exists := (SELECT COUNT(*) FROM information_schema.statistics
+                    WHERE table_schema = DATABASE() AND table_name = 'host_asset_record'
+                      AND index_name = 'idx_agent_type_time');
+SET @ddl := IF(@idx_exists = 0,
+    'ALTER TABLE host_asset_record ADD INDEX idx_agent_type_time (agent_id, asset_type, last_updated)',
     'DO 0');
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 

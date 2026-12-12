@@ -90,20 +90,20 @@ def main():
     check("探针覆盖给出在线/总数", "/" in "".join(texts(c, ".kpi .k-val")))
 
     print("== 4. 部门风险排名 ==")
-    heads = texts(c, ".card:nth-of-type(1) .tbl th") or texts(c, ".tbl th")
+    heads = texts(c, ".board-card .board-tbl th") or texts(c, ".board-tbl th")
     check("列头写明高危告警与离线终端", ("高危告警" in "".join(heads)) and ("离线终端" in "".join(heads)), heads)
     # 部门是否登记随数据变化：有未登记的就应成组并给补录引导，全都登记了就不该再出现这两样
     dept_names = c.js(
-        "return [...document.querySelectorAll('.tbl tbody tr')]"
+        "return [...document.querySelectorAll('.board-tbl tbody tr')]"
         ".map(tr => (tr.children[0] ? tr.children[0].innerText.trim() : '')).filter(Boolean)") or []
-    gap_text = c.text(".gap-tip") or ""
+    gap_text = c.text(".board-gap") or ""
     has_undept = any("未登记部门" in d for d in dept_names)
     check("部门排名按部门分组", len(dept_names) > 0 and all(dept_names), dept_names)
     check("未登记部门成组与补录引导一致", has_undept == ("补录" in gap_text),
           f"depts={dept_names} gap={gap_text[:40]}")
 
     print("== 5. 合规达标 ==")
-    rate = c.text(".comp-top .big") or ""
+    rate = c.text(".ring-num") or ""
     note = c.text(".comp-note") or ""
     check("全为警告时不直接给达标率", rate.strip() in ("—", "-"), rate)
     check("说明为什么不给达标率", "不计算达标率" in note or "警告" in note, note[:60])
@@ -147,7 +147,7 @@ def main():
     check("班次统计 4 项", len(texts(c, ".sh-stat")) == 4, len(texts(c, ".sh-stat")))
 
     print("== 11. 待办队列 ==")
-    rows = c.js("return document.querySelectorAll('.tbl tbody tr').length;")
+    rows = c.js("return document.querySelectorAll('.board-tbl tbody tr').length;")
     check("队列有数据", bool(rows) and rows > 0, rows)
     pri = texts(c, ".pri")
     check("优先级标签存在", len(pri) > 0, pri[:5])
@@ -167,7 +167,7 @@ def main():
     check("近期告警列出", len(texts(c, ".wba")) >= 1, len(texts(c, ".wba")))
 
     print("== 13. 误报治理与交接 ==")
-    fps = texts(c, ".card:nth-of-type(2) .gap-tip") or texts(c, ".gap-tip")
+    fps = texts(c, ".board-card .board-gap") or texts(c, ".board-gap")
     check("误报给出统计口径说明", any("误报" in x or "忽略" in x for x in fps), fps[:1])
     ho = texts(c, ".ho-k")
     check("交接 4 项", len(ho) == 4, ho)

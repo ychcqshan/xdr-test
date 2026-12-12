@@ -28,7 +28,14 @@ xdr:
     baseline-url: ${XDR_BASELINE_URL:http://localhost:8003}
     threat-url: ${XDR_THREAT_URL:http://localhost:8004}
     policy-url: ${XDR_POLICY_URL:http://localhost:8005}
+  asset:
+    # 流量 / DNS 事件的保留天数（按天分批清理，<=0 表示不清理）
+    event-retention-days: ${XDR_EVENT_RETENTION_DAYS:7}
 
+# 日志级别：原来 com.xdr=debug 会把每条 SQL 与参数都打出来，
+# 单台终端每分钟几百条会话的事件同步把日志顶到 468MB，既拖慢写入又占磁盘。
+# 排查 SQL 时临时改成 debug 即可，默认保持 info。
 logging:
   level:
-    com.xdr: debug
+    com.xdr: info
+    com.xdr.asset.mapper: info

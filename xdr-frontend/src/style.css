@@ -447,3 +447,336 @@ h4,
 ::-webkit-scrollbar-thumb:hover {
   background: #CBD5E1;
 }
+
+/* ==========================================================================
+   语义色板（管理视图 / 运营视图 / 洞察共用）
+   本地对标 Fintech Elite：靛蓝主色 + 四档风险语义色，深浅两档背景可叠加。
+   ========================================================================== */
+:root {
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
+
+  --tone-red: #DC2626;
+  --tone-red-soft: #FEF2F2;
+  --tone-red-line: #FECACA;
+  --tone-amber: #D97706;
+  --tone-amber-soft: #FFFBEB;
+  --tone-amber-line: #FDE68A;
+  --tone-green: #059669;
+  --tone-green-soft: #ECFDF5;
+  --tone-green-line: #A7F3D0;
+  --tone-indigo: #4F46E5;
+  --tone-indigo-soft: #EEF2FF;
+  --tone-indigo-line: #C7D2FE;
+  --tone-slate: #64748B;
+  --tone-slate-soft: #F8FAFC;
+  --tone-slate-line: #E2E8F0;
+}
+
+/* 可键盘聚焦元素统一焦点环：只在键盘导航时出现，不干扰鼠标点击 */
+:where(button, a, [tabindex], .el-button, .el-input__wrapper, .el-select__wrapper):focus-visible {
+  outline: 2px solid var(--tone-indigo);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* ==========================================================================
+   看板骨架（board）——管理视图 / 运营视图共用
+   两张看板此前各写了一份 ~250 行的 scoped 样式，同样的卡片在不同页面圆角、
+   阴影、表头底色都不一样。这里收敛成一份，页面只留视图特有的部分。
+   ========================================================================== */
+.board-page {
+  padding: 22px 26px 36px;
+  min-height: 100%;
+  background: var(--bg-color);
+}
+
+.board-hd {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+  flex-wrap: wrap;
+}
+
+.board-hd .hd-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+.board-hd .hd-title h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.board-hd .hd-sub {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.board-hd .hd-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.board-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: #fff;
+  border: 1px solid var(--card-border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.board-chip b {
+  color: var(--text-secondary);
+  font-weight: 700;
+}
+
+/* 卡片 */
+.board-card {
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-soft);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.board-card-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid #F1F5F9;
+  background: linear-gradient(180deg, #FCFDFF, #FFFFFF);
+}
+
+.board-card-hd .bh-l {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.board-card-hd h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.board-card-hd .bh-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--tone-indigo-soft);
+  color: var(--primary-color);
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.board-card-hd .bh-cnt {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: #F1F5F9;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.board-card-hd .hint {
+  font-size: 11.5px;
+  color: var(--text-light);
+  text-align: right;
+  line-height: 1.5;
+}
+
+/* 表格 */
+.board-tbl-wrap {
+  overflow-x: auto;
+}
+
+.board-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.board-tbl thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  text-align: left;
+  padding: 9px 18px;
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  background: #FAFBFD;
+  border-bottom: 1px solid #EFF2F7;
+  white-space: nowrap;
+}
+
+.board-tbl tbody td {
+  padding: 10px 18px;
+  border-top: 1px solid #F4F6FA;
+  color: var(--text-secondary);
+  vertical-align: middle;
+}
+
+.board-tbl tbody tr:hover td {
+  background: #FAFBFF;
+}
+
+.board-tbl .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.board-tbl .empty-cell {
+  text-align: center;
+  color: var(--text-light);
+  padding: 26px 0 !important;
+}
+
+/* 空/缺口提示：统一"有原因、有去向"，不留白屏 */
+.board-gap {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 14px 18px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--tone-amber-soft);
+  border: 1px solid var(--tone-amber-line);
+  color: #92400E;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.board-gap .gap-link {
+  color: var(--primary-color);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  margin-left: 6px;
+}
+
+.board-gap.gap-quiet {
+  background: var(--tone-slate-soft);
+  border-color: var(--tone-slate-line);
+  color: var(--text-muted);
+}
+
+/* 风险/状态标签 */
+.board-tag {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.board-tag.t-red { color: #B91C1C; background: var(--tone-red-soft); border-color: var(--tone-red-line); }
+.board-tag.t-amber { color: #B45309; background: var(--tone-amber-soft); border-color: var(--tone-amber-line); }
+.board-tag.t-green { color: #047857; background: var(--tone-green-soft); border-color: var(--tone-green-line); }
+.board-tag.t-indigo { color: #4338CA; background: var(--tone-indigo-soft); border-color: var(--tone-indigo-line); }
+.board-tag.t-gray { color: var(--text-muted); background: #F1F5F9; border-color: #E2E8F0; }
+
+/* 卡片脚注链接 */
+.board-foot {
+  margin-top: auto;
+  padding: 10px 18px;
+  border-top: 1px solid #F1F5F9;
+  background: #FCFDFF;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-light);
+}
+
+.board-foot a {
+  color: var(--primary-color);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.board-foot a:hover {
+  text-decoration: underline;
+}
+
+/* 骨架屏 */
+.board-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.board-skeleton .sk-line {
+  height: 96px;
+  border-radius: var(--radius-lg);
+  background: linear-gradient(90deg, #F1F5F9 25%, #E9EEF5 37%, #F1F5F9 63%);
+  background-size: 400% 100%;
+  animation: bdSk 1.4s ease infinite;
+}
+
+@keyframes bdSk {
+  0% { background-position: 100% 50%; }
+  100% { background-position: 0 50%; }
+}
+
+/* 错误条 */
+.board-err {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--tone-red-soft);
+  border: 1px solid var(--tone-red-line);
+  color: #B91C1C;
+  font-size: 13px;
+}
+
+@media (max-width: 1360px) {
+  .board-page {
+    padding: 16px 16px 28px;
+  }
+  .board-hd .hd-title h2 {
+    font-size: 18px;
+  }
+}

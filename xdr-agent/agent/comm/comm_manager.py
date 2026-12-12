@@ -23,7 +23,7 @@ logger = logging.getLogger('xdr-agent')
 # 补传缓存会随进程退出一起消失。
 DB_PATH = os.path.join(get_base_path(), 'cache.db')
 
-AGENT_VERSION = '2.3.1'
+AGENT_VERSION = '2.3.2'
 AUTH_RETRY_INTERVAL = 60  # 401 重注册最小间隔（秒）
 FLUSH_BATCH_SIZE = 100    # 单轮补传上限，避免长时间占用网络
 

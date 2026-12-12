@@ -361,7 +361,10 @@
             <el-tab-pane label="网络流量" name="traffic">
               <div class="table-container-elite">
                 <div class="tab-header-actions mb-4 flex justify-between items-center">
-                  <span class="text-muted-sm">流量会话审计 (按连接时间回溯)</span>
+                  <div class="audit-title">
+                    <span class="at-main">流量会话审计</span>
+                    <span class="at-sub">按连接时间回溯 · 展示最近采集的会话样本</span>
+                  </div>
                   <el-date-picker
                     v-model="auditTimeRange"
                     type="datetimerange"
@@ -373,30 +376,84 @@
                     :disabled="isTimeMachineActive"
                   />
                 </div>
-                <el-table :data="paginatedTraffic" class="elite-table no-border-table">
-                  <el-table-column prop="timestamp" label="采集时间" width="200">
+
+                <div v-if="trafficRows.length" class="audit-strip">
+                  <div class="as-i">
+                    <span>会话样本</span>
+                    <b>{{ trafficRows.length }}</b>
+                  </div>
+                  <div class="as-i">
+                    <span>独立目标</span>
+                    <b>{{ trafficStats.targets }}</b>
+                  </div>
+                  <div class="as-i">
+                    <span>连接总数</span>
+                    <b>{{ trafficStats.total }}</b>
+                  </div>
+                  <div class="as-i wide">
+                    <span>主要协议</span>
+                    <b class="proto">
+                      <em v-for="p in trafficStats.protos" :key="p.name">{{ p.name }} {{ p.pct }}%</em>
+                    </b>
+                  </div>
+                  <div class="as-i">
+                    <span>最近采集</span>
+                    <b class="mono">{{ trafficStats.latest || '—' }}</b>
+                  </div>
+                </div>
+
+                <el-table :data="paginatedTraffic" class="elite-table no-border-table" v-if="trafficRows.length">
+                  <el-table-column prop="timestamp" label="采集时间" width="190">
                     <template #default="{ row }">
-                      {{ row.timestamp ? formatDateTime(row.timestamp) : '-' }}
+                      <span class="mono">{{ row.timestamp ? formatDateTime(row.timestamp) : '-' }}</span>
                     </template>
                   </el-table-column>
-                   <el-table-column prop="srcIp" label="源 IP" width="160" />
-                  <el-table-column prop="srcPort" label="源端口" width="100" />
-                  <el-table-column prop="dstIp" label="目的 IP" width="160" />
-                  <el-table-column prop="dstPort" label="目的端口" width="100" />
-                   <el-table-column prop="protocol" label="协议" width="100">
+                  <el-table-column label="源" min-width="170">
                     <template #default="{ row }">
-                      <el-tag size="small" :type="getProtocolType(row.protocol)">
+                      <span class="mono">{{ row.srcIp }}<span class="port" v-if="row.srcPort">:{{ row.srcPort }}</span></span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="目的" min-width="240">
+                    <template #default="{ row }">
+                      <span class="mono">{{ row.dstIp }}<span class="port">:{{ row.dstPort }}</span></span>
+                      <span class="svc-tag" v-if="portService(row.dstPort)">{{ portService(row.dstPort) }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="protocol" label="协议" width="110">
+                    <template #default="{ row }">
+                      <el-tag size="small" :type="getProtocolType(row.protocol)" effect="light">
                         {{ formatProtocol(row.protocol) }}
                       </el-tag>
                     </template>
                   </el-table-column>
-                  <el-table-column prop="count" label="连接计数" width="120" sortable />
+                  <el-table-column prop="sessions" label="会话数" width="110" sortable>
+                    <template #default="{ row }">
+                      <span class="sess-cell">{{ row.sessions ?? '—' }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="count" label="报文计数" width="130" sortable>
+                    <template #default="{ row }">
+                      <span class="count-cell">{{ row.count }}</span>
+                    </template>
+                  </el-table-column>
                 </el-table>
-                <div class="pagination-sub">
+
+                <!-- 空态：说清为什么没数据，而不是干瘪的"暂无" -->
+                <div v-else class="audit-empty">
+                  <el-icon class="ae-icon"><DataLine /></el-icon>
+                  <div class="ae-title">该时间范围没有流量会话</div>
+                  <ul class="ae-list">
+                    <li>流量审计依赖网卡混杂模式抓包：终端需安装 <b>Npcap</b> 且探针以管理员/SYSTEM 运行。</li>
+                    <li>Win7 产线不打包抓包依赖，只上报进程、端口、软件等资产项。</li>
+                    <li>若刚重装探针，首个采集周期（默认 60 秒）结束后才会有数据。</li>
+                  </ul>
+                </div>
+
+                <div class="pagination-sub" v-if="trafficRows.length">
                   <el-pagination
                     v-model:current-page="trafficPage"
                     v-model:page-size="pageSize"
-                    :total="details?.traffic?.length || 0"
+                    :total="trafficRows.length"
                     layout="total, prev, pager, next"
                     class="elite-pagination sm"
                   />
@@ -407,7 +464,13 @@
             <el-tab-pane label="DNS 解析审计" name="dns">
               <div class="table-container-elite">
                 <div class="tab-header-actions mb-4 flex justify-between items-center">
-                  <span class="text-muted-sm">终端外联域名追踪 (支持时间漫游)</span>
+                  <div class="audit-title">
+                    <span class="at-main">DNS 解析审计</span>
+                    <span class="at-sub">
+                      终端外联域名追踪 · 支持时间漫游
+                      <span v-if="!isTimeMachineActive" class="live-hint">每 3 秒自动刷新</span>
+                    </span>
+                  </div>
                   <el-date-picker
                     v-model="auditTimeRange"
                     type="datetimerange"
@@ -419,34 +482,66 @@
                     :disabled="isTimeMachineActive"
                   />
                 </div>
-                <div class="dns-timeline-container" style="max-height: 500px; overflow-y: auto; padding-top: 10px; padding-left: 5px;">
-                  <el-timeline v-if="paginatedDns.length > 0">
-                    <el-timeline-item
-                      v-for="(row, idx) in paginatedDns"
-                      :key="idx"
-                      :timestamp="row.timestamp ? formatDateTime(row.timestamp) : '-'"
-                      placement="top"
-                      :type="idx === 0 ? 'primary' : 'info'"
-                      :hollow="idx !== 0"
-                    >
-                      <el-card shadow="hover" class="dns-timeline-card border-none bg-gray-50/50">
-                        <div class="dns-query-item flex items-center">
-                          <el-icon class="mr-2 text-primary"><Connection /></el-icon>
-                          <span class="text-primary-bold text-sm font-mono tracking-wider">{{ row.querydnsname }}</span>
-                        </div>
-                      </el-card>
-                    </el-timeline-item>
-                  </el-timeline>
-                  <el-empty v-else description="暂无 DNS 请求记录" :image-size="80" />
+
+                <div class="dns-layout" v-if="dnsRows.length">
+                  <div class="dns-main">
+                    <div class="dns-timeline-container">
+                      <el-timeline>
+                        <el-timeline-item
+                          v-for="(row, idx) in paginatedDns"
+                          :key="idx"
+                          :timestamp="row.timestamp ? formatDateTime(row.timestamp) : '-'"
+                          placement="top"
+                          :type="idx === 0 ? 'primary' : 'info'"
+                          :hollow="idx !== 0"
+                        >
+                          <el-card shadow="hover" class="dns-timeline-card">
+                            <div class="dns-query-item">
+                              <el-icon class="dq-icon"><Connection /></el-icon>
+                              <span class="dq-name">{{ row.querydnsname }}</span>
+                              <span class="dq-flag" :class="domainFlag(row.querydnsname).tone">
+                                {{ domainFlag(row.querydnsname).label }}
+                              </span>
+                            </div>
+                          </el-card>
+                        </el-timeline-item>
+                      </el-timeline>
+                    </div>
+                    <div class="pagination-sub">
+                      <el-pagination
+                        v-model:current-page="dnsPage"
+                        v-model:page-size="pageSize"
+                        :total="dnsRows.length"
+                        layout="total, prev, pager, next"
+                        class="elite-pagination sm"
+                      />
+                    </div>
+                  </div>
+
+                  <aside class="dns-side">
+                    <div class="ds-title">
+                      高频域名
+                      <span>按解析次数</span>
+                    </div>
+                    <div v-for="d in topDomains" :key="d.name" class="ds-row">
+                      <span class="ds-name" :title="d.name">{{ d.name }}</span>
+                      <span class="ds-bar"><i :style="{ width: d.pct + '%' }"></i></span>
+                      <b>{{ d.count }}</b>
+                    </div>
+                    <div class="ds-foot">
+                      共 {{ dnsStats.unique }} 个域名 · 最近 {{ dnsStats.latest || '—' }}
+                    </div>
+                  </aside>
                 </div>
-                <div class="pagination-sub">
-                  <el-pagination
-                    v-model:current-page="dnsPage"
-                    v-model:page-size="pageSize"
-                    :total="details?.dnsQueries?.length || 0"
-                    layout="total, prev, pager, next"
-                    class="elite-pagination sm"
-                  />
+
+                <div v-else class="audit-empty">
+                  <el-icon class="ae-icon"><Connection /></el-icon>
+                  <div class="ae-title">该时间范围没有 DNS 解析记录</div>
+                  <ul class="ae-list">
+                    <li>DNS 审计来自网卡抓包（UDP/53），需安装 <b>Npcap</b> 且探针具备管理员权限。</li>
+                    <li>加密 DNS（DoH/DoT，走 443/853）不属于明文解析，抓不到查询名。</li>
+                    <li>可由「入侵排查」里的本地 DNS 缓存快照交叉核对，确认终端确实有外联行为。</li>
+                  </ul>
                 </div>
               </div>
             </el-tab-pane>
@@ -461,17 +556,29 @@
       <!-- Right Column: Sidebar Stats -->
       <el-col :span="6">
         <div class="bento-card sidebar-stat-card mb-4">
-          <h4 class="sidebar-title">Agent 活跃度</h4>
-          <div class="stat-main">
-            <span class="stat-value">99.8%</span>
-            <span class="stat-trend up">+0.2%</span>
+          <h4 class="sidebar-title">探针状态</h4>
+          <div class="probe-state">
+            <span class="ps-dot" :class="asset?.status === 'ONLINE' ? 'on' : 'off'"></span>
+            <b>{{ asset?.status === 'ONLINE' ? '在线' : '离线' }}</b>
+            <span class="ps-ver">v{{ asset?.agentVersion || '—' }}</span>
           </div>
-          <div class="stat-chart-mini">
-            <div class="bar-progress">
-              <div class="bar-fill" style="width: 100%"></div>
+          <div class="ps-rows">
+            <div class="ps-row">
+              <span>最近心跳</span>
+              <b>{{ agoText(asset?.lastHeartbeat) }}</b>
             </div>
-            <p class="stat-lbl-sm">本月累计运行时长: 720h</p>
+            <div class="ps-row">
+              <span>最近流量样例</span>
+              <b :class="{ mute: !trafficStats.latest }">{{ trafficStats.latest || '无' }}</b>
+            </div>
+            <div class="ps-row">
+              <span>最近 DNS 解析</span>
+              <b :class="{ mute: !dnsStats.latest }">{{ dnsStats.latest || '无' }}</b>
+            </div>
           </div>
+          <p class="ps-tip">
+            流量与 DNS 依赖网卡抓包（Npcap + 管理员权限）；取不到时不代表终端没有外联。
+          </p>
         </div>
         
         <div class="bento-card sidebar-stat-card">
@@ -503,12 +610,12 @@
 <script setup lang="ts">
 import { ref, onMounted, computed, watch, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { getAssetDetail, getAssetDetails, getAssetTimeline } from '@/api/asset'
+import { getAssetDetail, getAssetDetails, getAssetTimeline, getAssetEvents } from '@/api/asset'
 import { ElMessage } from 'element-plus'
 import { 
   Platform, Refresh, ArrowLeft, UserFilled,
   InfoFilled, Calendar, Connection, Monitor,
-  Search
+  Search, DataLine
 } from '@element-plus/icons-vue'
 import dayjs from 'dayjs'
 import IntrusionReport from './components/IntrusionReport.vue'
@@ -536,10 +643,13 @@ const trafficPage = ref(1)
 const dnsPage = ref(1)
 const auditTimeRange = ref<any>([])
 
+/** 流量 / DNS 原始行：优先详情接口，时间漫游时由快照数据填充 */
+const trafficRows = computed<any[]>(() => details.value?.traffic || [])
+const dnsRows = computed<any[]>(() => details.value?.dnsQueries || [])
+
 const paginatedDns = computed(() => {
-  if (!details.value?.dnsQueries) return []
   const start = (dnsPage.value - 1) * pageSize.value
-  return details.value.dnsQueries.slice(start, start + pageSize.value)
+  return dnsRows.value.slice(start, start + pageSize.value)
 })
 
 const paginatedProcesses = computed(() => {
@@ -573,10 +683,97 @@ const paginatedLogins = computed(() => {
 })
 
 const paginatedTraffic = computed(() => {
-  if (!details.value?.traffic) return []
   const start = (trafficPage.value - 1) * pageSize.value
-  return details.value.traffic.slice(start, start + pageSize.value)
+  return trafficRows.value.slice(start, start + pageSize.value)
 })
+
+/* ---------------- 流量 / DNS 汇总 ---------------- */
+
+const trafficStats = computed(() => {
+  const rows = trafficRows.value
+  const targets = new Set<string>()
+  const protos = new Map<string, number>()
+  let total = 0
+  let latest = ''
+  rows.forEach((r) => {
+    if (r.dstIp) targets.add(String(r.dstIp))
+    const p = formatProtocol(r.protocol)
+    protos.set(p, (protos.get(p) || 0) + (Number(r.count) || 0))
+    total += Number(r.count) || 0
+    if (r.timestamp && String(r.timestamp) > latest) latest = String(r.timestamp)
+  })
+  const protoList = Array.from(protos.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([name, cnt]) => ({ name, pct: total ? Math.round((cnt * 100) / total) : 0 }))
+  return {
+    targets: targets.size,
+    total,
+    protos: protoList,
+    latest: latest ? formatDateTime(latest) : ''
+  }
+})
+
+const dnsStats = computed(() => {
+  const rows = dnsRows.value
+  const names = new Set<string>()
+  let latest = ''
+  rows.forEach((r) => {
+    if (r.querydnsname) names.add(String(r.querydnsname))
+    if (r.timestamp && String(r.timestamp) > latest) latest = String(r.timestamp)
+  })
+  return { unique: names.size, latest: latest ? formatDateTime(latest) : '' }
+})
+
+const topDomains = computed(() => {
+  const map = new Map<string, number>()
+  dnsRows.value.forEach((r) => {
+    const n = String(r.querydnsname || '').trim()
+    if (!n) return
+    map.set(n, (map.get(n) || 0) + 1)
+  })
+  const list = Array.from(map.entries()).sort((a, b) => b[1] - a[1]).slice(0, 8)
+  const max = list.length ? list[0]![1] : 0
+  return list.map(([name, count]) => ({
+    name,
+    count,
+    pct: max ? Math.max(8, Math.round((count * 100) / max)) : 0
+  }))
+})
+
+/** 常见端口 → 服务名，避免审计表里只有一串数字 */
+const PORT_SERVICE: Record<string, string> = {
+  '20': 'FTP-DATA', '21': 'FTP', '22': 'SSH', '23': 'Telnet', '25': 'SMTP',
+  '53': 'DNS', '67': 'DHCP', '68': 'DHCP', '80': 'HTTP', '110': 'POP3',
+  '123': 'NTP', '135': 'RPC', '137': 'NetBIOS', '139': 'NetBIOS', '143': 'IMAP',
+  '161': 'SNMP', '389': 'LDAP', '443': 'HTTPS', '445': 'SMB', '465': 'SMTPS',
+  '587': 'SMTP', '636': 'LDAPS', '853': 'DoT', '993': 'IMAPS', '995': 'POP3S',
+  '1433': 'MSSQL', '1521': 'Oracle', '3306': 'MySQL', '3389': 'RDP',
+  '5432': 'PostgreSQL', '6379': 'Redis', '8080': 'HTTP-Alt', '8443': 'HTTPS-Alt',
+  '9200': 'Elasticsearch', '27017': 'MongoDB'
+}
+
+function portService(port: any) {
+  const key = String(port ?? '')
+  return PORT_SERVICE[key] || ''
+}
+
+/**
+ * 域名粗分类：只做"能不能一眼看出这是谁"的提示，
+ * 不做拦截判定（判定必须靠规则/情报，不能靠后缀猜）。
+ */
+function domainFlag(name: string) {
+  const n = String(name || '').toLowerCase()
+  if (/\.(top|xyz|cc|tk|pw|buzz|icu|cyou)$/.test(n)) return { label: '可疑后缀', tone: 'warn' }
+  if (/(microsoft|windows|office|azure|bing|msn)\./.test(n)) return { label: '微软', tone: 'know' }
+  if (/(apple|icloud)\./.test(n)) return { label: 'Apple', tone: 'know' }
+  if (/(google|gstatic|googleapis|youtube)\./.test(n)) return { label: 'Google', tone: 'know' }
+  if (/(tencent|qq|weixin|wechat|gtimg)\./.test(n)) return { label: '腾讯', tone: 'know' }
+  if (/(aliyun|alibaba|alicdn|taobao)\./.test(n)) return { label: '阿里', tone: 'know' }
+  if (/(baidu|bdstatic)\./.test(n)) return { label: '百度', tone: 'know' }
+  if (/(doubao|volces|byteimg|bytedance|feishu)\./.test(n)) return { label: '字节', tone: 'know' }
+  return { label: '未知', tone: 'mute' }
+}
 
 onMounted(() => fetchData())
 
@@ -586,12 +783,17 @@ watch(activeTab, (newTab) => {
   if (newTab === 'dns' && !isTimeMachineActive.value) {
     if (!dnsRefreshTimer) {
       dnsRefreshTimer = setInterval(() => {
-        if (!isTimeMachineActive.value) {
-          // 只静默刷新 DNS 数据流，避免整页跳跃
-          getAssetDetails(agentId, '', '').then(res => {
-            details.value = res.data
-          }).catch(() => {})
-        }
+        if (isTimeMachineActive.value) return
+        // 只取 DNS 单类最近 100 条。
+        // 原来是每 3 秒拉一次 /details（六次查询 + 两次远程调用，实测 7.5s），
+        // 请求永远叠着上一个没跑完的，页面看着像"一直没数据"。
+        getAssetEvents(agentId, 'DNS', 100)
+          .then((res: any) => {
+            if (!details.value) return
+            // 就地替换 DNS 列表，其余字段保持不动，避免整页闪烁
+            details.value = { ...details.value, dnsQueries: res.data || [] }
+          })
+          .catch(() => {})
       }, 3000)
     }
   } else {
@@ -743,6 +945,21 @@ function formatDateTime(val: string) {
   // dayjs(undefined) 会返回"当前时间"，会让缺失心跳的资产显示成刚刚在线
   if (!val) return ''
   return dayjs(val).format('YYYY-MM-DD HH:mm:ss')
+}
+
+/** 相对时间：心跳这类"多久以前"比绝对时间更有判断价值 */
+function agoText(val: string) {
+  if (!val) return '无记录'
+  const diff = Date.now() - dayjs(val).valueOf()
+  if (Number.isNaN(diff)) return '无记录'
+  if (diff < 0) return '刚刚'
+  const min = Math.floor(diff / 60000)
+  if (min < 1) return '刚刚'
+  if (min < 60) return `${min} 分钟前`
+  const hour = Math.floor(min / 60)
+  if (hour < 24) return `${hour} 小时前`
+  const day = Math.floor(hour / 24)
+  return `${day} 天前`
 }
 
 function formatBytes(bytes: number) {
@@ -1301,5 +1518,416 @@ function shortId(id?: string) {
 .slide-down-enter-from, .slide-down-leave-to {
   opacity: 0;
   transform: translateY(-20px);
+}
+
+/* ==========================================================================
+   流量 / DNS 审计
+   原来两个标签页只有一个裸表格和一个时间轴：没有汇总、没有空态原因，
+   数据没上来时用户只会看到一片空白。这里补齐"先给结论、再给明细、空态讲原因"。
+   ========================================================================== */
+.audit-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.at-main {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.at-sub {
+  font-size: 11.5px;
+  color: var(--text-light);
+}
+
+.live-hint {
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--tone-green-soft);
+  border: 1px solid var(--tone-green-line);
+  color: #047857;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.audit-strip {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: #F8FAFC;
+  border: 1px solid #EEF2F7;
+}
+
+.as-i {
+  min-width: 92px;
+  padding-right: 14px;
+  border-right: 1px solid #E8EDF4;
+}
+
+.as-i:last-child {
+  border-right: none;
+  padding-right: 0;
+}
+
+.as-i.wide {
+  flex: 1;
+  min-width: 180px;
+}
+
+.as-i span {
+  display: block;
+  font-size: 11px;
+  color: var(--text-light);
+  margin-bottom: 3px;
+}
+
+.as-i b {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.as-i b.mono {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.as-i b.proto {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.as-i b.proto em {
+  font-style: normal;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: #EEF2FF;
+  color: #4338CA;
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  letter-spacing: -0.01em;
+}
+
+.port {
+  color: var(--text-light);
+  font-weight: 500;
+}
+
+.svc-tag {
+  margin-left: 8px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: #F1F5F9;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+
+.count-cell {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.sess-cell {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+/* 探针状态卡：把原来写死的“99.8% 活跃度”换成可核对的心跳与采集事实 */
+.probe-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.ps-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #94A3B8;
+}
+
+.ps-dot.on {
+  background: #10B981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
+}
+
+.probe-state b {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.ps-ver {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: #F1F5F9;
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+
+.ps-rows {
+  border-top: 1px dashed #E2E8F0;
+  padding-top: 8px;
+}
+
+.ps-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.ps-row b {
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.ps-row b.mute {
+  color: var(--text-light);
+  font-weight: 500;
+}
+
+.ps-tip {
+  margin: 8px 0 0;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--text-light);
+}
+
+/* 空态 */
+.audit-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: left;
+  padding: 36px 24px 40px;
+}
+
+.ae-icon {
+  font-size: 30px;
+  color: #CBD5E1;
+  margin-bottom: 12px;
+}
+
+.ae-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  margin-bottom: 10px;
+}
+
+.ae-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-width: 620px;
+}
+
+.ae-list li {
+  position: relative;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--text-muted);
+}
+
+.ae-list li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 9px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #CBD5E1;
+}
+
+.ae-list b {
+  color: var(--text-secondary);
+  font-weight: 700;
+}
+
+/* DNS：左时间轴 + 右高频域名 */
+.dns-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 16px;
+  align-items: start;
+}
+
+.dns-main {
+  min-width: 0;
+}
+
+.dns-timeline-container {
+  max-height: 460px;
+  overflow-y: auto;
+  padding: 4px 6px 0 2px;
+}
+
+.dns-timeline-card {
+  border: 1px solid #EEF2F7 !important;
+  border-radius: 10px !important;
+  box-shadow: none !important;
+  background: #FCFDFF !important;
+}
+
+.dns-timeline-card :deep(.el-card__body) {
+  padding: 8px 12px;
+}
+
+.dns-query-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dq-icon {
+  color: var(--primary-color);
+  flex-shrink: 0;
+}
+
+.dq-name {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dq-flag {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+}
+
+.dq-flag.know {
+  color: #4338CA;
+  background: var(--tone-indigo-soft);
+  border-color: var(--tone-indigo-line);
+}
+
+.dq-flag.warn {
+  color: #B45309;
+  background: var(--tone-amber-soft);
+  border-color: var(--tone-amber-line);
+}
+
+.dq-flag.mute {
+  color: var(--text-light);
+  background: #F8FAFC;
+  border-color: #E9EEF5;
+}
+
+.dns-side {
+  padding: 12px 14px 10px;
+  border-radius: var(--radius-md);
+  background: #F8FAFC;
+  border: 1px solid #EEF2F7;
+}
+
+.ds-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 10px;
+}
+
+.ds-title span {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-light);
+}
+
+.ds-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 42px 26px;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+}
+
+.ds-name {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ds-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: #E8EDF4;
+  overflow: hidden;
+}
+
+.ds-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #A5B4FC, #4F46E5);
+}
+
+.ds-row b {
+  font-size: 11.5px;
+  color: var(--text-primary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.ds-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed #E2E8F0;
+  font-size: 10.5px;
+  color: var(--text-light);
+}
+
+@media (max-width: 1200px) {
+  .dns-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dns-side {
+    display: none;
+  }
 }
 </style>

@@ -12,6 +12,14 @@ export function getAssetDetails(agentId: string, startTime?: string, endTime?: s
     return request.get(`/assets/${agentId}/details`, { params: { startTime, endTime } })
 }
 
+/**
+ * 单类型最近事件（流量 / DNS 标签页轮询专用）
+ * 只查一类、只回最近 N 条：DNS 标签页每 3 秒调一次，不能拉全量详情
+ */
+export function getAssetEvents(agentId: string, type: 'TRAFFIC' | 'DNS' | 'USB' | 'LOGIN', limit = 100) {
+    return request.get(`/assets/${agentId}/events`, { params: { type, limit } })
+}
+
 export function getTopology() {
     return request.get('/assets/topology')
 }

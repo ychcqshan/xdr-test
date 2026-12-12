@@ -2,6 +2,8 @@ package com.xdr.asset.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.xdr.asset.model.HostAssetRecord;
+import org.apache.ibatis.annotations.Delete;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -30,5 +32,29 @@ public interface HostAssetRecordMapper extends BaseMapper<HostAssetRecord> {
 
         @Update("DELETE FROM host_asset_record WHERE status = 'INACTIVE' AND last_updated < #{threshold}")
         int deleteInactiveBefore(@Param("threshold") LocalDateTime threshold);
+
+        /**
+         * 追加型事件（TRAFFIC / DNS）批量写。
+         *
+         * 为什么需要：一次采集上报就有几百条会话，原先逐条 select + insert/update，
+         * 550 条要 1100 次往返，探针 15s 超时后重试、缓存、丢数据，页面上就是"没有数据"。
+         * 这里靠 (agent_id, asset_type, asset_fingerprint) 唯一键 + INSERT IGNORE 做幂等：
+         * 重传同一条直接被忽略，一次往返写 200 条。
+         */
+        @Insert("<script>" +
+                        "INSERT IGNORE INTO host_asset_record " +
+                        "(id, agent_id, asset_type, asset_fingerprint, asset_data, status, first_seen, last_updated, deleted, created_at, updated_at) VALUES " +
+                        "<foreach collection='rows' item='r' separator=','>" +
+                        "(#{r.id}, #{r.agentId}, #{r.assetType}, #{r.assetFingerprint}, #{r.assetData}, #{r.status}, #{r.firstSeen}, #{r.lastUpdated}, 0, #{r.firstSeen}, #{r.lastUpdated})" +
+                        "</foreach>" +
+                        "</script>")
+        int batchInsertIgnore(@Param("rows") List<HostAssetRecord> rows);
+
+        /**
+         * 追加型事件的保留期清理：一次最多删 limit 行，由调用方循环，避免长事务锁表。
+         */
+        @Delete("DELETE FROM host_asset_record WHERE asset_type IN ('TRAFFIC', 'DNS') " +
+                        "AND last_updated < #{threshold} LIMIT #{limit}")
+        int purgeExpiredEvents(@Param("threshold") LocalDateTime threshold, @Param("limit") int limit);
 
 }
