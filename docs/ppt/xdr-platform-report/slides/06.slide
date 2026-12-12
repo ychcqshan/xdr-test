@@ -1,0 +1,69 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>管理视图：先回答「投多少、归谁管、达没达标」</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>/board/manage</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 22, gap: 20 }}>
+        <Box style={{ flex: 1, flexDirection: 'column', gap: 14 }}>
+            {[
+                {
+                    n: '01', t: '要不要管：态势结论 + 五项 KPI',
+                    d: '终端总数、高危数、30 天告警趋势、达标率、处置时长，一屏给结论句。',
+                    s: '已就绪', tone: 'ok',
+                },
+                {
+                    n: '02', t: '归谁管：部门风险排名',
+                    d: '按部门聚合高危与告警；department 为空的终端单列「未登记部门」。',
+                    s: '口径缺口', tone: 'gap',
+                },
+                {
+                    n: '03', t: '达没达标：合规与处置效能',
+                    d: '合规全是 WARNING 时不算达标率；无处置记录时 MTTR 显示破折号。',
+                    s: '待补数据', tone: 'gap',
+                },
+            ].map((r, i) => (
+                <Box key={i} style={{ flexDirection: 'row', gap: 16, background: '#F5F7FA', borderRadius: 8, padding: 16, borderLeft: '3px solid #234B80', alignItems: 'flex-start' }}>
+                    <Text style={{ fontSize: 26, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold', width: 42 }}>{r.n}</Text>
+                    <Box style={{ flex: 1, flexDirection: 'column' }}>
+                        <Text style={{ fontSize: 19, color: '#26282E', fontWeight: 'bold' }}>{r.t}</Text>
+                        <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.65, marginTop: 6 }}>{r.d}</Text>
+                    </Box>
+                    <Box style={{ background: r.tone === 'ok' ? '#DDE5EF' : '#E8E2D6', borderRadius: 4, paddingLeft: 10, paddingRight: 10, paddingTop: 5, paddingBottom: 5 }}>
+                        <Text style={{ fontSize: 12, color: r.tone === 'ok' ? '#234B80' : '#6B4E1F' }}>{r.s}</Text>
+                    </Box>
+                </Box>
+            ))}
+            <Box style={{ marginTop: 4, height: 50, background: '#EDF1F6', borderLeft: '4px solid #1A3358', flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 18 }}>
+                <Text style={{ fontSize: 17, color: '#26282E' }}>
+                    看板的可信度不看数字填得多满，看<span style={{ fontWeight: 'bold', color: '#1A3358' }}>缺口写没写清楚</span>。
+                </Text>
+            </Box>
+        </Box>
+
+        <Box style={{ width: 314, flexDirection: 'column', gap: 12 }}>
+            <Box style={{ background: '#234B80', borderRadius: 8, padding: 16 }}>
+                <Text style={{ fontSize: 12, color: '#C9D6E6', letterSpacing: 2 }}>这一版的取舍</Text>
+                <Text style={{ fontSize: 17, color: '#FFFFFF', fontWeight: 'bold', marginTop: 8, lineHeight: 1.5 }}>缺数据就写原因，不写 0</Text>
+                <Text style={{ fontSize: 13, color: '#C9D6E6', marginTop: 8, lineHeight: 1.65 }}>
+                    最容易被问住的是「这个 0 是真没有，还是没算出来」。每个区块都带状态：正常、空、缺口。
+                </Text>
+            </Box>
+            {[
+                { k: '部门字段', v: '多为「-」「无」等占位，已统一归到未登记部门' },
+                { k: '不达标项', v: '按「标准 + 检查项」去重，不重复刷屏' },
+                { k: '重点事件', v: '按严重度与影响面排序，最多 6 条' },
+            ].map((x, i) => (
+                <Box key={i} style={{ flexDirection: 'column', paddingLeft: 12, borderLeft: '2px solid #D3DBE5' }}>
+                    <Text style={{ fontSize: 13, color: '#234B80', fontWeight: 'bold' }}>{x.k}</Text>
+                    <Text style={{ fontSize: 13, color: '#6B7280', marginTop: 4, lineHeight: 1.55 }}>{x.v}</Text>
+                </Box>
+            ))}
+        </Box>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.10.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>06 / 12</Text>
+    </Box>
+</Slide>

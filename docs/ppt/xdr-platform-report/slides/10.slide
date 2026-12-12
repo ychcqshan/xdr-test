@@ -1,0 +1,67 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>204 项自测通过，问答单轮 0.2 秒</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>2026-12-11 构建产物验收</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 20, gap: 28 }}>
+        <Box style={{ width: 560, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 14, color: '#26282E', fontWeight: 'bold' }}>五条链路，自测项数</Text>
+            <Chart
+                style={{ width: 560, height: 280 }}
+                chartType='barChart'
+                grouping='clustered'
+                showLegend={false}
+                showDataLabels={true}
+                title=''
+                colors={['#234B80']}
+                axisColor='#6B7280'
+                dataLabelColor='#26282E'
+                data={[
+                    ['链路', '用例数'],
+                    ['问答接口', 44],
+                    ['问答回归', 48],
+                    ['配置页 UI', 24],
+                    ['看板 UI', 43],
+                    ['问答页 UI', 45],
+                ]}
+            />
+            <Text style={{ fontSize: 13, color: '#6B7280', lineHeight: 1.6 }}>合计 204 项，失败 0；每套脚本可重复执行，不依赖人工点选。</Text>
+        </Box>
+
+        <Box style={{ flex: 1, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 14, color: '#26282E', fontWeight: 'bold' }}>接口实测耗时（毫秒）</Text>
+            <Chart
+                style={{ width: 560, height: 280 }}
+                chartType='barChart'
+                barDirection='bar'
+                grouping='clustered'
+                showLegend={false}
+                showDataLabels={true}
+                title=''
+                colors={['#4A73A8']}
+                axisColor='#6B7280'
+                dataLabelColor='#26282E'
+                data={[
+                    ['接口', '耗时'],
+                    ['看板 运营', 254],
+                    ['看板 管理', 137],
+                    ['问答 管理视角', 192],
+                    ['问答 绑定终端', 1406],
+                ]}
+            />
+            <Text style={{ fontSize: 13, color: '#6B7280', lineHeight: 1.6 }}>绑定终端的 1.4 秒来自单机明细查询，属预期；管理视角为全网聚合。</Text>
+        </Box>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 50, height: 50, background: '#EDF1F6', borderLeft: '4px solid #1A3358', flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 18 }}>
+        <Text style={{ fontSize: 17, color: '#26282E' }}>
+            资产聚合补一个覆盖索引，单机问答从 <span style={{ fontWeight: 'bold', color: '#1A3358' }}>2.5 秒降到 0.1 秒</span>——多数慢查询是索引问题，不是代码问题。
+        </Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>数据来源：本地构建产物 + 真实库环境</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>10 / 12</Text>
+    </Box>
+</Slide>

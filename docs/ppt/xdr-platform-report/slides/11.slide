@@ -1,0 +1,60 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>四个缺口：三个这周能补，一个要等下阶段</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>缺口与动作</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 20, paddingBottom: 8, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 13, color: '#6B7280', width: 400 }}>缺口</Text>
+        <Text style={{ fontSize: 13, color: '#6B7280', flex: 1 }}>要做的动作</Text>
+        <Text style={{ fontSize: 13, color: '#6B7280', width: 210 }}>时点 / 影响</Text>
+        <Box style={{ width: 60 }} />
+    </Box>
+
+    <Box style={{ flexDirection: 'column' }}>
+        {[
+            {
+                p: 'P1', q: '部门与责任人字段多为空或占位',
+                a: '页面加补录引导，另提供批量 SQL 模板，按主机名回填部门与责任人',
+                r: '本周可补；补完排名才完整', tone: '#234B80',
+            },
+            {
+                p: 'P1', q: 'Win7 探针缺 3 项采集能力',
+                a: '按缺口清单补采集器，随下一版探针包发布，老机器无需重装',
+                r: '约 2.5 人日；影响 Win7 存量机', tone: '#234B80',
+            },
+            {
+                p: 'P2', q: '大模型尚未对接真实 API',
+                a: '配置页与调用层已就绪，拿到地址、密钥、模型名后做连通测试与实测',
+                r: '等接口提供；当天可验证', tone: '#4A73A8',
+            },
+            {
+                p: 'P3', q: 'Agent 自保护与国产化适配未做',
+                a: '纳入 P2 阶段：进程守护、防卸载、国产操作系统与芯片兼容验证',
+                r: '下阶段排期；不含在本版', tone: '#6B7280',
+            },
+        ].map((r, i) => (
+            <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', paddingTop: 14, paddingBottom: 14, borderBottom: '1px solid #D3DBE5' }}>
+                <Box style={{ width: 400, flexDirection: 'row', gap: 10, alignItems: 'center' }}>
+                    <Box style={{ background: r.tone, borderRadius: 3, paddingLeft: 7, paddingRight: 7, paddingTop: 2, paddingBottom: 2 }}>
+                        <Text style={{ fontSize: 11, color: '#FFFFFF', fontFamily: 'Arial', fontWeight: 'bold' }}>{r.p}</Text>
+                    </Box>
+                    <Text style={{ fontSize: 16, color: '#26282E', fontWeight: 'bold', flex: 1 }}>{r.q}</Text>
+                </Box>
+                <Text style={{ fontSize: 14, color: '#40444C', flex: 1, lineHeight: 1.6, paddingRight: 20 }}>{r.a}</Text>
+                <Text style={{ fontSize: 14, color: '#6B7280', width: 210, lineHeight: 1.5 }}>{r.r}</Text>
+            </Box>
+        ))}
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 50, height: 50, background: '#1A3358', flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 18 }}>
+        <Text style={{ fontSize: 17, color: '#FFFFFF' }}>
+            需要配合的一件事：提供一台可联网的终端用于真实模型联调，以及部门与责任人的登记口径。
+        </Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>P1 本周内 · P2 需外部输入 · P3 下阶段</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>11 / 12</Text>
+    </Box>
+</Slide>

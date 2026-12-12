@@ -1,0 +1,52 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>平台已经跑通「看见 → 判断 → 建议」三段</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>v2.10.0 全量自测</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 24, height: 104 }}>
+        {[
+            { n: '9', u: '个', t: '后端微服务', s: '端口 8001–8008 + 网关' },
+            { n: '12', u: '个', t: '功能页面', s: '含两块新看板' },
+            { n: '204', u: '项', t: '自测用例', s: '五条链路全绿' },
+            { n: '2', u: '种', t: '使用视角', s: '管理 / 运营' },
+        ].map((k, i) => (
+            <Box key={i} style={{ flex: 1, flexDirection: 'column', paddingLeft: i === 0 ? 0 : 24, borderLeft: i === 0 ? 'none' : '1px solid #D3DBE5' }}>
+                <Box style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 4 }}>
+                    <Text style={{ fontSize: 42, color: '#234B80', fontFamily: 'Arial', fontWeight: 'bold', lineHeight: 1 }}>{k.n}</Text>
+                    <Text style={{ fontSize: 15, color: '#4A73A8', marginBottom: 4 }}>{k.u}</Text>
+                </Box>
+                <Text style={{ fontSize: 16, color: '#26282E', marginTop: 8, fontWeight: 'bold' }}>{k.t}</Text>
+                <Text style={{ fontSize: 13, color: '#6B7280', marginTop: 4 }}>{k.s}</Text>
+            </Box>
+        ))}
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 30, gap: 24, height: 300 }}>
+        {[
+            { n: '01', t: '看见', d: '十二个页面覆盖资产、告警、基线、合规、策略与探针分发；一台终端的端口、软件、登录都能查到入库时间。', k: '12 个页面' },
+            { n: '02', t: '判断', d: '两块看板共用同一批只读接口，管理视角看投入与归属，运营视角看处置顺序，说法不同、数字同源。', k: '2 块看板 · 5 个角色' },
+            { n: '03', t: '建议', d: '问答先用规则引擎查数并装配结论，模型只在此基础上改措辞；每个数字都能回到某一次查询。', k: '7 个只读 Skill' },
+        ].map((b, i) => (
+            <Box key={i} style={{ flex: 1, background: i === 1 ? '#234B80' : '#EDF1F6', borderRadius: 10, padding: 26, flexDirection: 'column', justifyContent: 'space-between' }}>
+                <Box style={{ flexDirection: 'column' }}>
+                    <Text style={{ fontSize: 14, color: i === 1 ? '#C9D6E6' : '#4A73A8', fontFamily: 'Arial', letterSpacing: 2 }}>{b.n}</Text>
+                    <Text style={{ fontSize: 28, color: i === 1 ? '#FFFFFF' : '#26282E', fontWeight: 'bold', marginTop: 12, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>{b.t}</Text>
+                    <Text style={{ fontSize: 17, color: i === 1 ? '#E4EBF4' : '#40444C', lineHeight: 1.75, marginTop: 14 }}>{b.d}</Text>
+                </Box>
+                <Text style={{ fontSize: 14, color: i === 1 ? '#C9D6E6' : '#234B80', fontWeight: 'bold' }}>{b.k}</Text>
+            </Box>
+        ))}
+    </Box>
+
+    <Box style={{ marginTop: 24, height: 52, background: '#EDF1F6', borderLeft: '4px solid #1A3358', flexDirection: 'row', alignItems: 'center', paddingLeft: 20, paddingRight: 20 }}>
+        <Text style={{ fontSize: 19, color: '#26282E' }}>
+            能力已经齐了，接下来比的不是功能多少，而是<span style={{ fontWeight: 'bold', color: '#1A3358' }}>数据填得全不全、告警处置得快不快</span>。
+        </Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.10.0</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>03 / 12</Text>
+    </Box>
+</Slide>

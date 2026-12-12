@@ -1,0 +1,37 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', position: 'relative', padding: 0, fontFamily: '腾讯体 W3, Microsoft YaHei', overflow: 'hidden' }}>
+    <Box style={{ position: 'absolute', right: 0, top: 0, width: 430, height: 720, background: '#234B80' }} />
+    <Box style={{ position: 'absolute', right: 430, top: 0, width: 6, height: 720, background: '#1A3358' }} />
+
+    <Box style={{ position: 'absolute', left: 60, top: 132, width: 700, flexDirection: 'column' }}>
+        <Text style={{ fontSize: 18, color: '#4A73A8', letterSpacing: 4, fontWeight: 'bold' }}>XDR 轻量化终端安全检测系统</Text>
+        <Text style={{ fontSize: 58, color: '#26282E', fontWeight: 'bold', lineHeight: 1.22, marginTop: 26, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>
+            从能看见，到能判断
+        </Text>
+        <Text style={{ fontSize: 30, color: '#4A73A8', marginTop: 16, lineHeight: 1.4 }}>
+            两种视角的看板，加一层可用的大模型
+        </Text>
+        <Box style={{ width: 96, height: 3, background: '#234B80', marginTop: 34 }} />
+        <Text style={{ fontSize: 17, color: '#6B7280', marginTop: 26, lineHeight: 1.7 }}>
+            阶段汇报 ｜ 版本 v2.10.0 ｜ 2026 年 12 月 11 日
+            <br />
+            安全研发组 · 端-管-云一体化终端检测
+        </Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', right: 0, top: 0, width: 430, height: 720, flexDirection: 'column', justifyContent: 'center', paddingLeft: 56, paddingRight: 48, gap: 34 }}>
+        <Box style={{ flexDirection: 'column' }}>
+            <Text style={{ fontSize: 60, color: '#FFFFFF', fontFamily: 'Arial', fontWeight: 'bold', lineHeight: 1 }}>9</Text>
+            <Text style={{ fontSize: 16, color: '#C9D6E6', marginTop: 10 }}>后端微服务，各自独立库</Text>
+        </Box>
+        <Box style={{ width: 60, height: 1, background: '#4A73A8' }} />
+        <Box style={{ flexDirection: 'column' }}>
+            <Text style={{ fontSize: 60, color: '#FFFFFF', fontFamily: 'Arial', fontWeight: 'bold', lineHeight: 1 }}>12</Text>
+            <Text style={{ fontSize: 16, color: '#C9D6E6', marginTop: 10 }}>功能页面，含两块新看板</Text>
+        </Box>
+        <Box style={{ width: 60, height: 1, background: '#4A73A8' }} />
+        <Box style={{ flexDirection: 'column' }}>
+            <Text style={{ fontSize: 60, color: '#FFFFFF', fontFamily: 'Arial', fontWeight: 'bold', lineHeight: 1 }}>204</Text>
+            <Text style={{ fontSize: 16, color: '#C9D6E6', marginTop: 10 }}>项自测用例，当前全绿</Text>
+        </Box>
+    </Box>
+</Slide>
