@@ -46,8 +46,16 @@ EXTRA_FILES = [
 
 
 def build_config_text(server_url):
-    """以源码配置为模板，清空身份、写入服务端地址，防止把本机 agent_id 带进分发包"""
-    path = os.path.join(BASE_DIR, 'config.yaml')
+    """生成分发包内的 config.yaml
+
+    优先用 packaging/config.template.yaml（带逐项注释的下发模板），而不是源码树里的
+    config.yaml：后者是运行态文件，会被 Agent 回写、也容易被 yaml.dump 冲掉注释，
+    直接拿来分发会让终端使用者看不懂 comm.proxy / trust_env 这些关键开关。
+    无论用哪份模板，都会清空身份、写入服务端地址，防止把本机 agent_id 带出去。
+    """
+    path = os.path.join(PKG_DIR, 'config.template.yaml')
+    if not os.path.exists(path):
+        path = os.path.join(BASE_DIR, 'config.yaml')
     with open(path, 'r', encoding='utf-8') as f:
         text = f.read()
 
@@ -125,6 +133,9 @@ def main():
             print('[!] 跳过不存在的目录: %s' % target_dir)
             continue
         dst = os.path.join(target_dir, zip_name)
+        if os.path.abspath(dst) == os.path.abspath(out):
+            # 产物目录本身就是目标目录（win10 产线默认在 dist/），复制等于自己拷自己
+            continue
         shutil.copy2(out, dst)
         print('[+] 已复制到 %s' % dst)
 

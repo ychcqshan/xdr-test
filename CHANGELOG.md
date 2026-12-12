@@ -2,6 +2,36 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.12.1（2026-12-12）健壮性加固：探针坏库自愈、网关 Redis 降级、异常分类
+
+本轮做可靠性测试时抓出四处会导致"整机不可用"的问题，均已修复并加了可复跑的测试脚本。
+新增 `scripts/agent_resilience_test.py`（探针 20 项）、`scripts/server_resilience_test.py`（服务端 27 项，
+含停 Redis / 停 MySQL / 停单服务三组故障注入）、`scripts/server_backup.sh` 与 `server_restore.sh`。
+
+**探针 2.3.1**
+
+- `cache.db` 被断电写坏、磁盘写满截断或杀软隔离后，原来 `sqlite3.connect` 直接抛
+  `DatabaseError: file is not a database`，探针启动即退出且每次重启都退出，现场表现是"装上没反应"。
+  改为备份坏库为 `cache.db.corrupt-<时间戳>` 后重建，只丢补传队列，探针继续工作。
+- 缓存写入（磁盘满 / 库被锁超时）原本会把异常抛回检测线程，丢一条事件变成丢一个检测线程；
+  改为吞异常记错误日志。
+- 分发包 `config.yaml` 恢复逐项注释（v2.10.0 回写配置时被 `yaml.dump` 冲掉，只剩 758 字节裸配置）；
+  打包脚本优先取 `packaging/config.template.yaml`，不再拿运行态配置当模板。
+- `build_release.py` 修 `--copy-to` 指向产物目录自身时的 `SameFileError`。
+
+**网关**
+
+- Redis 掉线时黑名单校验 `hasKey` 会挂到 Lettuce 命令超时，所有业务接口一起转圈（实测 15s 客户端超时），
+  并发一上来网关线程与连接被占满，健康服务也全部不可用。现加 800ms 硬超时，超时按"未拉黑"放行：
+  JWT 签名仍强校验，仅"登出立即失效"在 Redis 恢复前暂降级。实测掉线期间接口 0.84s 返回 200、
+  并发 10 个全成功，Redis 恢复后登出令牌立刻 401。
+- `application.yml` 显式设置 Redis `timeout` / `connect-timeout` 800ms 与主机端口环境变量。
+
+**全局异常处理（common）**
+
+- 畸形 JSON、错误 Content-Type、不存在的接口路径原先都落到兜底 `Exception → 500`，
+  监控上看是服务故障、实际是调用方写错。现分别归为 400 / 415 / 404，不再泄露堆栈类名。
+
 ## v2.12.0（2026-12-12）告警详情说人话：从"一段 JSON"到"哪里不对、凭什么判定"
 
 用户反馈两条：基线偏差告警详情里看不到差异，只有 JSON；其它告警也只看到一句"检测到 N 项偏差"，

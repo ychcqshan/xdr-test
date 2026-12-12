@@ -91,3 +91,6 @@ docs/ppt/**/.cache/
 
 # Archify 架构图与本地备份（含大体积 SQL dump，勿入库）
 .archify/
+
+# 探针运行期状态（增量采集位点等），不入库
+xdr-agent/cache/

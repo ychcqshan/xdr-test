@@ -4,6 +4,14 @@ server:
 spring:
   application:
     name: api-gateway
+  # 网关只用 Redis 做令牌黑名单，超时必须短：掉线时要尽快降级，
+  # 不能把业务请求挂在 Lettuce 的默认命令超时上（见 JwtAuthFilter）
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      timeout: 800ms
+      connect-timeout: 800ms
   cloud:
     gateway:
       globalcors:

@@ -4,6 +4,7 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
@@ -19,8 +20,10 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import javax.crypto.SecretKey;
+import java.time.Duration;
 import java.util.List;
 
+@Slf4j
 @Component
 public class JwtAuthFilter implements GlobalFilter, Ordered {
 
@@ -29,6 +32,17 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
     private static final String TOKEN_TYPE_AGENT = "AGENT";
     private static final String TOKEN_TYPE_REFRESH = "REFRESH";
     private static final String HEADER_AGENT_ID = "X-Agent-Id";
+
+    /**
+     * 黑名单查询的硬超时。
+     *
+     * Redis 掉线时 Lettuce 会一直等到命令超时，期间请求既不返回也不报错，
+     * 表现为"整个平台转圈"——实测单请求挂到客户端超时（15s），并发一上来
+     * 网关的事件线程与连接全被占满，连正常业务也一起不可用。
+     * 这里限定 800ms，超时按"未拉黑"放行：JWT 签名仍然强校验，只是
+     * 登出后立即失效这条能力在 Redis 恢复前暂时失效，属于可接受的降级。
+     */
+    private static final Duration BLACKLIST_TIMEOUT = Duration.ofMillis(800);
 
     @Value("${jwt.secret}")
     private String secret;
@@ -67,8 +81,13 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
 
         String token = authHeader.substring(7);
 
-        // 检查黑名单
+        // 检查黑名单：超时或 Redis 不可用时按未拉黑放行，见 BLACKLIST_TIMEOUT 注释
         return redisTemplate.hasKey("token:blacklist:" + token)
+                .timeout(BLACKLIST_TIMEOUT)
+                .onErrorResume(e -> {
+                    log.warn("黑名单校验失败，本次按未拉黑放行: {}", e.toString());
+                    return Mono.just(false);
+                })
                 .flatMap(blacklisted -> {
                     if (Boolean.TRUE.equals(blacklisted)) {
                         return unauthorized(exchange);

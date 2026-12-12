@@ -23,7 +23,7 @@ logger = logging.getLogger('xdr-agent')
 # 补传缓存会随进程退出一起消失。
 DB_PATH = os.path.join(get_base_path(), 'cache.db')
 
-AGENT_VERSION = '2.3.0'
+AGENT_VERSION = '2.3.1'
 AUTH_RETRY_INTERVAL = 60  # 401 重注册最小间隔（秒）
 FLUSH_BATCH_SIZE = 100    # 单轮补传上限，避免长时间占用网络
 
@@ -72,18 +72,42 @@ class CommManager:
             logger.warning("当前使用明文 HTTP 传输 Agent 凭证，生产环境请配置 HTTPS")
 
     def _init_cache_db(self):
-        """初始化本地SQLite缓存"""
-        conn = sqlite3.connect(DB_PATH)
-        conn.execute('''
-            CREATE TABLE IF NOT EXISTS event_cache (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                endpoint TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        conn.commit()
-        conn.close()
+        """初始化本地SQLite缓存，坏库自愈
+
+        终端上 cache.db 被断电写坏、磁盘写满截断、或被杀软隔离后，sqlite 打开会抛
+        DatabaseError('file is not a database')。原实现直接抛出，导致探针启动即退出，
+        且每次重启都退出——现场表现是"装上没反应"，只能人工删库。
+        这里改为备份坏文件后重建：代价仅是丢掉历史补传队列，探针本身继续工作。
+        """
+        try:
+            self._ensure_cache_schema()
+        except sqlite3.DatabaseError as e:
+            backup = '%s.corrupt-%s' % (DB_PATH, time.strftime('%Y%m%d-%H%M%S'))
+            try:
+                os.replace(DB_PATH, backup)
+                logger.error(f"本地缓存库损坏（{e}），已备份为 {backup} 并重建")
+            except OSError as be:
+                logger.error(f"本地缓存库损坏（{e}），备份失败 {be}，直接重建")
+                try:
+                    os.remove(DB_PATH)
+                except OSError:
+                    pass
+            self._ensure_cache_schema()
+
+    def _ensure_cache_schema(self):
+        conn = sqlite3.connect(DB_PATH, timeout=10)
+        try:
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS event_cache (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    endpoint TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            conn.commit()
+        finally:
+            conn.close()
 
     def has_token(self) -> bool:
         return bool(self.token)
@@ -325,18 +349,26 @@ class CommManager:
             return False
 
     def _cache_event(self, endpoint: str, payload: str):
-        """缓存事件到本地SQLite"""
-        conn = sqlite3.connect(DB_PATH)
-        conn.execute(
-            'INSERT INTO event_cache (endpoint, payload) VALUES (?, ?)',
-            (endpoint, payload)
-        )
-        conn.commit()
+        """缓存事件到本地SQLite
 
-        # 清理超过 cache_days 天的缓存，避免长期离线撑爆磁盘
-        conn.execute(
-            "DELETE FROM event_cache WHERE created_at < datetime('now', ?)",
-            (f'-{self.cache_days} days',)
-        )
-        conn.commit()
-        conn.close()
+        调用方多在检测线程/定时任务里，缓存失败（磁盘满、库被锁超时）不能把异常
+        抛回去——否则丢一次事件变成丢一个检测线程。这里吞掉异常并降级为日志。
+        """
+        conn = None
+        try:
+            conn = sqlite3.connect(DB_PATH, timeout=10)
+            conn.execute(
+                'INSERT INTO event_cache (endpoint, payload) VALUES (?, ?)',
+                (endpoint, payload)
+            )
+            # 清理超过 cache_days 天的缓存，避免长期离线撑爆磁盘
+            conn.execute(
+                "DELETE FROM event_cache WHERE created_at < datetime('now', ?)",
+                (f'-{self.cache_days} days',)
+            )
+            conn.commit()
+        except Exception as e:
+            logger.error(f"事件缓存失败，本条 {endpoint} 丢失: {e}")
+        finally:
+            if conn:
+                conn.close()
