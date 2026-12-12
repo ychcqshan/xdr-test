@@ -1,0 +1,32 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 400, background: '#1A3358', flexDirection: 'column', justifyContent: 'center', paddingLeft: 48, paddingRight: 48 }}>
+        {[
+            { n: '103', u: 'ms', t: '一次问答，带依据返回' },
+            { n: '9', u: '个', t: '微服务，各自独立库' },
+            { n: '204', u: '项', t: '自测用例全绿' },
+            { n: '11', u: '个', t: '进程，单机即可跑' },
+        ].map((k, i) => (
+            <Box key={i} style={{ flexDirection: 'column', paddingTop: i === 0 ? 0 : 22, marginTop: i === 0 ? 0 : 22, borderTop: i === 0 ? 'none' : '1px solid #2F4C74' }}>
+                <Box style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 5 }}>
+                    <Text style={{ fontSize: 40, color: '#FFFFFF', fontFamily: 'Arial', fontWeight: 'bold', lineHeight: 1 }}>{k.n}</Text>
+                    <Text style={{ fontSize: 14, color: '#82A1C4', marginBottom: 4 }}>{k.u}</Text>
+                </Box>
+                <Text style={{ fontSize: 13, color: '#C9D6E6', marginTop: 8 }}>{k.t}</Text>
+            </Box>
+        ))}
+    </Box>
+
+    <Box style={{ width: 700, height: 600, flexDirection: 'column', justifyContent: 'space-between' }}>
+        <Box style={{ flexDirection: 'column' }}>
+            <Text style={{ fontSize: 15, color: '#4A73A8', letterSpacing: 4, fontWeight: 'bold' }}>投资人沟通材料 · 2026 年 12 月</Text>
+            <Text style={{ fontSize: 56, color: '#1A3358', fontWeight: 'bold', lineHeight: 1.32, marginTop: 28, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>让每台终端{'\n'}自己说清发生了什么</Text>
+            <Box style={{ width: 72, height: 3, background: '#234B80', marginTop: 30 }} />
+            <Text style={{ fontSize: 20, color: '#40444C', marginTop: 24, lineHeight: 1.7 }}>轻量化终端安全检测与运营平台 · XDR</Text>
+            <Text style={{ fontSize: 17, color: '#6B7280', marginTop: 12, lineHeight: 1.75, width: 620 }}>一台 4 核机器、一个 zip 探针，把终端上的证据变成可执行的结论与处置顺序。</Text>
+        </Box>
+        <Box style={{ flexDirection: 'column' }}>
+            <Box style={{ height: 1, background: '#D3DBE5' }} />
+            <Text style={{ fontSize: 13, color: '#6B7280', marginTop: 14 }}>以下截图为验证环境实拍（17 台测试终端），非客户生产数据 · 数据截至 2026-12-12</Text>
+        </Box>
+    </Box>
+</Slide>

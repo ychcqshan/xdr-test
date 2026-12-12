@@ -1,0 +1,54 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>我们只做终端侧那一层结论</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>产品定位</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 30, gap: 44 }}>
+        <Box style={{ width: 470, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 14, color: '#4A73A8', letterSpacing: 3, fontWeight: 'bold' }}>一句话定位</Text>
+            <Text style={{ fontSize: 25, color: '#1A3358', fontWeight: 'bold', lineHeight: 1.6, marginTop: 14, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>把一台终端的进程、端口、软件、登录与入侵痕迹，压成一句能签字的话。</Text>
+            <Box style={{ width: 56, height: 3, background: '#234B80', marginTop: 26 }} />
+            <Text style={{ fontSize: 14, color: '#6B7280', letterSpacing: 3, fontWeight: 'bold', marginTop: 26 }}>我们不是</Text>
+            {[
+                '不是日志平台——不做海量检索与自助取数',
+                '不是全流量分析——不在网络侧和 NDR 抢位置',
+                '不是又一个重型 EDR——不做全家桶与深度内核对抗',
+            ].map((s, i) => (
+                <Box key={i} style={{ flexDirection: 'row', gap: 10, marginTop: 12, alignItems: 'flex-start' }}>
+                    <Text style={{ fontSize: 15, color: '#8C2C38', fontFamily: 'Arial', fontWeight: 'bold' }}>×</Text>
+                    <Text style={{ fontSize: 15, color: '#40444C', lineHeight: 1.65, flex: 1 }}>{s}</Text>
+                </Box>
+            ))}
+        </Box>
+
+        <Box style={{ flex: 1, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 14, color: '#4A73A8', letterSpacing: 3, fontWeight: 'bold' }}>我们是</Text>
+            {[
+                { t: '轻', d: '11 个进程、4 核 3.6G 云主机即可整套运行，docker-compose 一键起。', e: '实测：9 个服务 + MySQL + Redis' },
+                { t: '离线', d: '不依赖外网与云账号，探针走内网直连，规则与策略本地生效。', e: '现场验证：管控流量直连内网' },
+                { t: '结论化', d: '输出的是判断与处置顺序，不是一个等人来查的检索框。', e: '双视角看板 · 5 角色问答' },
+                { t: '可回查', d: '每个数字都标注来源接口，结论可以逐条复核。', e: '如 threat-service · q.alert.stats' },
+            ].map((b, i) => (
+                <Box key={i} style={{ flexDirection: 'row', gap: 16, paddingTop: i === 0 ? 16 : 14, marginTop: i === 0 ? 0 : 14, borderTop: i === 0 ? '1px solid #D3DBE5' : '1px solid #D3DBE5' }}>
+                    <Box style={{ width: 50, height: 50, borderRadius: 6, background: '#234B80', flexDirection: 'column', justifyContent: 'center', alignItems: 'center' }}>
+                        <Text style={{ fontSize: 20, color: '#FFFFFF', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>{b.t}</Text>
+                    </Box>
+                    <Box style={{ flex: 1, flexDirection: 'column' }}>
+                        <Text style={{ fontSize: 15, color: '#26282E', lineHeight: 1.65 }}>{b.d}</Text>
+                        <Text style={{ fontSize: 12, color: '#4A73A8', marginTop: 6 }}>{b.e}</Text>
+                    </Box>
+                </Box>
+            ))}
+        </Box>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 50, height: 50, background: '#EDF1F6', borderLeft: '4px solid #1A3358', flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 18 }}>
+        <Text style={{ fontSize: 16, color: '#26282E' }}>留白是选择：边界防护、流量全包、SOAR 编排都不做，是为了把<span style={{ fontWeight: 'bold', color: '#1A3358' }}>终端证据到结论</span>这一段做透。</Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>定位与取舍</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>05 / 14</Text>
+    </Box>
+</Slide>

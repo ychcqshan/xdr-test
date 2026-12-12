@@ -1,0 +1,44 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>一页讲完：问题、产品、效能</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>Executive summary</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 36, gap: 24, height: 380 }}>
+        {[
+            {
+                n: '01', t: '问题', k: '一台终端 480 个进程',
+                d: '终端上每天产生海量证据，安全组只有几个人。看得见的东西读不完，读不完就判不准，判不准就说不清——汇报时拿不出可回查的依据。',
+                tone: '#EDF1F6', fg: '#26282E', sub: '#40444C', key: '#234B80',
+            },
+            {
+                n: '02', t: '产品', k: '装在自己机房的轻量 XDR',
+                d: '一个 zip 探针 + 一台 4 核服务器，不依赖外网与云账号。采集终端证据、在本地产出判断，并按角色给结论与处置顺序。',
+                tone: '#234B80', fg: '#FFFFFF', sub: '#E4EBF4', key: '#C9D6E6',
+            },
+            {
+                n: '03', t: '效能', k: '103 ms / 0.3 s / 11 个进程',
+                d: '问一句 103 ms 拿到带依据的答案，看板 0.3 秒生成。整套系统单机 11 个进程，落地不改造现有网络。',
+                tone: '#EDF1F6', fg: '#26282E', sub: '#40444C', key: '#234B80',
+            },
+        ].map((b, i) => (
+            <Box key={i} style={{ flex: 1, background: b.tone, borderRadius: 10, padding: 26, flexDirection: 'column', justifyContent: 'space-between' }}>
+                <Box style={{ flexDirection: 'column' }}>
+                    <Text style={{ fontSize: 14, color: b.key, fontFamily: 'Arial', letterSpacing: 2 }}>{b.n}</Text>
+                    <Text style={{ fontSize: 26, color: b.fg, fontWeight: 'bold', marginTop: 10, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>{b.t}</Text>
+                    <Text style={{ fontSize: 15, color: b.key, marginTop: 10, fontWeight: 'bold' }}>{b.k}</Text>
+                    <Text style={{ fontSize: 16, color: b.sub, lineHeight: 1.85, marginTop: 12 }}>{b.d}</Text>
+                </Box>
+            </Box>
+        ))}
+    </Box>
+
+    <Box style={{ marginTop: 20, height: 56, background: '#EDF1F6', borderLeft: '4px solid #1A3358', flexDirection: 'row', alignItems: 'center', paddingLeft: 20, paddingRight: 20 }}>
+        <Text style={{ fontSize: 19, color: '#26282E' }}>我们卖的不是功能清单，是<span style={{ fontWeight: 'bold', color: '#1A3358' }}>从证据到结论的距离</span>——这段距离决定安全组能看住多少台机器。</Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测与运营平台</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>02 / 14</Text>
+    </Box>
+</Slide>

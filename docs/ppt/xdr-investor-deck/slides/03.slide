@@ -1,0 +1,49 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>一台终端就有 480 个进程，谁读得完</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>问题：数据量与人力的倒挂</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 32, gap: 40 }}>
+        <Box style={{ width: 540, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 13, color: '#6B7280', letterSpacing: 2 }}>一次采集，单台终端入库的证据量（实拍）</Text>
+            <Box style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: 18 }}>
+                {[
+                    { n: '480', t: '进程记录' }, { n: '393', t: '监听端口' }, { n: '89', t: '已装软件' },
+                    { n: '918', t: 'USB 记录' }, { n: '7', t: '入侵痕迹' }, { n: '76', t: '条待处置告警' },
+                ].map((k, i) => (
+                    <Box key={i} style={{ width: 180, flexDirection: 'column', paddingTop: 16, paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+                        <Text style={{ fontSize: 44, color: '#234B80', fontFamily: 'Arial', fontWeight: 'bold', lineHeight: 1 }}>{k.n}</Text>
+                        <Text style={{ fontSize: 13, color: '#6B7280', marginTop: 8 }}>{k.t}</Text>
+                    </Box>
+                ))}
+            </Box>
+            <Text style={{ fontSize: 14, color: '#40444C', marginTop: 20, lineHeight: 1.8 }}>这六组数字来自同一台机器、同一次上报，不是抽样，也不是极端样本——它是一台普通办公终端。</Text>
+        </Box>
+
+        <Box style={{ flex: 1, flexDirection: 'column' }}>
+            {[
+                { n: '01', t: '读不完', d: '一台机器一天几千条事件，一个安全组通常 3–5 人，还要值夜班。日志平台的检索能力再强，也没人有力气逐条看。' },
+                { n: '02', t: '判不准', d: '告警按规则产生，一个 PowerShell 脚本块和一次正常运维脚本长得一样。没有终端上下文，判断只能靠经验，经验不可复制。' },
+                { n: '03', t: '说不清', d: '向上汇报要数字，向下处置要证据。当结论拿不出「依据来自哪次查询」时，整改无法落到人，事故复盘只能靠回忆。' },
+            ].map((b, i) => (
+                <Box key={i} style={{ flexDirection: 'row', gap: 16, paddingTop: i === 0 ? 0 : 20, marginTop: i === 0 ? 0 : 20, borderTop: i === 0 ? 'none' : '1px solid #D3DBE5' }}>
+                    <Text style={{ fontSize: 14, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold', width: 26 }}>{b.n}</Text>
+                    <Box style={{ flex: 1, flexDirection: 'column' }}>
+                        <Text style={{ fontSize: 19, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>{b.t}</Text>
+                        <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.8, marginTop: 8 }}>{b.d}</Text>
+                    </Box>
+                </Box>
+            ))}
+        </Box>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 50, height: 50, background: '#1A3358', flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 18 }}>
+        <Text style={{ fontSize: 17, color: '#FFFFFF' }}>客户的真实处境不是「没有数据」，而是<span style={{ fontWeight: 'bold' }}>数据比人多十倍，结论比数据少十倍</span>。</Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>数据源：验证环境单机采集实拍 · 2026-12-12</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>03 / 14</Text>
+    </Box>
+</Slide>

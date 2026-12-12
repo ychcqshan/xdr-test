@@ -1,0 +1,50 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>四个能力域，串成一条从看到说的链</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>功能构成</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 34, gap: 20, height: 404 }}>
+        {[
+            {
+                n: '01', t: '看见', d: '一台机器上有什么，全都要能查到，且能查到是什么时候记录的。',
+                items: ['资产管理 · 资产详情', '端口 / 软件 / USB / 登录', '基线快照与偏差比对'],
+            },
+            {
+                n: '02', t: '判断', d: '终端侧实时检测 + 服务端聚合判断，双视角各自给说法。',
+                items: ['威胁告警（四类检测）', '管理视图 · 运营视图', '合规建议（等保 2.0 三级）'],
+            },
+            {
+                n: '03', t: '处置', d: '先处理哪一条、拿什么证据处理，页面直接给出顺序。',
+                items: ['待办队列（P0 / P1）', '处置工作台（六类证据）', '策略下发 · 远程升级 · 取证包'],
+            },
+            {
+                n: '04', t: '说明', d: '把结论讲给人听：按角色给说法，每个数字可回查。',
+                items: ['智能问答（5 角色）', '7 个只读查询', '大模型只改说法不改事实'],
+            },
+        ].map((b, i) => (
+            <Box key={i} style={{ flex: 1, background: i === 1 ? '#234B80' : '#EDF1F6', borderRadius: 10, padding: 24, flexDirection: 'column', justifyContent: 'space-between' }}>
+                <Box style={{ flexDirection: 'column' }}>
+                    <Text style={{ fontSize: 13, color: i === 1 ? '#C9D6E6' : '#4A73A8', fontFamily: 'Arial', letterSpacing: 2 }}>{b.n}</Text>
+                    <Text style={{ fontSize: 30, color: i === 1 ? '#FFFFFF' : '#26282E', fontWeight: 'bold', marginTop: 10, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>{b.t}</Text>
+                    <Text style={{ fontSize: 15, color: i === 1 ? '#E4EBF4' : '#40444C', lineHeight: 1.75, marginTop: 12 }}>{b.d}</Text>
+                </Box>
+                <Box style={{ flexDirection: 'column', paddingTop: 16, borderTop: '1px solid ' + (i === 1 ? '#3C5B84' : '#D3DBE5') }}>
+                    {b.items.map((it, j) => (
+                        <Text key={j} style={{ fontSize: 13, color: i === 1 ? '#C9D6E6' : '#6B7280', lineHeight: 1.9 }}>· {it}</Text>
+                    ))}
+                </Box>
+            </Box>
+        ))}
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 50, height: 52, background: '#EDF1F6', borderLeft: '4px solid #1A3358', flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 18, justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 16, color: '#26282E' }}>四个域不是四个产品，是同一条链的四段：看得见 → 判得准 → 动得对 → 说得清。</Text>
+        <Text style={{ fontSize: 13, color: '#4A73A8', fontFamily: 'Arial' }}>12 页面 · 9 服务 · 7 查询 · 5 角色</Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>功能面与真实菜单一致</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>06 / 14</Text>
+    </Box>
+</Slide>

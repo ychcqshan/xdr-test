@@ -1,0 +1,43 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 32, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>效能二：一屏看清投了多少、缺在哪</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>效果 / 效率 · 2 of 3</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 24, gap: 32 }}>
+        <Box style={{ width: 424, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 17, color: '#26282E', fontWeight: 'bold', lineHeight: 1.7, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>给管理层的一页：有多少台在管、多少条要处置、哪一环断了。</Text>
+            {[
+                { n: '17', u: '台', t: '在管终端，本周态势「需关注」' },
+                { n: '76', u: '条', t: '待处置告警，其中高危 60 条' },
+                { n: '3/17', u: '', t: '合规检查已覆盖终端数' },
+                { n: '17', u: '台', t: '未登记所属部门，整改无法落到人' },
+            ].map((k, i) => (
+                <Box key={i} style={{ flexDirection: 'row', alignItems: 'flex-end', paddingTop: 12, marginTop: 12, borderTop: '1px solid #D3DBE5' }}>
+                    <Box style={{ flexDirection: 'row', alignItems: 'flex-end', width: 120, gap: 3 }}>
+                        <Text style={{ fontSize: 30, color: '#234B80', fontFamily: 'Arial', fontWeight: 'bold', lineHeight: 1 }}>{k.n}</Text>
+                        <Text style={{ fontSize: 12, color: '#4A73A8', marginBottom: 3 }}>{k.u}</Text>
+                    </Box>
+                    <Text style={{ fontSize: 13, color: '#40444C', flex: 1, lineHeight: 1.55 }}>{k.t}</Text>
+                </Box>
+            ))}
+            <Text style={{ fontSize: 13, color: '#6B7280', lineHeight: 1.75, marginTop: 14 }}>整页 311 ms 生成。缺数据的地方写原因、不写 0：合规三项全为警告时不算达标率，没有处置记录时 MTTR 显示破折号。</Text>
+        </Box>
+
+        <Box style={{ flex: 1, flexDirection: 'column' }}>
+            <Box style={{ borderRadius: 8, border: '1px solid #D3DBE5', overflow: 'hidden' }}>
+                <Image src="assets/02-board-manage.png" style={{ width: 640, height: 400, objectFit: 'cover' }} />
+            </Box>
+            <Text style={{ fontSize: 12, color: '#6B7280', marginTop: 10, lineHeight: 1.6 }}>/board/manage · 验证环境实拍 2026-12-12。页面上「未登记部门」「破折号」是产品刻意保留的缺口，不做成好看的 0。</Text>
+        </Box>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 50, height: 50, background: '#EDF1F6', borderLeft: '4px solid #1A3358', flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 18 }}>
+        <Text style={{ fontSize: 16, color: '#26282E' }}>这一页的价值不在好看，在于<span style={{ fontWeight: 'bold', color: '#1A3358' }}>经得起追问</span>：每个缺口都能说出为什么缺。</Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>数据口径：全网聚合，非单机</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>10 / 14</Text>
+    </Box>
+</Slide>

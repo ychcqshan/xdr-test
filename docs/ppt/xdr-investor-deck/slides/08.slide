@@ -1,0 +1,49 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>三步上线，当天就能看到东西</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>应用方式</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 26, gap: 36 }}>
+        <Box style={{ width: 600, flexDirection: 'column' }}>
+            {[
+                { n: '①', t: '装（约 10 分钟）', d: '解压探针 zip，运行 install-service.bat；注册为计划任务、以 SYSTEM 权限自启，注销重启都在跑。Win7 用独立包。' },
+                { n: '②', t: '采（60 秒）', d: '注册即上报，首采 479 项；之后按增量上报，每小时强制一次全量基线，服务端做快照比对。' },
+                { n: '③', t: '看（当天）', d: '管理视图与运营视图直接出结论，不用先配仪表盘；问答里直接问「哪台机器有问题」。' },
+            ].map((b, i) => (
+                <Box key={i} style={{ flexDirection: 'row', gap: 14, paddingTop: i === 0 ? 0 : 18, marginTop: i === 0 ? 0 : 18, borderTop: i === 0 ? 'none' : '1px solid #D3DBE5' }}>
+                    <Text style={{ fontSize: 22, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold', width: 28 }}>{b.n}</Text>
+                    <Box style={{ flex: 1, flexDirection: 'column' }}>
+                        <Text style={{ fontSize: 18, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>{b.t}</Text>
+                        <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.8, marginTop: 8 }}>{b.d}</Text>
+                    </Box>
+                </Box>
+            ))}
+
+            <Box style={{ flexDirection: 'row', marginTop: 22, gap: 0, background: '#EDF1F6', borderRadius: 8, padding: 16 }}>
+                {[
+                    { k: '11 个进程', v: '9 服务 + MySQL + Redis' },
+                    { k: '4 核 3.6G', v: '一台机器跑全套' },
+                    { k: '可离线', v: '不依赖外网与云账号' },
+                ].map((m, i) => (
+                    <Box key={i} style={{ flex: 1, flexDirection: 'column', paddingLeft: i === 0 ? 0 : 14, borderLeft: i === 0 ? 'none' : '1px solid #D3DBE5' }}>
+                        <Text style={{ fontSize: 15, color: '#1A3358', fontWeight: 'bold' }}>{m.k}</Text>
+                        <Text style={{ fontSize: 12, color: '#6B7280', marginTop: 4, lineHeight: 1.5 }}>{m.v}</Text>
+                    </Box>
+                ))}
+            </Box>
+        </Box>
+
+        <Box style={{ flex: 1, flexDirection: 'column' }}>
+            <Box style={{ borderRadius: 8, border: '1px solid #D3DBE5', overflow: 'hidden' }}>
+                <Image src="assets/01-dashboard.png" style={{ width: 480, height: 300, objectFit: 'cover' }} />
+            </Box>
+            <Text style={{ fontSize: 12, color: '#6B7280', marginTop: 10, lineHeight: 1.6 }}>装完当天的安全概览：17 台在管终端、76 条待处理威胁、合规健康度 94%。截图为验证环境实拍，2026-12-12。</Text>
+        </Box>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>交付形态：探针 zip + docker-compose</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>08 / 14</Text>
+    </Box>
+</Slide>

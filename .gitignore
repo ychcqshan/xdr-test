@@ -85,3 +85,6 @@ test/*.zip
 .tmp_*.png
 # 本地无头浏览器调试用的临时 profile，不入库
 .tmp_chrome_*/
+
+# slidep 渲染缓存（重复图片，不入库）
+docs/ppt/**/.cache/

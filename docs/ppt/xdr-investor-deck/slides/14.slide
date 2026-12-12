@@ -1,0 +1,17 @@
+<Slide style={{ width: 1280, height: 720, background: '#1A3358', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ width: 760, height: 600, flexDirection: 'column', justifyContent: 'space-between' }}>
+        <Box style={{ flexDirection: 'column' }}>
+            <Text style={{ fontSize: 14, color: '#82A1C4', letterSpacing: 4, fontWeight: 'bold' }}>XDR · 轻量化终端安全检测与运营平台</Text>
+            <Text style={{ fontSize: 54, color: '#FFFFFF', fontWeight: 'bold', lineHeight: 1.42, marginTop: 26, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>把安全从看日志，{'\n'}变成看结论。</Text>
+            <Box style={{ width: 72, height: 3, background: '#82A1C4', marginTop: 30 }} />
+            <Text style={{ fontSize: 17, color: '#C9D6E6', marginTop: 26, lineHeight: 1.8 }}>一台 4 核机器、一个 zip 探针，{'\n'}让三五个人的安全组，看住几百台终端。</Text>
+        </Box>
+        <Box style={{ flexDirection: 'column' }}>
+            <Box style={{ height: 1, background: '#2F4C74' }} />
+            <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 16 }}>
+                <Text style={{ fontSize: 13, color: '#82A1C4' }}>2026 年 12 月 · v2.10.0</Text>
+                <Text style={{ fontSize: 13, color: '#82A1C4' }}>验证环境：4 核 3.6G 云主机，17 台测试终端</Text>
+            </Box>
+        </Box>
+    </Box>
+</Slide>

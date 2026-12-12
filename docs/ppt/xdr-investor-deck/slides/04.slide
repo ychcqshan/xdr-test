@@ -1,0 +1,45 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>三类方案都解决了一部分，但都不轻</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>竞争位置</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 18, paddingBottom: 10, borderBottom: '2px solid #234B80' }}>
+        <Text style={{ fontSize: 12, color: '#6B7280', width: 150 }}>维度</Text>
+        <Text style={{ fontSize: 13, color: '#40444C', flex: 1, fontWeight: 'bold' }}>重型 EDR</Text>
+        <Text style={{ fontSize: 13, color: '#40444C', flex: 1, fontWeight: 'bold' }}>SIEM / 态势感知</Text>
+        <Text style={{ fontSize: 13, color: '#40444C', flex: 1, fontWeight: 'bold' }}>人工巡检 + 表格</Text>
+        <Box style={{ flex: 1, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 13, color: '#234B80', fontWeight: 'bold' }}>轻量 XDR（本产品）</Text>
+        </Box>
+    </Box>
+
+    {[
+        ['部署形态', '云控台 + 外网通道', '日志中心，常需专线或出网', 'Excel + 脚本 + 口头交代', 'zip 探针 + 单机 compose'],
+        ['客户端负担', '客户端重，与业务软件冲突要白名单', '依赖日志源接入与解析', '无', '单文件 + 计划任务，SYSTEM 运行'],
+        ['交付物', '告警流，需要人持续跟', '检索与看板，结论靠分析师', '周报，事后追溯难', '结论 + 处置顺序 + 可回查依据'],
+        ['上手时间', '周级，先规划策略', '月级，先接日志', '立刻，但不可复用', '当天：60 秒首采，1 小时出基线'],
+        ['离线可用', '通常需要外网', '部分支持', '支持', '支持，整套可离线运行'],
+        ['成本结构', '按终端数 + 平台年费', '按日志量或资产规模', '人力成本隐性', '一台 4 核机器，无中间件'],
+    ].map((r, i) => (
+        <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', paddingTop: 13, paddingBottom: 13, borderBottom: '1px solid #D3DBE5' }}>
+            <Text style={{ fontSize: 13, color: '#6B7280', width: 150 }}>{r[0]}</Text>
+            <Text style={{ fontSize: 13, color: '#40444C', flex: 1, lineHeight: 1.5, paddingRight: 12 }}>{r[1]}</Text>
+            <Text style={{ fontSize: 13, color: '#40444C', flex: 1, lineHeight: 1.5, paddingRight: 12 }}>{r[2]}</Text>
+            <Text style={{ fontSize: 13, color: '#40444C', flex: 1, lineHeight: 1.5, paddingRight: 12 }}>{r[3]}</Text>
+            <Box style={{ flex: 1, flexDirection: 'column', background: '#EDF1F6', paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6, borderRadius: 4 }}>
+                <Text style={{ fontSize: 13, color: '#1A3358', lineHeight: 1.5, fontWeight: 'bold' }}>{r[4]}</Text>
+            </Box>
+        </Box>
+    ))}
+
+    <Box style={{ marginTop: 16, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <Box style={{ width: 3, height: 34, background: '#234B80' }} />
+        <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.7, flex: 1 }}>不贬低同类：规模大的客户仍然需要 SIEM 和态势感知。我们占的是它们下面那一层——终端侧把证据变成结论的结论层。</Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>按公开产品形态归纳，非指某一厂商</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>04 / 14</Text>
+    </Box>
+</Slide>

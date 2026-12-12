@@ -1,0 +1,43 @@
+<Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 32, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>效能三：一条队列决定先打哪一条</Text>
+        <Text style={{ fontSize: 15, color: '#6B7280' }}>效果 / 效率 · 3 of 3</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 24, gap: 32 }}>
+        <Box style={{ width: 424, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 17, color: '#26282E', fontWeight: 'bold', lineHeight: 1.7, fontFamily: '腾讯体 W7, Microsoft YaHei' }}>值班的人不需要判断力超群，只需要照着队列往下走。</Text>
+            {[
+                { n: '0', u: '条', t: 'P0 待办（危急），本轮无' },
+                { n: '60', u: '条', t: 'P1 待办（高危），按影响面排序' },
+                { n: '6', u: '类', t: '单机证据：进程/端口/软件/USB/登录/痕迹' },
+                { n: '485', u: 'ms', t: '整页生成，含队列与证据' },
+            ].map((k, i) => (
+                <Box key={i} style={{ flexDirection: 'row', alignItems: 'flex-end', paddingTop: 12, marginTop: 12, borderTop: '1px solid #D3DBE5' }}>
+                    <Box style={{ flexDirection: 'row', alignItems: 'flex-end', width: 120, gap: 3 }}>
+                        <Text style={{ fontSize: 30, color: '#234B80', fontFamily: 'Arial', fontWeight: 'bold', lineHeight: 1 }}>{k.n}</Text>
+                        <Text style={{ fontSize: 12, color: '#4A73A8', marginBottom: 3 }}>{k.u}</Text>
+                    </Box>
+                    <Text style={{ fontSize: 13, color: '#40444C', flex: 1, lineHeight: 1.55 }}>{k.t}</Text>
+                </Box>
+            ))}
+            <Text style={{ fontSize: 13, color: '#6B7280', lineHeight: 1.75, marginTop: 14 }}>点开首条告警，右侧直接给出该终端的 480 个进程、393 个端口、89 个软件、918 条 USB 记录与 7 条入侵痕迹，处置不用再来回切页面。</Text>
+        </Box>
+
+        <Box style={{ flex: 1, flexDirection: 'column' }}>
+            <Box style={{ borderRadius: 8, border: '1px solid #D3DBE5', overflow: 'hidden' }}>
+                <Image src="assets/03-board-ops.png" style={{ width: 640, height: 400, objectFit: 'cover' }} />
+            </Box>
+            <Text style={{ fontSize: 12, color: '#6B7280', marginTop: 10, lineHeight: 1.6 }}>/board/ops · 验证环境实拍 2026-12-12。误报治理一栏写明「按已忽略近似统计」，口径写在页面上而不是藏在脚注里。</Text>
+        </Box>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 50, height: 50, background: '#EDF1F6', borderLeft: '4px solid #1A3358', flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 18 }}>
+        <Text style={{ fontSize: 16, color: '#26282E' }}>从「凭经验挑一条」到<span style={{ fontWeight: 'bold', color: '#1A3358' }}>「按优先级走一条」</span>——这是值班人力能不能被省下来的关键。</Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>队列排序：危急 &gt; 高危 &gt; 中危 &gt; 低危，同级按影响面</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>11 / 14</Text>
+    </Box>
+</Slide>
