@@ -88,3 +88,6 @@ test/*.zip
 
 # slidep 渲染缓存（重复图片，不入库）
 docs/ppt/**/.cache/
+
+# Archify 架构图与本地备份（含大体积 SQL dump，勿入库）
+.archify/

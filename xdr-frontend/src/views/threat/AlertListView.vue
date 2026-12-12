@@ -144,41 +144,86 @@
     </div>
 
     <!-- Alert Detail (Elite) -->
-    <el-dialog v-model="dialogVisible" title="告警情报详情" width="680px" class="elite-dialog">
+    <el-dialog v-model="dialogVisible" title="告警情报详情" width="860px" class="elite-dialog">
       <template v-if="currentAlert">
         <div class="elite-detail-content">
           <div class="detail-hero" :class="currentAlert.level.toLowerCase()">
             <el-icon size="40"><WarningFilled /></el-icon>
             <div class="hero-info">
               <h4>{{ currentAlert.title }}</h4>
-              <p>{{ currentAlert.agentId }} - {{ currentAlert.threatType }}</p>
+              <p>{{ profile.label }} · {{ currentAlert.agentId }}</p>
             </div>
           </div>
-          
-          <el-descriptions :column="2" class="mt-6 elite-descriptions">
+
+          <!-- 威胁是什么 + 判定依据：先讲清楚"发生了什么、凭什么判定"，再谈证据 -->
+          <div class="threat-block mt-6">
+            <div class="threat-what">{{ profile.what }}</div>
+            <ul v-if="profile.basis.length" class="basis-list">
+              <li v-for="(b, i) in profile.basis" :key="i">
+                <span class="basis-dot"></span>
+                <span>{{ b }}</span>
+              </li>
+            </ul>
+          </div>
+
+          <el-descriptions :column="3" class="mt-4 elite-descriptions">
             <el-descriptions-item label="严重级别">
               <div class="severity-pill mini" :class="currentAlert.level.toLowerCase()">{{ levelLabel(currentAlert.level) }}</div>
             </el-descriptions-item>
             <el-descriptions-item label="当前状态">{{ statusLabel(currentAlert.status) }}</el-descriptions-item>
-            <el-descriptions-item label="发现时间" :span="2">{{ currentAlert.createdAt }}</el-descriptions-item>
-            <el-descriptions-item label="威胁描述" :span="2">
-              <div class="description-box">{{ currentAlert.description }}</div>
-            </el-descriptions-item>
+            <el-descriptions-item label="发现时间">{{ currentAlert.createdAt }}</el-descriptions-item>
           </el-descriptions>
 
-          <!-- 证据明细：直接渲染 alert.raw_event，避免详情只剩一句固定文案 -->
+          <!-- 证据明细：按告警类型分别渲染，原始 JSON 收在折叠面板里备查 -->
           <div class="evidence-block mt-6">
             <div class="evidence-title">
               <el-icon><Document /></el-icon>
               <span>证据明细</span>
-              <el-tag v-if="findings.length" size="small" type="warning" effect="plain">
+              <el-tag v-if="currentAlert.threatType === 'BASELINE_VIOLATION' && diffTotal" size="small" type="warning" effect="plain">
+                {{ diffTotal }} 项偏差
+              </el-tag>
+              <el-tag v-else-if="findings.length" size="small" type="warning" effect="plain">
                 {{ findings.length }} 项异常
               </el-tag>
             </div>
 
             <div v-if="detailLoading" class="evidence-empty">正在读取原始事件…</div>
 
-            <template v-else-if="rawEventObj">
+            <template v-else-if="alertEvent">
+              <!-- 基线偏差：新增/消失/变更三类，逐条给出名称与定位 -->
+              <div v-if="diffRows.length" class="evidence-section">
+                <div class="diff-summary">
+                  <span class="diff-chip added">新增 {{ diffStat.added }}</span>
+                  <span class="diff-chip removed">消失 {{ diffStat.removed }}</span>
+                  <span class="diff-chip modified">变更 {{ diffStat.modified }}</span>
+                  <span class="diff-hint">条目 = 基线冻结后新出现 / 已消失 / 内容被改动</span>
+                </div>
+                <el-table :data="diffRows.slice(0, DIFF_MAX)" size="small" class="diff-table" :max-height="260">
+                  <el-table-column label="变化" width="78">
+                    <template #default="{ row }">
+                      <el-tag size="small" :type="row.kind === 'added' ? 'danger' : row.kind === 'removed' ? 'info' : 'warning'" effect="light">
+                        {{ row.kind === 'added' ? '新增' : row.kind === 'removed' ? '消失' : '变更' }}
+                      </el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="name" label="名称" min-width="130" show-overflow-tooltip />
+                  <el-table-column prop="path" label="路径 / 协议" min-width="220" show-overflow-tooltip>
+                    <template #default="{ row }">
+                      <span class="mono">{{ row.path || '-' }}</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="pid" label="PID" width="80" />
+                  <el-table-column v-if="diffHasNote" prop="note" label="变更内容" min-width="160" show-overflow-tooltip>
+                    <template #default="{ row }">
+                      <span class="mono text-muted-sm">{{ row.note || '-' }}</span>
+                    </template>
+                  </el-table-column>
+                </el-table>
+                <div v-if="diffRows.length > 5" class="evidence-more">
+                  共 {{ diffRows.length }} 项，表格内可滚动查看{{ diffRows.length > DIFF_MAX ? `（已截取前 ${DIFF_MAX} 项）` : '' }}；完整数据见下方原始 JSON
+                </div>
+              </div>
+
               <!-- 取证报告：把 isSuspicious 的条目抽出来，这是"具体日志"的核心 -->
               <div v-if="findings.length" class="evidence-section">
                 <div class="evidence-section-title">异常条目</div>
@@ -194,6 +239,12 @@
                 </div>
               </div>
 
+              <!-- 脚本块等内容型证据：单列一段可读文本 -->
+              <div v-if="payloadText" class="evidence-section">
+                <div class="evidence-section-title">{{ payloadLabel }}</div>
+                <pre class="payload-text">{{ payloadText }}</pre>
+              </div>
+
               <!-- 运行时告警：命令行/进程/用户等关键字段 -->
               <el-descriptions v-if="eventFacts.length" :column="1" size="small" border class="fact-table">
                 <el-descriptions-item v-for="f in eventFacts" :key="f.label" :label="f.label">
@@ -201,15 +252,15 @@
                 </el-descriptions-item>
               </el-descriptions>
 
-              <el-collapse class="raw-collapse mt-3">
-                <el-collapse-item title="原始事件 JSON" name="raw">
+              <el-collapse v-if="rawJson" class="raw-collapse mt-3">
+                <el-collapse-item title="原始事件 JSON（调试用）" name="raw">
                   <pre class="raw-json">{{ rawJson }}</pre>
                 </el-collapse-item>
               </el-collapse>
             </template>
 
             <div v-else class="evidence-empty">
-              该告警未携带原始事件数据（历史数据或 Agent 未上报 rawEvent），仅能依据上方描述判断。
+              该告警未携带原始事件数据（历史数据或 Agent 未上报 rawEvent），仅能依据上方判定依据判断。
             </div>
           </div>
         </div>
@@ -232,8 +283,9 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { getAlerts, getAlertDetail, updateAlertStatus } from '@/api/alert'
 import { triggerForensics } from '@/api/asset'
 import {
-  parseRawEvent, extractEventFacts, extractForensicsFindings, FINDING_MAX,
-  type RawEvent,
+  parseAlertEvent, extractEventFacts, extractForensicsFindings, extractBaselineDiff,
+  threatProfile, truncate, FINDING_MAX, DIFF_MAX,
+  type AlertEvent,
 } from '@/utils/alertEvidence'
 import { 
   Refresh, ArrowDown, Check, Select, Warning, 
@@ -251,17 +303,52 @@ const currentAlert = ref<any>(null)
 const detailLoading = ref(false)
 const triggering = ref(false)
 
-/** rawEvent 解析逻辑集中在 utils/alertEvidence，便于单测与复用 */
-const rawEventObj = computed<RawEvent | null>(() => parseRawEvent(currentAlert.value?.rawEvent))
+/** 解析逻辑集中在 utils/alertEvidence，这里只负责取值；eventData 已解包 */
+const alertEvent = computed<AlertEvent | null>(() => parseAlertEvent(currentAlert.value?.rawEvent))
+const threatType = computed(() => String(currentAlert.value?.threatType || ''))
 
+/** 「威胁是什么 + 判定依据」，全部来自事件真实字段 */
+const profile = computed(() => threatProfile(threatType.value, alertEvent.value))
+
+/** 原始事件保留原信封结构，供调试查阅 */
 const rawJson = computed(() => {
-  const o = rawEventObj.value
-  return o ? JSON.stringify(o, null, 2) : String(currentAlert.value?.rawEvent || '')
+  const raw = currentAlert.value?.rawEvent
+  if (!raw) return ''
+  if (typeof raw === 'string') {
+    try {
+      return JSON.stringify(JSON.parse(raw), null, 2)
+    } catch {
+      return raw
+    }
+  }
+  try {
+    return JSON.stringify(raw, null, 2)
+  } catch {
+    return String(raw)
+  }
 })
 
-const eventFacts = computed(() => extractEventFacts(rawEventObj.value))
+const eventFacts = computed(() => extractEventFacts(alertEvent.value, threatType.value))
 
-const findingsAll = computed(() => extractForensicsFindings(rawEventObj.value))
+const diffAll = computed(() => extractBaselineDiff(alertEvent.value?.data || null))
+const diffRows = computed(() => diffAll.value.rows)
+const diffStat = computed(() => ({
+  added: diffAll.value.added, removed: diffAll.value.removed, modified: diffAll.value.modified,
+}))
+const diffTotal = computed(() => diffRows.value.length)
+const diffHasNote = computed(() => diffRows.value.some(r => !!r.note))
+
+/** 脚本块等内容型证据：超过 400 字符就不在字段表里挤，单独开一块 */
+const payloadLabel = computed(() =>
+  threatType.value === 'FILELESS' ? '命中的 PowerShell 脚本片段（Agent 截取上报，非完整脚本）' : '详细内容（节选）',
+)
+const payloadText = computed(() => {
+  const d = alertEvent.value?.data || {}
+  const text = typeof d.cmd === 'string' ? d.cmd : typeof d.details === 'string' ? d.details : ''
+  return text.length > 400 ? truncate(text, 600) : ''
+})
+
+const findingsAll = computed(() => extractForensicsFindings(alertEvent.value?.data || null))
 const findings = computed(() => findingsAll.value.slice(0, FINDING_MAX))
 const findingsTotal = computed(() => findingsAll.value.length)
 const findingsTruncated = computed(() => findingsTotal.value > FINDING_MAX)
@@ -525,8 +612,6 @@ function statusLabel(status: string) {
   border-radius: 14px;
   padding: 16px;
   background: var(--bg-pale);
-  max-height: 340px;
-  overflow-y: auto;
 }
 
 .evidence-title {
@@ -605,6 +690,99 @@ function statusLabel(status: string) {
   font-size: 12px;
   color: var(--text-muted);
   padding: 4px 2px;
+}
+
+/* ---------- 威胁是什么 + 判定依据 ---------- */
+.threat-block {
+  background: var(--bg-pale);
+  border: 1px solid var(--card-border);
+  border-left: 3px solid var(--primary-color, #4f46e5);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+
+.threat-what {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.65;
+}
+
+.basis-list {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.basis-list li {
+  display: flex;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.6;
+  margin-bottom: 4px;
+}
+
+.basis-dot {
+  flex-shrink: 0;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--primary-color, #4f46e5);
+  margin-top: 7px;
+}
+
+/* ---------- 基线偏差差异表 ---------- */
+.diff-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.diff-chip {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 10px;
+  border-radius: 999px;
+}
+
+.diff-chip.added { background: #FEF2F2; color: #B91C1C; }
+.diff-chip.removed { background: #F1F5F9; color: #475569; }
+.diff-chip.modified { background: #FFFBEB; color: #B45309; }
+
+.diff-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.diff-table {
+  background: #fff;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+:deep(.diff-table .el-table__cell) {
+  padding: 5px 0;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.payload-text {
+  margin: 0;
+  padding: 12px 14px;
+  background: #0F172A;
+  color: #E2E8F0;
+  border-radius: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 .fact-table {

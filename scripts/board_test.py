@@ -92,9 +92,15 @@ def main():
     print("== 4. 部门风险排名 ==")
     heads = texts(c, ".card:nth-of-type(1) .tbl th") or texts(c, ".tbl th")
     check("列头写明高危告警与离线终端", ("高危告警" in "".join(heads)) and ("离线终端" in "".join(heads)), heads)
-    check("未登记部门单独成组", bool(c.js(
-        "return [...document.querySelectorAll('.tbl td')].some(td => td.innerText.includes('未登记部门'))")))
-    check("给出补录引导", "补录" in (c.text(".gap-tip") or ""), c.text(".gap-tip"))
+    # 部门是否登记随数据变化：有未登记的就应成组并给补录引导，全都登记了就不该再出现这两样
+    dept_names = c.js(
+        "return [...document.querySelectorAll('.tbl tbody tr')]"
+        ".map(tr => (tr.children[0] ? tr.children[0].innerText.trim() : '')).filter(Boolean)") or []
+    gap_text = c.text(".gap-tip") or ""
+    has_undept = any("未登记部门" in d for d in dept_names)
+    check("部门排名按部门分组", len(dept_names) > 0 and all(dept_names), dept_names)
+    check("未登记部门成组与补录引导一致", has_undept == ("补录" in gap_text),
+          f"depts={dept_names} gap={gap_text[:40]}")
 
     print("== 5. 合规达标 ==")
     rate = c.text(".comp-top .big") or ""
