@@ -5,10 +5,23 @@ export function getBaselines(params: any) {
 }
 
 /** 启动基线学习，后端路径为 /baselines/{agentId}/{type}/learn */
-export function startLearning(agentId: string, type: string, durationHours = 168) {
+export function startLearning(agentId: string, type: string, durationHours = 24) {
     return request.post(`/baselines/${agentId}/${type}/learn`, null, {
         params: { durationHours }
     })
+}
+
+/**
+ * 立即完结学习并成稿。
+ * 返回真实结果：rounds 采样轮次、sampled 收进来的项数、kept 成稿条数、reason 未成稿原因。
+ */
+export function completeLearning(agentId: string, type: string) {
+    return request.post(`/baselines/${agentId}/${type}/learn/complete`)
+}
+
+/** 学习进度：已采样轮次、累计项数、到期时间 */
+export function getLearningProgress(agentId: string, type: string) {
+    return request.get(`/baselines/${agentId}/${type}/learning`)
 }
 
 /** 审核通过基线，后端路径为 /baselines/{agentId}/{type}/approve */

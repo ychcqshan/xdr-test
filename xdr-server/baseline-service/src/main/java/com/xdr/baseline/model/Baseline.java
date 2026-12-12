@@ -25,6 +25,9 @@ public class Baseline extends BaseEntity {
     private String unitLevel4;
     private String responsiblePerson;
 
+    /** 学习期已收到的快照轮次，用于算每个项的出现在几成轮次里 */
+    private Integer sampleRounds;
+
     /**
      * 作用域：LOCAL（单台终端自学习） / GLOBAL（全网模板）
      *

@@ -6,9 +6,11 @@ import com.xdr.baseline.client.ThreatServiceClient;
 import com.xdr.baseline.mapper.BaselineDiffMapper;
 import com.xdr.baseline.mapper.BaselineItemMapper;
 import com.xdr.baseline.mapper.BaselineMapper;
+import com.xdr.baseline.mapper.BaselineSampleMapper;
 import com.xdr.baseline.model.Baseline;
 import com.xdr.baseline.model.BaselineDiff;
 import com.xdr.baseline.model.BaselineItem;
+import com.xdr.baseline.model.BaselineSample;
 import com.xdr.common.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -27,39 +29,226 @@ public class BaselineService {
     private final BaselineMapper baselineMapper;
     private final BaselineItemMapper baselineItemMapper;
     private final BaselineDiffMapper baselineDiffMapper;
+    private final BaselineSampleMapper baselineSampleMapper;
     private final ObjectMapper objectMapper;
     private final com.xdr.baseline.client.AssetServiceClient assetServiceClient;
     private final ThreatServiceClient threatServiceClient;
 
     private static final double FREQUENCY_THRESHOLD = 0.5; // 50% occurrence threshold
 
+    /** 默认学习时长：一天。原来固定 168 小时，等于要求用户等一周，实际没人等 */
+    private static final int DEFAULT_LEARNING_HOURS = 24;
+
     /** 相同偏差的告警冷却时间，避免持续偏差每轮都生成告警 */
     private static final long ALERT_COOLDOWN_MINUTES = 30;
 
     /**
      * S-BL-001/002/003: 启动基线学习
+     *
+     * 学习不再"从资产历史反推"，而是边收边学：学习期内 Agent 每上报一轮快照，
+     * 就把其中每个项在 baseline_sample 里累加一次；到期或手动完结时按出现频率成稿。
+     *
+     * 同一 agent+type 只有一行（唯一索引），所以重复发起学习是"刷新"，不是新增一条：
+     * 复用原记录、清空上次样本、重置轮次，版本号留到成稿时再 +1。
      */
     public Baseline startLearning(String agentId, String type, int durationHours) {
-        // 检查是否已存在学习中的基线
+        int hours = durationHours <= 0 ? DEFAULT_LEARNING_HOURS : durationHours;
+
         Baseline existing = baselineMapper.selectOne(
+                new LambdaQueryWrapper<Baseline>()
+                        .eq(Baseline::getAgentId, agentId)
+                        .eq(Baseline::getType, type));
+        if (existing != null && "LEARNING".equals(existing.getStatus())) {
+            throw new BusinessException("该Agent的" + type + "基线正在学习中");
+        }
+
+        if (existing == null) {
+            existing = new Baseline();
+            existing.setAgentId(agentId);
+            existing.setType(type);
+            existing.setVersion(1);
+            existing.setStatus("LEARNING");
+            existing.setLearningStart(LocalDateTime.now());
+            existing.setLearningEnd(LocalDateTime.now().plusHours(hours));
+            existing.setLearningDurationHours(hours);
+            existing.setSampleRounds(0);
+            baselineMapper.insert(existing);
+            return existing;
+        }
+
+        // 刷新学习：保留已有的基线项，成稿时才替换，避免学习期内这台机器完全失去标准
+        existing.setStatus("LEARNING");
+        existing.setLearningStart(LocalDateTime.now());
+        existing.setLearningEnd(LocalDateTime.now().plusHours(hours));
+        existing.setLearningDurationHours(hours);
+        existing.setSampleRounds(0);
+        baselineMapper.updateById(existing);
+        clearSamples(existing.getId());
+        log.info("基线重新学习: agent={} type={} 时长={}h", agentId, type, hours);
+        return existing;
+    }
+
+    /** 物理清空某条基线积累的采样项（重新学习或成稿后调用，逻辑删除会撞唯一键） */
+    private void clearSamples(String baselineId) {
+        baselineSampleMapper.purgeByBaseline(baselineId);
+    }
+
+    /** 学习期内累积一轮快照样本 */
+    @Transactional
+    public Map<String, Object> accumulate(String agentId, String type, Baseline learning,
+                                          List<Map<String, Object>> items) {
+        int rounds = (learning.getSampleRounds() == null ? 0 : learning.getSampleRounds()) + 1;
+
+        // 一次查出该基线已有样本，避免 480 个进程逐条查库
+        Map<String, BaselineSample> existing = baselineSampleMapper.selectList(
+                        new LambdaQueryWrapper<BaselineSample>()
+                                .eq(BaselineSample::getBaselineId, learning.getId()))
+                .stream()
+                .collect(Collectors.toMap(BaselineSample::getItemHash, s -> s, (a, b) -> a));
+
+        LocalDateTime now = LocalDateTime.now();
+        int fresh = 0;
+        for (Map<String, Object> item : items) {
+            String key = buildItemKey(type, item);
+            String hash = md5(key);
+            BaselineSample sample = existing.get(hash);
+            try {
+                if (sample == null) {
+                    sample = new BaselineSample();
+                    sample.setBaselineId(learning.getId());
+                    sample.setItemKey(key);
+                    sample.setItemHash(hash);
+                    sample.setItemData(objectMapper.writeValueAsString(item));
+                    sample.setSeenCount(1);
+                    sample.setFirstSeen(now);
+                    sample.setLastSeen(now);
+                    baselineSampleMapper.insert(sample);
+                    fresh++;
+                } else {
+                    sample.setSeenCount((sample.getSeenCount() == null ? 0 : sample.getSeenCount()) + 1);
+                    sample.setLastSeen(now);
+                    sample.setItemData(objectMapper.writeValueAsString(item));
+                    baselineSampleMapper.updateById(sample);
+                }
+            } catch (Exception e) {
+                log.warn("采样项写入失败: agent={} type={} key={}", agentId, type, key);
+            }
+        }
+
+        learning.setSampleRounds(rounds);
+        baselineMapper.updateById(learning);
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("status", "LEARNING");
+        resp.put("rounds", rounds);
+        resp.put("sampled", items.size());
+        resp.put("newItems", fresh);
+        resp.put("totalDiff", 0);
+        return resp;
+    }
+
+    /**
+     * 完结学习：按出现频率成稿。
+     *
+     * 规则简单到能解释清楚：
+     * - 出现轮次 / 总轮次 >= 50% 才算"这机器的常态"；
+     * - 只有一轮采样时全部纳入（第一轮看见的就是当时的现状）；
+     * - 一条都收不到就明确告诉调用方原因，不再返回 200 + 什么也不做。
+     *
+     * 原来有基线项（说明这条基线此前生效过）则学完直接生效并升版本；
+     * 首次学习则转 PENDING_REVIEW 等人工审查。
+     */
+    @Transactional
+    public Map<String, Object> finishLearning(String agentId, String type) {
+        Baseline baseline = baselineMapper.selectOne(
                 new LambdaQueryWrapper<Baseline>()
                         .eq(Baseline::getAgentId, agentId)
                         .eq(Baseline::getType, type)
                         .eq(Baseline::getStatus, "LEARNING"));
-        if (existing != null) {
-            throw new BusinessException("该Agent的" + type + "基线正在学习中");
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("agentId", agentId);
+        resp.put("type", type);
+
+        if (baseline == null) {
+            resp.put("finished", false);
+            resp.put("reason", "没有处于学习中的基线");
+            return resp;
         }
 
-        Baseline baseline = new Baseline();
-        baseline.setAgentId(agentId);
-        baseline.setType(type);
-        baseline.setStatus("LEARNING");
-        baseline.setVersion(1);
-        baseline.setLearningStart(LocalDateTime.now());
-        baseline.setLearningEnd(LocalDateTime.now().plusHours(durationHours));
-        baseline.setLearningDurationHours(durationHours);
-        baselineMapper.insert(baseline);
-        return baseline;
+        int rounds = baseline.getSampleRounds() == null ? 0 : baseline.getSampleRounds();
+        resp.put("rounds", rounds);
+
+        boolean hadItems = baselineItemMapper.selectCount(new LambdaQueryWrapper<BaselineItem>()
+                .eq(BaselineItem::getBaselineId, baseline.getId())) > 0;
+
+        if (rounds == 0) {
+            abortLearning(baseline, hadItems);
+            resp.put("finished", false);
+            resp.put("reason", "学习期内没有收到任何快照。确认探针在线，且这台终端已加载该基线类型");
+            resp.put("status", baseline.getStatus());
+            return resp;
+        }
+
+        List<BaselineSample> samples = baselineSampleMapper.selectList(
+                new LambdaQueryWrapper<BaselineSample>().eq(BaselineSample::getBaselineId, baseline.getId()));
+
+        List<Map<String, Object>> kept = new ArrayList<>();
+        for (BaselineSample sample : samples) {
+            int seen = sample.getSeenCount() == null ? 0 : sample.getSeenCount();
+            double frequency = (double) seen / rounds;
+            if (rounds == 1 || frequency >= FREQUENCY_THRESHOLD) {
+                try {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> data = objectMapper.readValue(sample.getItemData(), Map.class);
+                    kept.add(data);
+                } catch (Exception e) {
+                    log.warn("采样数据解析失败，跳过: {}", sample.getItemKey());
+                }
+            }
+        }
+
+        resp.put("sampled", samples.size());
+        if (kept.isEmpty()) {
+            abortLearning(baseline, hadItems);
+            resp.put("finished", false);
+            resp.put("reason", "采样 " + rounds + " 轮、共 " + samples.size() + " 个项，没有一项出现率达到 50%");
+            resp.put("status", baseline.getStatus());
+            return resp;
+        }
+
+        saveItems(baseline.getId(), type, kept);
+        clearSamples(baseline.getId());
+
+        baseline.setStatus(hadItems ? "ACTIVE" : "PENDING_REVIEW");
+        baseline.setVersion((baseline.getVersion() == null ? 1 : baseline.getVersion())
+                + (hadItems ? 1 : 0));
+        baseline.setLearningEnd(LocalDateTime.now());
+        // 采样轮次只在学习期内有意义，成稿后归零，免得 ACTIVE 的基线还挂着「已采 N 轮」
+        baseline.setSampleRounds(0);
+        baselineMapper.updateById(baseline);
+
+        resp.put("finished", true);
+        resp.put("kept", kept.size());
+        resp.put("status", baseline.getStatus());
+        log.info("基线学习完结: agent={} type={} 轮次={} 采样={} 成稿={} 状态={}",
+                agentId, type, rounds, samples.size(), kept.size(), baseline.getStatus());
+        return resp;
+    }
+
+    /**
+     * 学习没成稿时退出学习态。
+     *
+     * 原先失败分支直接 return，状态留在 LEARNING，于是这条基线永久卡死：
+     * 再点「开始学习」会被"正在学习中"挡住，用户没有任何自救手段。
+     * 之前有基线项（说明本来生效过）就恢复 ACTIVE，否则置 INACTIVE 等重新学习。
+     */
+    private void abortLearning(Baseline baseline, boolean hadItems) {
+        baseline.setStatus(hadItems ? "ACTIVE" : "INACTIVE");
+        baseline.setLearningEnd(LocalDateTime.now());
+        baseline.setSampleRounds(0);
+        baselineMapper.updateById(baseline);
+        clearSamples(baseline.getId());
     }
 
     /**
@@ -129,9 +318,8 @@ public class BaselineService {
     }
 
     private void saveItems(String baselineId, String type, List<Map<String, Object>> items) {
-        // 清除旧的基线项
-        baselineItemMapper.delete(
-                new LambdaQueryWrapper<BaselineItem>().eq(BaselineItem::getBaselineId, baselineId));
+        // 清除旧的基线项（物理删，逻辑删会让每次成稿都留下一批 deleted=1 的旧行）
+        baselineItemMapper.purgeByBaseline(baselineId);
 
         // 插入新的基线项
         for (Map<String, Object> item : items) {
@@ -148,79 +336,19 @@ public class BaselineService {
     }
 
     /**
-     * S-BL-009: 时序频率分析学习 (Phase 6 核心)
+     * S-BL-009: 完结学习并生成基线（原「时序频率分析学习」）
+     *
+     * 旧实现从 asset-service 的历史记录反推：把 host_asset_record 按 last_updated 分组当快照。
+     * 但那是每个指纹一条的幂等表，last_updated 只是"最后一次出现时间"，
+     * 同一进程只能落在一个时间戳里，出现次数恒为 1，频率 = 1/组数，
+     * 永远低于 50% 阈值 —— 实测 1027 条真实进程记录只产出 2 条。
+     *
+     * 现在改为消费 baseline_sample（学习期每轮快照累积出来的样本），
+     * 频率 = seen_count / sample_rounds，语义与"这机器多久出现一次"一致。
      */
     @Transactional
-    public void learnFromHistory(String agentId, String type) {
-        Baseline baseline = baselineMapper.selectOne(
-                new LambdaQueryWrapper<Baseline>()
-                        .eq(Baseline::getAgentId, agentId)
-                        .eq(Baseline::getType, type)
-                        .eq(Baseline::getStatus, "LEARNING"));
-
-        if (baseline == null)
-            return;
-
-        LocalDateTime startTime = baseline.getLearningStart();
-        LocalDateTime endTime = LocalDateTime.now();
-
-        // 1. 获取历史记录
-        List<Map<String, Object>> rawRecords = assetServiceClient.getAssetHistory(agentId, type, startTime, endTime);
-        if (rawRecords.isEmpty())
-            return;
-
-        // 2. 按时间戳分组 (模拟快照次数)
-        Map<String, List<Map<String, Object>>> snapshots = new HashMap<>();
-        for (Map<String, Object> record : rawRecords) {
-            String updateTime = (String) record.get("lastUpdated");
-            if (updateTime != null) {
-                snapshots.computeIfAbsent(updateTime, k -> new ArrayList<>()).add(record);
-            }
-        }
-
-        int totalSnapshots = snapshots.size();
-        if (totalSnapshots == 0)
-            return;
-
-        // 3. 统计每个项的出现频率
-        Map<String, Integer> keyCountMap = new HashMap<>();
-        Map<String, Map<String, Object>> keyDataMap = new HashMap<>();
-
-        for (List<Map<String, Object>> snapshotItems : snapshots.values()) {
-            Set<String> keysInSnapshot = new HashSet<>();
-            for (Map<String, Object> itemRecord : snapshotItems) {
-                try {
-                    String assetDataStr = (String) itemRecord.get("assetData");
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> data = objectMapper.readValue(assetDataStr, Map.class);
-                    String key = buildItemKey(type, data);
-                    keysInSnapshot.add(key);
-                    keyDataMap.put(key, data);
-                } catch (Exception ignored) {
-                }
-            }
-            for (String key : keysInSnapshot) {
-                keyCountMap.put(key, keyCountMap.getOrDefault(key, 0) + 1);
-            }
-        }
-
-        // 4. 筛选高频项
-        List<Map<String, Object>> filteredItems = new ArrayList<>();
-        for (var entry : keyCountMap.entrySet()) {
-            double frequency = (double) entry.getValue() / totalSnapshots;
-            if (frequency >= FREQUENCY_THRESHOLD) {
-                filteredItems.add(keyDataMap.get(entry.getKey()));
-            }
-        }
-
-        // 5. 更新基线
-        saveItems(baseline.getId(), type, filteredItems);
-        baseline.setStatus("PENDING_REVIEW");
-        baseline.setLearningEnd(endTime);
-        baselineMapper.updateById(baseline);
-
-        log.info("Baseline learning completed for {} types {}. total snapshots: {}, items: {}",
-                agentId, type, totalSnapshots, filteredItems.size());
+    public Map<String, Object> learnFromHistory(String agentId, String type) {
+        return finishLearning(agentId, type);
     }
 
     /**
@@ -241,6 +369,18 @@ public class BaselineService {
      */
     @Transactional
     public Map<String, Object> snapshotCompare(String agentId, String type, List<Map<String, Object>> currentData) {
+        // 学习中的基线先累积样本，不做比对：这一阶段的目的就是把"常态"收进来，
+        // 拿还没成稿的标准去判偏差，只会把整台机器的进程都报成新增。
+        Baseline learning = baselineMapper.selectOne(
+                new LambdaQueryWrapper<Baseline>()
+                        .eq(Baseline::getAgentId, agentId)
+                        .eq(Baseline::getType, type)
+                        .eq(Baseline::getStatus, "LEARNING")
+                        .last("LIMIT 1"));
+        if (learning != null) {
+            return accumulate(agentId, type, learning, currentData);
+        }
+
         Baseline baseline = findActiveBaseline(agentId, type);
 
         Map<String, Object> resp = new LinkedHashMap<>();
@@ -272,12 +412,46 @@ public class BaselineService {
         return resp;
     }
 
-    /** 当前生效基线的类型清单（Agent 用来判断需要上报哪些快照） */
+    /** 学习进度：页面显示「已采样 N 轮 / 还有多久到期」，避免学习中状态是个黑盒 */
+    public Map<String, Object> getLearningProgress(String agentId, String type) {
+        Baseline baseline = baselineMapper.selectOne(
+                new LambdaQueryWrapper<Baseline>()
+                        .eq(Baseline::getAgentId, agentId)
+                        .eq(Baseline::getType, type)
+                        .eq(Baseline::getStatus, "LEARNING")
+                        .last("LIMIT 1"));
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("agentId", agentId);
+        resp.put("type", type);
+        if (baseline == null) {
+            resp.put("learning", false);
+            return resp;
+        }
+
+        Long sampled = baselineSampleMapper.selectCount(
+                new LambdaQueryWrapper<BaselineSample>().eq(BaselineSample::getBaselineId, baseline.getId()));
+
+        resp.put("learning", true);
+        resp.put("baselineId", baseline.getId());
+        resp.put("rounds", baseline.getSampleRounds() == null ? 0 : baseline.getSampleRounds());
+        resp.put("sampled", sampled == null ? 0 : sampled);
+        resp.put("learningStart", baseline.getLearningStart() == null ? null : baseline.getLearningStart().toString());
+        resp.put("learningEnd", baseline.getLearningEnd() == null ? null : baseline.getLearningEnd().toString());
+        return resp;
+    }
+
+    /**
+     * 当前需要上报快照的基线类型清单。
+     *
+     * LEARNING 也要下发：边收边学依赖 Agent 在学习期持续上报快照，
+     * 只返回 ACTIVE 的话，新发起的基线永远收不到样本，学到最后还是 0 条。
+     */
     public Map<String, Object> getActiveTypes(String agentId) {
         List<Baseline> baselines = baselineMapper.selectList(
                 new LambdaQueryWrapper<Baseline>()
                         .eq(Baseline::getAgentId, agentId)
-                        .eq(Baseline::getStatus, "ACTIVE"));
+                        .in(Baseline::getStatus, "ACTIVE", "LEARNING"));
 
         Map<String, Object> types = new LinkedHashMap<>();
         for (Baseline b : baselines) {
@@ -288,6 +462,11 @@ public class BaselineService {
             meta.put("itemCount", itemCount == null ? 0 : itemCount);
             meta.put("baselineId", b.getId());
             meta.put("scope", "LOCAL");
+            meta.put("status", b.getStatus());
+            if ("LEARNING".equals(b.getStatus())) {
+                meta.put("sampleRounds", b.getSampleRounds() == null ? 0 : b.getSampleRounds());
+                meta.put("learningEnd", b.getLearningEnd() == null ? null : b.getLearningEnd().toString());
+            }
             types.put(b.getType(), meta);
         }
 
@@ -451,8 +630,7 @@ public class BaselineService {
                         .eq(Baseline::getAgentId, GLOBAL_AGENT)
                         .eq(Baseline::getType, type));
         for (Baseline template : templates) {
-            baselineItemMapper.delete(
-                    new LambdaQueryWrapper<BaselineItem>().eq(BaselineItem::getBaselineId, template.getId()));
+            baselineItemMapper.purgeByBaseline(template.getId());
             baselineMapper.deleteById(template.getId());
         }
     }
@@ -743,8 +921,7 @@ public class BaselineService {
         baselineMapper.updateById(target);
 
         // 清除目标旧项
-        baselineItemMapper.delete(
-                new LambdaQueryWrapper<BaselineItem>().eq(BaselineItem::getBaselineId, target.getId()));
+        baselineItemMapper.purgeByBaseline(target.getId());
 
         // 复制项
         List<BaselineItem> sourceItems = baselineItemMapper.selectList(
@@ -787,6 +964,12 @@ public class BaselineService {
         } else {
             baselineItemMapper.insert(bi);
         }
+    }
+
+    /** item_key 可能包含很长的程序路径，用 md5 做唯一键避免超索引长度 */
+    private String md5(String text) {
+        return org.springframework.util.DigestUtils.md5DigestAsHex(
+                text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     /** 根据基线类型构造比对键 (增强画像能力) */

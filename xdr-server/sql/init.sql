@@ -144,11 +144,42 @@ CREATE TABLE IF NOT EXISTS baseline (
     unit_level3 VARCHAR(100),
     unit_level4 VARCHAR(100),
     responsible_person VARCHAR(50),
+    sample_rounds INT NOT NULL DEFAULT 0 COMMENT '学习期已收到的快照轮次',
     deleted INT NOT NULL DEFAULT 0,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE INDEX idx_agent_type (agent_id, type),
     INDEX idx_status (status)
+);
+
+-- 存量库升级：学习改为"边收边学"后需要记录采样轮次。可重复执行。
+SET @col_exists := (SELECT COUNT(*) FROM information_schema.columns
+                    WHERE table_schema = DATABASE() AND table_name = 'baseline'
+                      AND column_name = 'sample_rounds');
+SET @ddl := IF(@col_exists = 0,
+    'ALTER TABLE baseline ADD COLUMN sample_rounds INT NOT NULL DEFAULT 0 COMMENT ''学习期已收到的快照轮次'' AFTER responsible_person',
+    'DO 0');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 学习采样：学习期内 Agent 每上报一轮快照，就把其中每一项累加一次。
+-- 学习结束时按 seen_count / sample_rounds 决定哪些项进基线，
+-- 这样常驻进程（每轮都在）会被保留，偶发进程（只出现一两轮）会被过滤。
+-- 不能用 host_asset_record 的历史反推：那是每个指纹一条的幂等表，
+-- last_updated 只是"最后一次出现时间"，按它分组得到的"快照"每轮只有几条，频率恒低于阈值。
+CREATE TABLE IF NOT EXISTS baseline_sample (
+    id VARCHAR(36) PRIMARY KEY,
+    baseline_id VARCHAR(36) NOT NULL,
+    item_key VARCHAR(512) NOT NULL COMMENT '比对键值（原文）',
+    item_hash CHAR(32) NOT NULL COMMENT 'item_key 的 md5，用作唯一键，避免长路径超索引长度',
+    item_data TEXT COMMENT '该项最近一次上报的原始数据',
+    seen_count INT NOT NULL DEFAULT 0 COMMENT '在多少轮快照中出现过',
+    first_seen DATETIME,
+    last_seen DATETIME,
+    deleted INT NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE INDEX uk_sample_key (baseline_id, item_hash),
+    INDEX idx_sample_baseline (baseline_id)
 );
 
 CREATE TABLE IF NOT EXISTS baseline_item (

@@ -89,6 +89,9 @@
               <div class="elite-status-pill" :class="row.status.toLowerCase()">
                 <span class="status-dot"></span>
                 {{ statusLabel(row.status) }}
+                <span v-if="row.status === 'LEARNING' && row.sampleRounds" class="ml-4">
+                  已采 {{ row.sampleRounds }} 轮
+                </span>
               </div>
             </template>
           </el-table-column>
@@ -113,6 +116,12 @@
                       <el-dropdown-item @click="viewItems(row)">查看明细</el-dropdown-item>
                       <el-dropdown-item @click="handleCopy(row)">克隆副本</el-dropdown-item>
                       <el-dropdown-item @click="handlePromote(row)">设为全网模板</el-dropdown-item>
+                      <el-dropdown-item
+                        v-if="row.status === 'LEARNING'"
+                        divided
+                        :disabled="completing === row.agentId"
+                        @click="handleCompleteLearning(row)"
+                      >立即完成学习</el-dropdown-item>
                       <el-dropdown-item divided @click="handleApprove(row)">固化为基线</el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
@@ -201,15 +210,60 @@
         <el-button class="elite-button tertiary" @click="itemsVisible = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <!-- 定义新基线：选终端 + 定采样时长 -->
+    <el-dialog v-model="createVisible" title="定义新基线" width="560px" class="elite-dialog">
+      <div class="create-baseline-body">
+        <p class="create-tip">
+          对选中的终端发起{{ typeLabel(activeType) }}基线学习。学习期内探针每上报一轮快照，
+          系统就把这一轮的内容累计一次；到期或点「立即完成学习」时，出现率 ≥50% 的项写进基线。
+        </p>
+
+        <el-form label-width="90px">
+          <el-form-item label="目标终端">
+            <el-select
+              v-model="createForm.agentId"
+              filterable
+              placeholder="选择终端（可搜索主机名）"
+              style="width: 100%"
+            >
+              <el-option
+                v-for="t in terminals"
+                :key="t.agentId"
+                :label="terminalLabel(t)"
+                :value="t.agentId"
+              />
+            </el-select>
+            <div class="form-hint">共 {{ terminals.length }} 台终端可选，离线终端会在下次在线时开始上报</div>
+          </el-form-item>
+
+          <el-form-item label="采样时长">
+            <el-radio-group v-model="createForm.durationHours">
+              <el-radio-button :value="1">1 小时</el-radio-button>
+              <el-radio-button :value="6">6 小时</el-radio-button>
+              <el-radio-button :value="24">24 小时</el-radio-button>
+            </el-radio-group>
+            <div class="form-hint">时长只决定自动成稿的时间点，期间可随时手动完成</div>
+          </el-form-item>
+        </el-form>
+      </div>
+      <template #footer>
+        <el-button class="elite-button tertiary" @click="createVisible = false">取消</el-button>
+        <el-button type="primary" class="elite-button shadow-btn" :loading="creating" @click="submitCreate">
+          开始学习
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
 import {
-  getBaselines, getBaselineItems, approveBaseline, startLearning,
+  getBaselines, getBaselineItems, approveBaseline, startLearning, completeLearning,
   getBaselineStats, getBaselineDiffs, copyBaseline, promoteToTemplate
 } from '@/api/baseline'
+import { getAssets } from '@/api/asset'
 import { Plus, Compass, Connection, Switch } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -230,6 +284,17 @@ const pageSize = ref(20)
 const total = ref(0)
 const batchLoading = ref(false)
 const selectedRow = ref<any>(null)
+
+/**
+ * 终端清单：来自资产服务，不是来自"已有基线"。
+ * 基线学习的目标是「还没有基线的机器」，从基线列表里取终端等于要求先有基线才能建基线。
+ */
+const terminals = ref<any[]>([])
+
+const createVisible = ref(false)
+const creating = ref(false)
+const createForm = reactive({ agentId: '', durationHours: 24 })
+const completing = ref('')
 
 const stats = reactive<any>({ activeBaselines: 0, recentViolations: 0, details: {}, latest: {} })
 
@@ -275,7 +340,31 @@ const diffGroups = computed(() => {
   ].filter(g => g.items.length > 0)
 })
 
-onMounted(() => fetchBaselines())
+onMounted(() => {
+  fetchBaselines()
+  fetchTerminals()
+})
+
+/** 拉全量终端作为学习目标来源。在线排前面：离线终端要等它下次上线才开始上报 */
+async function fetchTerminals() {
+  try {
+    const res: any = await getAssets({ page: 1, size: 200 })
+    const data = res.data
+    const list = Array.isArray(data) ? data : (data?.records || [])
+    terminals.value = list.slice().sort((a: any, b: any) => {
+      const rank = (t: any) => (t.status === 'ONLINE' ? 0 : 1)
+      return rank(a) - rank(b) || String(a.hostname || '').localeCompare(String(b.hostname || ''))
+    })
+  } catch {
+    terminals.value = []
+  }
+}
+
+function terminalLabel(t: any) {
+  const name = t.hostname || String(t.agentId).slice(-8)
+  const state = t.status === 'ONLINE' ? '在线' : '离线'
+  return `${name} · ${t.osType || ''} · ${state}`
+}
 
 function statusLabel(status: string) {
   const map: Record<string, string> = {
@@ -375,43 +464,106 @@ async function viewItems(row: any) {
   }
 }
 
+/**
+ * 全网学习：对「还没有基线」的终端批量发起学习。
+ *
+ * 目标来源是资产清单里的终端，不是当前列表里的基线行 —— 否则第一台机器永远无法开始。
+ * 已有该类型基线的（任何状态）跳过，避免重复触发报"正在学习中"。
+ */
 async function handleBatchLearning() {
-  const targets = baselines.value.map(b => b.agentId).filter(Boolean)
+  await fetchTerminals()
+
+  // 用全量列表判断"哪些终端已有该类型基线"，不能用当前页（分页 20 条会漏判，导致重复发起）
+  let existing = new Set<string>()
+  try {
+    const res: any = await getBaselines({ type: activeType.value })
+    const all = Array.isArray(res.data) ? res.data : (res.data?.records || [])
+    existing = new Set(all.map((b: any) => b.agentId))
+  } catch {
+    existing = new Set(baselines.value.map(b => b.agentId))
+  }
+
+  const targets = terminals.value
+    .map(t => t.agentId)
+    .filter((id: string) => id && !existing.has(id))
+
   if (!targets.length) {
-    ElMessage.warning('当前列表没有可学习的终端')
+    ElMessage.warning(
+      terminals.value.length
+        ? `全部 ${terminals.value.length} 台终端都已有${typeLabel(activeType.value)}基线，无需学习`
+        : '还没有终端上报，先确认探针已安装并在线'
+    )
     return
   }
+
   batchLoading.value = true
   let ok = 0
   let fail = 0
-  for (const agentId of targets.slice(0, 20)) {
+  for (const agentId of targets.slice(0, 50)) {
     try {
-      await startLearning(agentId, activeType.value, 168)
+      await startLearning(agentId, activeType.value, 24)
       ok++
     } catch {
       fail++
     }
   }
   batchLoading.value = false
-  ElMessage.success(`已触发 ${ok} 个终端的基线学习${fail ? `，${fail} 个失败（可能已在学习中）` : ''}`)
+  ElMessage.success(`已对 ${ok} 台终端发起学习（24 小时采样）${fail ? `，${fail} 台失败` : ''}`)
+  await fetchBaselines()
 }
 
-async function handleCreate() {
+/** 定义新基线：先选终端再定采样时长，不再手输 Agent ID */
+function handleCreate() {
+  createForm.agentId = ''
+  createForm.durationHours = 24
+  createVisible.value = true
+}
+
+async function submitCreate() {
+  if (!createForm.agentId) {
+    ElMessage.warning('请选择要建立基线的终端')
+    return
+  }
+  creating.value = true
   try {
-    const result: any = await ElMessageBox.prompt(
-      '输入要纳入基线学习的 Agent ID，学习周期 168 小时（7 天）',
-      '定义新基线',
-      { confirmButtonText: '开始学习', cancelButtonText: '取消', inputPlaceholder: 'AGENT-XXXXXXXX' }
+    await startLearning(createForm.agentId, activeType.value, createForm.durationHours)
+    ElMessage.success(
+      `已启动${typeLabel(activeType.value)}基线学习，采样 ${createForm.durationHours} 小时，期间探针每轮上报都会被计入`
     )
-    const value = result?.value
-    if (!value) return
-    await startLearning(String(value).trim(), activeType.value, 168)
-    ElMessage.success('已启动基线学习')
+    createVisible.value = false
     await fetchBaselines()
-  } catch (e: any) {
-    if (e !== 'cancel' && e !== 'close') {
-      // 请求错误已由拦截器提示
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    creating.value = false
+  }
+}
+
+/** 立即完结学习：不再等定时任务，直接把已采到的样本成稿 */
+async function handleCompleteLearning(row: any) {
+  if (!row?.agentId) return
+  completing.value = row.agentId
+  try {
+    await ElMessageBox.confirm(
+      `立即结束「${String(row.agentId).slice(-8)}」的${typeLabel(row.type)}基线学习并成稿？` +
+      '采样不足会明确告知原因。',
+      '完成学习',
+      { confirmButtonText: '立即成稿', cancelButtonText: '取消', type: 'warning', customClass: 'elite-message-box' }
+    )
+    const res: any = await completeLearning(row.agentId, row.type)
+    const d = res.data || {}
+    if (d.finished) {
+      ElMessage.success(
+        `成稿 ${d.kept} 条（采样 ${d.rounds} 轮、共 ${d.sampled} 项），状态：${statusLabel(d.status)}`
+      )
+      await fetchBaselines()
+    } else {
+      ElMessage.warning(`未成稿：${d.reason || '采样不足'}`)
     }
+  } catch (e: any) {
+    if (e !== 'cancel' && e !== 'close') { /* 拦截器已提示 */ }
+  } finally {
+    completing.value = ''
   }
 }
 
@@ -633,4 +785,13 @@ function formatItems(items: any[]) {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
 }
 .arrow-line { width: 1px; height: 60px; background: linear-gradient(to bottom, transparent, var(--card-border), transparent); }
+
+/* 定义新基线对话框 */
+.create-baseline-body { padding: 4px 4px 0; }
+.create-tip {
+  font-size: 12.5px; line-height: 1.8; color: #5B6675;
+  background: var(--bg-subtle, #F5F8FD); border-radius: 8px;
+  padding: 12px 14px; margin: 0 0 18px;
+}
+.form-hint { font-size: 11.5px; color: #8A94A6; line-height: 1.6; margin-top: 6px; }
 </style>

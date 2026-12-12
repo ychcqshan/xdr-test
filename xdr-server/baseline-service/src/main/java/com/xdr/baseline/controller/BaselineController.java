@@ -49,13 +49,25 @@ public class BaselineController {
         return ApiResponse.ok(baselineService.startLearning(agentId, type, durationHours));
     }
 
-    /** S-BL-009: 强制完成学习并从历史记录生成基线 (Phase 6) */
+    /**
+     * S-BL-009: 立即完结学习并成稿。
+     *
+     * 返回真实结果：采样几轮、收了多少项、成稿几条、没成稿的原因。
+     * 原实现返回 void，接口永远 200，前端看不出"什么也没发生"。
+     */
     @PostMapping("/{agentId}/{type}/learn/complete")
-    public ApiResponse<Void> completeLearning(
+    public ApiResponse<Map<String, Object>> completeLearning(
             @PathVariable String agentId,
             @PathVariable String type) {
-        baselineService.learnFromHistory(agentId, type);
-        return ApiResponse.ok();
+        return ApiResponse.ok(baselineService.learnFromHistory(agentId, type));
+    }
+
+    /** 学习进度：已采样轮次与收进来的项数，供页面显示「学习中」的真实状态 */
+    @GetMapping("/{agentId}/{type}/learning")
+    public ApiResponse<Map<String, Object>> learningProgress(
+            @PathVariable String agentId,
+            @PathVariable String type) {
+        return ApiResponse.ok(baselineService.getLearningProgress(agentId, type));
     }
 
     /** S-BL-004: 导入当前系统为基线 */
