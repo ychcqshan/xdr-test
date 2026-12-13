@@ -325,6 +325,25 @@ public class AssetService {
     }
 
     /**
+     * 外联对端聚合（周期外联 / C2 心跳分析）。
+     * <p>
+     * 返回每个公网或内网对端在时间窗内出现的**采集批次数**、端口是否固定、每次连接数的波动范围，
+     * 以及它占全部批次的比例。这些是判断"是否为固定周期外联"唯一可靠的依据：
+     * 单次抽样明细看不出周期，全量明细又拉不动（单机 20 万条）。
+     */
+    public java.util.Map<String, Object> aggregateTrafficPeers(String agentId, int hours, int minBatches,
+            int limit) {
+        int h = Math.min(Math.max(hours, 1), 168);
+        int total = hostAssetRecordService.countTrafficBatches(agentId, h);
+        List<Map<String, Object>> peers = hostAssetRecordService.aggregateTrafficPeers(agentId, h, minBatches, limit);
+        java.util.Map<String, Object> pack = new java.util.LinkedHashMap<>();
+        pack.put("hours", h);
+        pack.put("totalBatches", total);
+        pack.put("peers", peers);
+        return pack;
+    }
+
+    /**
      * S-ASSET-002: 资产聚合详情 (Phase 2, 6, 11 & 15)
      */
     public AssetDetailDTO getAggregatedAssetDetail(String agentId, java.time.LocalDateTime startTime,

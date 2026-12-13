@@ -80,11 +80,14 @@ public class ToolRegistry {
         add(new InsightTool("asset.events", Catalog.SK_ASSET_DETAIL, "网络与登录事件",
                 "取指定终端的事件型数据（带时间戳、可看趋势）：DNS（域名解析记录，查 C2 外联线索）、"
                         + "TRAFFIC（网络流，含源/目的 IP、端口与次数）、LOGIN（登录事件）、USB（外设事件）。"
+                        + "返回里 topPeers/topDomains 是按对端与域名聚合的去重统计（hits 为次数、"
+                        + "batches 为出现在几个采集批次，>1 说明反复发生），suspectDomains/nonStandardPeers "
+                        + "是代码判定的形态特征（随机串域名、公网非标准端口），samples 只是抽样明细。"
                         + "要判断「有没有外联可疑域名」或「什么时候连过哪里」，用这个而不是 port 清单。",
                 schema(props(
                         "agentId", agentIdParam(),
                         "type", enumParam("事件类型", List.of("DNS", "TRAFFIC", "LOGIN", "USB")),
-                        "limit", param("integer", "返回条数，默认 50，最多 80")), List.of()),
+                        "limit", param("integer", "抽样条数，默认 50，最多 80（聚合统计基于这些抽样）")), List.of()),
                 (args, bound) -> {
                     String id = agentId(args, bound);
                     if (id == null) {
@@ -103,6 +106,25 @@ public class ToolRegistry {
                         return needAgent("t.asset.timeline");
                     }
                     return query.assetTimeline(id);
+                }));
+
+        add(new InsightTool("asset.beacon", Catalog.SK_ASSET_DETAIL, "周期外联分析",
+                "按采集批次统计指定终端的外联对端：每个对端出现在几个批次（batches）、"
+                        + "占全部批次的覆盖率、端口是否固定、每次连接数的波动范围。"
+                        + "这是判断「有没有 C2 心跳 / 固定周期外联」的唯一可靠依据 —— "
+                        + "asset.events 的明细抽样全在同一个批次里，看不出周期。"
+                        + "用户问心跳、守卫、定时回连、外联规律时优先用这个。",
+                schema(props(
+                        "agentId", agentIdParam(),
+                        "hours", param("integer", "回溯小时数，默认 12，最多 168（越大越慢，先用 12）"),
+                        "minBatches", param("integer", "只返回出现在至少几个批次的对端，默认 3")), List.of()),
+                (args, bound) -> {
+                    String id = agentId(args, bound);
+                    if (id == null) {
+                        return needAgent("t.asset.beacon");
+                    }
+                    return query.trafficPeers(id, integer(args.get("hours"), 12),
+                            integer(args.get("minBatches"), 3));
                 }));
 
         add(new InsightTool("asset.forensics", Catalog.SK_ASSET_DETAIL, "深度取证报告",

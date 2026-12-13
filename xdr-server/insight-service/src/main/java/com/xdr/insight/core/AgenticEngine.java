@@ -106,6 +106,12 @@ public class AgenticEngine {
 
         List<Map<String, Object>> toolTrail = new ArrayList<>();
         Set<String> allowedNumbers = new LinkedHashSet<>();
+        // 提问与绑定标签里的数字（IP、agentId 片段、时间）是用户自己给的，不是模型编的：
+        // 不先登记就会出现「问 AGENT-85CE…，答完反而提示 85/3753 未溯源」这种噪声。
+        collectNumbers(question, allowedNumbers);
+        if (bound != null && bound.present()) {
+            collectNumbers(bound.display() + " " + bound.id(), allowedNumbers);
+        }
         int round = 0;
         int toolCalls = 0;
         int failedTools = 0;
@@ -237,7 +243,7 @@ public class AgenticEngine {
         ans.setConclusion(conclusion.isBlank() ? firstLine(text) : truncate(conclusion, 80));
         ans.setBody(body);
         ans.setActions(actionsOf(text));
-        ans.setFollowUps(followUps(role));
+        ans.setFollowUps(followUps(role, bound, toolTrail));
         ans.setDurationMs(System.currentTimeMillis() - t0);
         ans.setLlmModel(cfg.getModel());
         ans.setLlmMs(llmMs);
@@ -288,6 +294,12 @@ public class AgenticEngine {
                 - 告警结果里的 total 是该终端**全部等级合计**的条数，不是某一等级的条数。
                   没有按等级查过的，就不要写"高危 N 条"；需要分级数字就再调一次 alert.search 带上 level。
                 - 终端状态为 OFFLINE 时，所有明细都是**最后一次上报的快照**，不是当前实时状态，必须说明这一点。
+                - asset.events 的 topPeers / topDomains 是去重聚合（hits=次数、batches=出现在几个采集批次，
+                  batches 大于 1 说明反复发生），suspectDomains / nonStandardPeers 是代码判定的形态特征；
+                  samples 只是抽样，禁止用抽样条数当作事件总数，也禁止说"只连过这几个地址"。
+                - 判断"周期/心跳"只能靠 asset.beacon：它会给 batches（出现在几个采集批次）、coverage、
+                  端口是否固定、以及命中规则的对端。有 suspect 标注的才能写"疑似固定周期外联"；
+                  没标注最多写"反复外联但未达判定条件"，禁止凭端口号或域名猜。
                 - 不要描述你调用了什么工具、也不要输出思考过程，只给最终正文。
 
                 【输出格式】严格三节，不要多也不要少，全文不超过 420 字：
@@ -455,6 +467,20 @@ public class AgenticEngine {
                 keep = Math.max(1, keep / 2);
                 m.put("data", new ArrayList<>(list.subList(0, keep)));
                 m.put("note", "结果过长，仅回灌前 " + keep + " 条（共 " + list.size() + " 条）；需要更多请缩小查询范围");
+                json = write(m);
+            }
+        }
+        // 聚合结果（事件统计）是 Map：超长时先扔明细样本，保住 topPeers/topDomains 这些统计数字。
+        // 反过来做就白瞎了 —— 模型会看到一堆抽样明细，却看不到"去重对端 37 个"这种结论性数字。
+        if (json.length() > MAX_TOOL_CHARS && data instanceof Map<?, ?> dm) {
+            Map<String, Object> copy = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> e : dm.entrySet()) {
+                copy.put(String.valueOf(e.getKey()), e.getValue());
+            }
+            boolean dropped = copy.remove("samples") != null;
+            if (dropped) {
+                m.put("data", copy);
+                m.put("note", "明细样本过长已省略，聚合统计完整保留；需要明细请调小 limit");
                 json = write(m);
             }
         }
@@ -667,13 +693,47 @@ public class AgenticEngine {
         }
     }
 
-    private List<String> followUps(AgentRole role) {
-        List<String> s = role.getSuggestions();
-        if (s == null || s.isEmpty()) {
-            return List.of("把关键发现里涉及的数据再展开一层", "这些结论里哪一条最需要今天处理",
-                    "按 ATT&CK 视角给一条排查路径");
+    private List<String> followUps(AgentRole role, Bound bound, List<Map<String, Object>> trail) {
+        java.util.Set<String> used = new java.util.LinkedHashSet<>();
+        for (Map<String, Object> one : trail) {
+            used.add(String.valueOf(one.get("tool")));
         }
-        return s.size() > 3 ? s.subList(0, 3) : s;
+        boolean onHost = bound != null && bound.present();
+        String host = onHost ? bound.display() : "这台机器";
+        List<String> out = new ArrayList<>();
+        // 追问按"本轮真的取过什么"来给：固定三句会出现「只查过外联却建议你看告警等级」这种
+        // 对不上的建议，用户点了只会再等 20 秒。
+        if (used.contains("asset.events")) {
+            out.add("这些外联里哪几个最像 C2 心跳");
+        }
+        if (used.contains("asset.forensics")) {
+            out.add("取证里的可疑项怎么逐条验证");
+        }
+        if (used.contains("alert.search") || used.contains("alert.detail")) {
+            out.add("这几条告警的处置顺序该怎么排");
+        }
+        if (used.contains("asset.inventory") || used.contains("asset.profile")) {
+            out.add(onHost ? host + " 有哪些自启动项该删" : "这几台机器的自启动项有可疑的吗");
+        }
+        if (out.size() < 3 && onHost) {
+            out.add("按 ATT&CK 给 " + host + " 一条排查路径");
+        }
+        if (out.size() < 3) {
+            out.add("把关键发现里涉及的数据再展开一层");
+        }
+        if (out.size() < 3) {
+            out.add("这些结论里哪一条最需要今天处理");
+        }
+        List<String> fallback = role.getSuggestions();
+        for (String s : fallback == null ? List.<String>of() : fallback) {
+            if (out.size() >= 3) {
+                break;
+            }
+            if (!out.contains(s)) {
+                out.add(s);
+            }
+        }
+        return out.size() > 3 ? out.subList(0, 3) : out;
     }
 
     private String cleanText(String s) {

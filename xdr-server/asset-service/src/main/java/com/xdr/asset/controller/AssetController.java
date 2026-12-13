@@ -91,6 +91,19 @@ public class AssetController {
         return ApiResponse.ok(assetService.getRecentEvents(agentId, type, limit));
     }
 
+    /**
+     * 外联对端聚合：按采集批次统计每个对端的出现次数、端口是否固定、每次连接数波动。
+     * 用于判断"是否存在固定周期外联（C2 心跳）"——抽样明细看不出周期，全量明细又拉不动。
+     */
+    @GetMapping("/{agentId}/traffic-peers")
+    public ApiResponse<Map<String, Object>> trafficPeers(
+            @PathVariable String agentId,
+            @RequestParam(defaultValue = "24") int hours,
+            @RequestParam(defaultValue = "3") int minBatches,
+            @RequestParam(defaultValue = "20") int limit) {
+        return ApiResponse.ok(assetService.aggregateTrafficPeers(agentId, hours, minBatches, limit));
+    }
+
     /** S-ASSET-010: 获取指定时间点的资产快照 (时光机) */
     @GetMapping("/{agentId}/timeline")
     public ApiResponse<java.util.List<com.xdr.asset.model.HostAssetRecord>> getAssetTimeline(

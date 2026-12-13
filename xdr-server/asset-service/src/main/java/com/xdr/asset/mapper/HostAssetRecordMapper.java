@@ -57,4 +57,38 @@ public interface HostAssetRecordMapper extends BaseMapper<HostAssetRecord> {
                         "AND last_updated < #{threshold} LIMIT #{limit}")
         int purgeExpiredEvents(@Param("threshold") LocalDateTime threshold, @Param("limit") int limit);
 
+        /**
+         * 外联对端聚合（周期外联/心跳分析用）。
+         *
+         * 为什么要 SQL 聚合而不是拉明细：单机 TRAFFIC 有 20 万条，接口一次只能回 300 条抽样，
+         * 抽样全落在同一采集批次里 —— 只看得见"连过谁"，看不见"连着几个批次"，
+         * 而"是否按固定周期反复外联"恰恰只能靠跨批次的出现次数来判断。
+         * 这里用 JSON_TABLE 直接在库内按对端聚合，只回几十行统计结果。
+         *
+         * batches = 该对端出现在几个采集批次；totalBatches 由调用方另查，二者之比即覆盖率。
+         */
+        @Select("SELECT jt.dstIp AS dstIp, COUNT(*) AS hits, COUNT(DISTINCT jt.ts) AS batches, " +
+                        "MIN(jt.ts) AS firstTs, MAX(jt.ts) AS lastTs, " +
+                        "COUNT(DISTINCT jt.dstPort) AS portCount, MIN(jt.port) AS minPort, MAX(jt.port) AS maxPort, " +
+                        "MIN(jt.cnt) AS minCount, MAX(jt.cnt) AS maxCount, MAX(jt.proto) AS protocol " +
+                        "FROM host_asset_record r FORCE INDEX (idx_agent_type_time), JSON_TABLE(r.asset_data, '$' COLUMNS (" +
+                        "dstIp VARCHAR(64) PATH '$.dstIp', dstPort VARCHAR(16) PATH '$.dstPort', " +
+                        "port INT PATH '$.dstPort', cnt INT PATH '$.count', " +
+                        "proto VARCHAR(8) PATH '$.protocol', ts VARCHAR(32) PATH '$.timestamp')) jt " +
+                        "WHERE r.agent_id = #{agentId} AND r.asset_type = 'TRAFFIC' AND r.deleted = 0 " +
+                        "AND r.last_updated >= #{since} AND jt.dstIp IS NOT NULL " +
+                        "GROUP BY jt.dstIp HAVING batches >= #{minBatches} ORDER BY batches DESC, hits DESC " +
+                        "LIMIT #{limit}")
+        List<Map<String, Object>> aggregateTrafficPeers(@Param("agentId") String agentId,
+                        @Param("since") LocalDateTime since,
+                        @Param("minBatches") int minBatches,
+                        @Param("limit") int limit);
+
+        /** 时间窗内的采集批次数（分母），用来算覆盖率 */
+        @Select("SELECT COUNT(DISTINCT jt.ts) FROM host_asset_record r FORCE INDEX (idx_agent_type_time), JSON_TABLE(r.asset_data, '$' COLUMNS (" +
+                        "ts VARCHAR(32) PATH '$.timestamp')) jt " +
+                        "WHERE r.agent_id = #{agentId} AND r.asset_type = 'TRAFFIC' AND r.deleted = 0 " +
+                        "AND r.last_updated >= #{since}")
+        int countTrafficBatches(@Param("agentId") String agentId, @Param("since") LocalDateTime since);
+
 }

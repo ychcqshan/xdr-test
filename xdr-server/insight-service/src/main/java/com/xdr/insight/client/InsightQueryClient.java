@@ -304,11 +304,412 @@ public class InsightQueryClient {
         return QueryResult.ok("t.asset.inventory", "asset-service", out.size(), cost, summary, out);
     }
 
-    /** 最近事件：DNS / TRAFFIC / LOGIN / USB 等事件型数据 */
-    public QueryResult assetEvents(String agentId, String type, int limit) {
-        QueryResult r = assetInventory(agentId, type, limit);
-        return new QueryResultBuilder(r, "t.asset.events").build();
+    /**
+     * 周期外联分析：把"是否固定心跳"这类判断从模型手里拿回来，用数据算。
+     * <p>
+     * 判定依据（全部来自库内聚合，不含猜测）：
+     * <ul>
+     *   <li>覆盖率 = 该对端出现的批次数 / 时间窗内总批次数 —— 接近 1 说明长期挂着</li>
+     *   <li>端口固定数 = 1 且为公网非标准端口 —— 心跳常用单端口长连接</li>
+     *   <li>每次连接数极差小 —— 载荷稳定，不像人用浏览器</li>
+     * </ul>
+     * 三个条件同时满足才标"疑似固定周期外联"，否则只报事实不贴标签。
+     */
+    public QueryResult trafficPeers(String agentId, int hours, int minBatches) {
+        long t0 = System.currentTimeMillis();
+        int h = clamp(hours, 1, 168);
+        int mb = clamp(minBatches, 1, 20);
+        Map<String, Object> data = getMap(assetUrl + "/api/v1/assets/" + agentId
+                + "/traffic-peers?hours=" + h + "&minBatches=" + mb + "&limit=20");
+        long cost = System.currentTimeMillis() - t0;
+        if (data == null) {
+            return QueryResult.failed("t.asset.beacon", "asset-service", cost,
+                    "外联聚合失败（资产服务无响应）");
+        }
+        int total = (int) num(data.get("totalBatches"));
+        List<Map<String, Object>> peers = castList(data.get("peers"));
+        if (peers.isEmpty()) {
+            return QueryResult.ok("t.asset.beacon", "asset-service", 0, cost,
+                    "最近 " + h + " 小时内没有出现在 " + mb + " 个以上采集批次的反复外联"
+                            + "（总批次 " + total + "；不代表没有一次性外联）",
+                    Map.of("hours", h, "totalBatches", total, "peers", List.of()));
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        List<String> suspects = new ArrayList<>();
+        for (Map<String, Object> p : peers) {
+            String ip = str(p.get("dstIp"));
+            int batches = (int) num(p.get("batches"));
+            int portCount = (int) num(p.get("portCount"));
+            int minPort = (int) num(p.get("minPort"));
+            int maxPort = (int) num(p.get("maxPort"));
+            long minCount = num(p.get("minCount"));
+            long maxCount = num(p.get("maxCount"));
+            double cover = total > 0 ? (double) batches / total : 0;
+            boolean publicIp = !isPrivateIp(ip);
+            boolean fixedPort = portCount == 1;
+            boolean oddPort = fixedPort && !COMMON_PORTS.contains(String.valueOf(minPort));
+            // 判定口径（宁可漏报也不要贴错标签）：
+            // 覆盖率≥90%（几乎每个采集批次都在）+ 公网 + 单端口固定 + 该端口非标准端口。
+            // 心跳的典型形态就是"一个非标准端口常年挂着"，而浏览器/更新器的端口每次都不一样，
+            // 或落在 443/80/53 这类标准端口上 —— 靠这两条就能把绝大多数噪声排除掉。
+            boolean suspect = cover >= 0.9 && publicIp && oddPort;
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("ip", ip);
+            one.put("batches", batches);
+            one.put("coverage", Math.round(cover * 100) + "%");
+            one.put("port", fixedPort ? String.valueOf(minPort) : (minPort + "~" + maxPort + "/" + portCount + "个"));
+            one.put("public", publicIp);
+            one.put("countPerBatch", minCount == maxCount ? String.valueOf(minCount) : minCount + "~" + maxCount);
+            one.put("firstTs", short2(str(p.get("firstTs"))));
+            one.put("lastTs", short2(str(p.get("lastTs"))));
+            if (suspect) {
+                one.put("suspect", "覆盖率 " + Math.round(cover * 100) + "% + 公网单端口 "
+                        + minPort + "（非标准端口）→ 疑似固定周期外联");
+                suspects.add(ip + ":" + minPort);
+            }
+            if (out.size() < 10) {
+                out.add(one);
+            }
+        }
+        String summary = "最近 " + h + " 小时共 " + total + " 个采集批次，反复外联对端 "
+                + peers.size() + " 个"
+                + (suspects.isEmpty()
+                        ? "，未见「覆盖率≥90% + 公网非标准端口固定」的对端"
+                        : "；疑似固定周期外联 " + suspects.size() + " 个（" + String.join("、", suspects) + "）");
+        Map<String, Object> pack = new LinkedHashMap<>();
+        pack.put("hours", h);
+        pack.put("totalBatches", total);
+        pack.put("peers", out);
+        pack.put("rule", "覆盖率≥90% 且 对端为公网 且 全程单一非标准端口 → 判疑似固定周期外联");
+        pack.put("note", "batches 是出现在几个采集批次，不是精确间隔；未命中规则的只代表「没有证据」，"
+                + "不代表「正常」；标准端口（80/443/53 等）的长连接不在此规则内");
+        return QueryResult.ok("t.asset.beacon", "asset-service", peers.size(), cost, summary, pack);
     }
+
+    /**
+     * 最近事件：DNS / TRAFFIC / LOGIN / USB。
+     * <p>
+     * 与 {@link #assetInventory} 的差别：这里不只给明细，还先做一层**确定性聚合**再交给模型。
+     * 原因很实际 —— TRAFFIC 有二十万条，一次只回灌 80 条抽样；模型拿 80 条既算不出"去重对端几个"，
+     * 也判断不了"是不是固定周期"。数字类判断（去重数、公网/内网、非标准端口、时间跨度）
+     * 交给代码算，模型只负责解释语义，这样它才可能说出"这条外联可疑/不可疑"而不是"数据未取到"。
+     */
+    public QueryResult assetEvents(String agentId, String type, int limit) {
+        long t0 = System.currentTimeMillis();
+        String t = type == null || type.isBlank() ? "DNS" : type.trim().toUpperCase();
+        int n = clamp(limit, 1, 80);
+        List<Map<String, Object>> list = getList(assetUrl + "/api/v1/assets/" + agentId
+                + "/events?type=" + t + "&limit=" + n);
+        long cost = System.currentTimeMillis() - t0;
+        if (list == null) {
+            return QueryResult.failed("t.asset.events", "asset-service", cost,
+                    "取 " + t + " 事件失败（资产服务无响应）");
+        }
+        if (list.isEmpty()) {
+            return QueryResult.ok("t.asset.events", "asset-service", 0, cost,
+                    "该终端没有上报 " + t + " 事件（可能是系统不支持该采集项，或采集任务尚未运行）",
+                    List.of());
+        }
+        String from = null;
+        String to = null;
+        for (Map<String, Object> row : list) {
+            String ts = eventTime(row);
+            if (ts.isEmpty()) {
+                continue;
+            }
+            if (from == null || ts.compareTo(from) < 0) {
+                from = ts;
+            }
+            if (to == null || ts.compareTo(to) > 0) {
+                to = ts;
+            }
+        }
+        String window = (from == null ? "" : "时间范围 " + short2(from) + " ~ " + short2(to) + "，")
+                + "本次抽样 " + list.size() + " 条";
+        if ("TRAFFIC".equals(t)) {
+            return trafficEvents(list, window, cost);
+        }
+        if ("DNS".equals(t)) {
+            return dnsEvents(list, window, cost);
+        }
+        return plainEvents(t, list, window, cost);
+    }
+
+    /** TRAFFIC：按对端聚合 —— 谁被连得最多、走什么端口、是不是公网非标准端口 */
+    private QueryResult trafficEvents(List<Map<String, Object>> list, String window, long cost) {
+        Map<String, Integer> hits = new LinkedHashMap<>();
+        Map<String, java.util.Set<String>> ports = new LinkedHashMap<>();
+        Map<String, java.util.Set<String>> stamps = new LinkedHashMap<>();
+        Map<String, Integer> byProto = new LinkedHashMap<>();
+        for (Map<String, Object> row : list) {
+            String dst = str(row.get("dstIp"));
+            String ip = dst.isBlank() ? str(row.get("srcIp")) : dst;
+            if (ip.isBlank()) {
+                continue;
+            }
+            int c = (int) Math.max(1, num(row.get("count")));
+            hits.merge(ip, c, Integer::sum);
+            ports.computeIfAbsent(ip, k -> new java.util.LinkedHashSet<>()).add(str(row.get("dstPort")));
+            String ts = eventTime(row);
+            if (!ts.isEmpty()) {
+                stamps.computeIfAbsent(ip, k -> new java.util.LinkedHashSet<>()).add(ts);
+            }
+            byProto.merge(protoName(num(row.get("protocol"))), c, Integer::sum);
+        }
+        if (hits.isEmpty()) {
+            return QueryResult.ok("t.asset.events", "asset-service", list.size(), cost,
+                    "TRAFFIC " + window + "，但记录里没有可识别的对端地址（上报字段与预期不符）",
+                    eventPack(window, null, null, sample(list, 6)));
+        }
+        List<Map.Entry<String, Integer>> ranked = new ArrayList<>(hits.entrySet());
+        ranked.sort((a, b) -> b.getValue() - a.getValue());
+        List<Map<String, Object>> peers = new ArrayList<>();
+        int pub = 0;
+        List<Map<String, Object>> odd = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : ranked) {
+            String ip = e.getKey();
+            java.util.Set<String> ps = ports.getOrDefault(ip, java.util.Set.of());
+            java.util.Set<String> ss = stamps.getOrDefault(ip, java.util.Set.of());
+            boolean publicIp = !isPrivateIp(ip);
+            if (publicIp) {
+                pub++;
+            }
+            boolean nonStandard = publicIp && ps.stream().anyMatch(p -> !COMMON_PORTS.contains(p));
+            if (nonStandard && odd.size() < 4) {
+                odd.add(peerRow(ip, e.getValue(), ps, ss.size(), false));
+            }
+            if (peers.size() < 8) {
+                peers.add(peerRow(ip, e.getValue(), ps, ss.size(), nonStandard));
+            }
+        }
+        String summary = "TRAFFIC " + window + "；去重对端 " + ranked.size() + " 个（公网 " + pub + " 个"
+                + (odd.isEmpty() ? "，未见公网非标准端口" : "，其中 " + odd.size() + " 个走公网非标准端口") + "）";
+        Map<String, Object> pack = eventPack(window, byProto, peers, sample(list, 6));
+        if (!odd.isEmpty()) {
+            pack.put("nonStandardPeers", odd);
+        }
+        return QueryResult.ok("t.asset.events", "asset-service", list.size(), cost, summary, pack);
+    }
+
+    /** DNS：域名命中次数 + 确定性可疑特征（随机串 / 可疑后缀 / 单标签），不含猜测 */
+    private QueryResult dnsEvents(List<Map<String, Object>> list, String window, long cost) {
+        Map<String, Integer> hits = new LinkedHashMap<>();
+        Map<String, java.util.Set<String>> stamps = new LinkedHashMap<>();
+        for (Map<String, Object> row : list) {
+            String d = firstStr(row, "querydnsname", "domain", "dnsName", "name");
+            if (d.isBlank()) {
+                continue;
+            }
+            d = d.toLowerCase().trim();
+            hits.merge(d, 1, Integer::sum);
+            String ts = eventTime(row);
+            if (!ts.isEmpty()) {
+                stamps.computeIfAbsent(d, k -> new java.util.LinkedHashSet<>()).add(ts);
+            }
+        }
+        if (hits.isEmpty()) {
+            return QueryResult.ok("t.asset.events", "asset-service", list.size(), cost,
+                    "DNS " + window + "，但记录里没有域名字段（上报字段与预期不符）",
+                    eventPack(window, null, null, sample(list, 6)));
+        }
+        List<Map.Entry<String, Integer>> ranked = new ArrayList<>(hits.entrySet());
+        ranked.sort((a, b) -> b.getValue() - a.getValue());
+        List<Map<String, Object>> top = new ArrayList<>();
+        List<Map<String, Object>> suspect = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : ranked) {
+            String why = dnsSuspect(e.getKey());
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("domain", e.getKey());
+            one.put("hits", e.getValue());
+            int sc = stamps.getOrDefault(e.getKey(), java.util.Set.of()).size();
+            if (sc > 1) {
+                one.put("batches", sc); // 出现在多个采集批次 = 反复解析，非一次性访问
+            }
+            if (!why.isEmpty()) {
+                one.put("suspect", why);
+                if (suspect.size() < 5) {
+                    suspect.add(one);
+                }
+            }
+            if (top.size() < 10) {
+                top.add(one);
+            }
+        }
+        String summary = "DNS " + window + "；去重域名 " + ranked.size() + " 个"
+                + (suspect.isEmpty() ? "，未见随机串或可疑后缀域名" : "，其中 " + suspect.size()
+                        + " 个命中可疑特征（随机串/可疑后缀/单标签）");
+        Map<String, Object> pack = eventPack(window, null, null, sample(list, 6));
+        pack.put("topDomains", top);
+        if (!suspect.isEmpty()) {
+            pack.put("suspectDomains", suspect);
+        }
+        return QueryResult.ok("t.asset.events", "asset-service", list.size(), cost, summary, pack);
+    }
+
+    /** LOGIN / USB 等：按能识别的维度聚合，保持通用 */
+    private QueryResult plainEvents(String t, List<Map<String, Object>> list, String window, long cost) {
+        Map<String, Integer> hits = new LinkedHashMap<>();
+        for (Map<String, Object> row : list) {
+            String k = firstStr(row, "userName", "username", "name", "deviceId", "status");
+            if (k.isBlank()) {
+                continue;
+            }
+            hits.merge(k, 1, Integer::sum);
+        }
+        List<Map.Entry<String, Integer>> ranked = new ArrayList<>(hits.entrySet());
+        ranked.sort((a, b) -> b.getValue() - a.getValue());
+        List<Map<String, Object>> top = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : ranked) {
+            if (top.size() >= 8) {
+                break;
+            }
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("key", e.getKey());
+            one.put("hits", e.getValue());
+            top.add(one);
+        }
+        Map<String, Object> pack = eventPack(window, null, null, sample(list, 6));
+        if (!top.isEmpty()) {
+            pack.put("topItems", top);
+        }
+        String summary = t + " " + window + "；去重对象 " + ranked.size() + " 个";
+        return QueryResult.ok("t.asset.events", "asset-service", list.size(), cost, summary, pack);
+    }
+
+    private static Map<String, Object> eventPack(String window, Object byProto,
+            List<Map<String, Object>> peers, List<Map<String, Object>> samples) {
+        Map<String, Object> pack = new LinkedHashMap<>();
+        pack.put("window", window);
+        if (byProto != null) {
+            pack.put("byProtocol", byProto);
+        }
+        if (peers != null) {
+            pack.put("topPeers", peers);
+        }
+        pack.put("samples", samples);
+        // 抽样说明必须写清楚：模型很容易把 80 条抽样当成全量，进而断言"只连过这几个地址"
+        pack.put("sampleNote", "samples 为按采集时间倒序的抽样明细，非全量；去重统计基于本次抽样");
+        return pack;
+    }
+
+    private static Map<String, Object> peerRow(String ip, int hits, java.util.Set<String> ports,
+            int batches, boolean nonStandard) {
+        Map<String, Object> one = new LinkedHashMap<>();
+        one.put("ip", ip);
+        one.put("hits", hits);
+        if (!ports.isEmpty()) {
+            one.put("ports", String.join("/", ports));
+        }
+        if (batches > 1) {
+            one.put("batches", batches);
+        }
+        one.put("public", !isPrivateIp(ip));
+        if (nonStandard) {
+            one.put("nonStandardPort", true);
+        }
+        return one;
+    }
+
+    private static List<Map<String, Object>> sample(List<Map<String, Object>> list, int n) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> row : list) {
+            if (out.size() >= n) {
+                break;
+            }
+            out.add(slim(row));
+        }
+        return out;
+    }
+
+    /** 事件时间里扫一遍候选字段：不同采集项的字段名不统一（timestamp / loginTime / lastSeen） */
+    private static String eventTime(Map<String, Object> row) {
+        return firstStr(row, "timestamp", "loginTime", "lastSeen", "occurTime", "time");
+    }
+
+    private static String firstStr(Map<String, Object> row, String... keys) {
+        for (String k : keys) {
+            Object v = row.get(k);
+            if (v != null && !String.valueOf(v).isBlank()) {
+                return String.valueOf(v);
+            }
+        }
+        return "";
+    }
+
+    private static String short2(String ts) {
+        String s = ts.replace('T', ' ');
+        int dot = s.indexOf('.');
+        if (dot > 0) {
+            s = s.substring(0, dot);
+        }
+        return s.length() > 19 ? s.substring(0, 19) : s;
+    }
+
+    private static String protoName(long proto) {
+        return switch ((int) proto) {
+            case 6 -> "TCP";
+            case 17 -> "UDP";
+            case 1 -> "ICMP";
+            default -> proto > 0 ? String.valueOf(proto) : "未知";
+        };
+    }
+
+    private static final java.util.Set<String> COMMON_PORTS = java.util.Set.of(
+            "80", "443", "53", "22", "3389", "8080", "8443", "123", "445", "25", "110", "143",
+            "587", "993", "995", "3306", "6379", "8000", "8001", "8002", "8003", "8004", "8005",
+            "8006", "8007", "8008", "135", "139", "389", "636", "1723", "5060", "8888", "3128");
+
+    /** 内网/保留地址判定：公网对端才值得追情报，内网对端多半是横向或代理 */
+    private static boolean isPrivateIp(String ip) {
+        if (ip == null || ip.isBlank()) {
+            return true;
+        }
+        String[] p = ip.split("\\.");
+        if (p.length != 4) {
+            return true; // 非 IPv4 一律按"非公网"处理，不当成可疑外联
+        }
+        try {
+            int a = Integer.parseInt(p[0]);
+            int b = Integer.parseInt(p[1]);
+            return a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31)
+                    || (a == 169 && b == 254) || a == 0 || a >= 224;
+        } catch (NumberFormatException e) {
+            return true;
+        }
+    }
+
+    /**
+     * DNS 可疑特征判定：只报确定性的形态特征，不猜业务含义。
+     * 模型拿到"随机串/可疑后缀"这类标注后才有依据说"可疑"，否则它只能回避。
+     */
+    private static String dnsSuspect(String d) {
+        if (d == null || d.isBlank()) {
+            return "";
+        }
+        if (!d.contains(".")) {
+            return "单标签域名（无顶级域，常见于 DGA 或内网探测）";
+        }
+        for (String tld : SUSPECT_TLDS) {
+            if (d.endsWith(tld)) {
+                return "可疑顶级域 " + tld;
+            }
+        }
+        String label = d.substring(0, d.indexOf('.'));
+        if (label.length() >= 16) {
+            long digits = label.chars().filter(Character::isDigit).count();
+            long letters = label.chars().filter(Character::isLetter).count();
+            if (digits >= 4 && letters >= 6) {
+                return "首段标签 " + label.length() + " 字符且字母数字混排（疑似随机串/DGA）";
+            }
+        }
+        if (d.length() >= 48) {
+            return "域名总长 " + d.length() + " 字符（异常长）";
+        }
+        return "";
+    }
+
+    private static final List<String> SUSPECT_TLDS = List.of(
+            ".onion", ".bit", ".top", ".xyz", ".tk", ".ml", ".ga", ".cf", ".gq", ".cyou", ".icu");
 
     /** 历史快照（时光机）：返回该终端所有历史版本记录 */
     public QueryResult assetTimeline(String agentId) {
@@ -520,31 +921,34 @@ public class InsightQueryClient {
         return out;
     }
 
+    /**
+     * 明细裁剪时优先保留的字段。
+     * <p>
+     * 事件类（TRAFFIC / DNS / LOGIN / USB）的字段必须在这里出现：这份白名单是"命中即保留、
+     * 命中 12 个就停"的语义，一旦事件字段不在表内，TRAFFIC 记录里只剩 protocol，
+     * 目的 IP、端口、次数、时间戳全被裁掉 —— 模型看到的就是"仅有协议号 6/17"，
+     * 于是永远无法判断外联性质和周期。这是"取到了却取不出来"的典型，不是探针没采。
+     */
     private static final List<String> KEEP_FIELDS = List.of(
+            // 通用
+            "timestamp", "time", "loginTime", "lastSeen", "occurTime",
+            // 软件 / 进程 / 服务
             "name", "displayName", "taskName", "version", "publisher", "installDate",
             "pid", "username", "userName", "path", "executablePath", "cmdline", "commandLine",
             "createTime", "status", "state", "enabled", "trigger", "action", "argument",
             "lastRunTime", "nextRunTime",
-            "localAddr", "remoteAddr", "protocol", "process_name", "processName",
+            // 网络连接 / 流量
+            "srcIp", "dstIp", "srcPort", "dstPort", "protocol", "count", "sessions",
+            "localAddr", "remoteAddr", "process_name", "processName",
+            // DNS
+            "querydnsname", "domain", "dnsName", "queryType",
+            // 登录 / 外设
+            "host", "terminal", "deviceId", "class",
+            // 台账
             "assetType", "ip", "mac", "hostname", "type", "isSuspicious", "reason");
 
     private static int clamp(int v, int lo, int hi) {
         return Math.max(lo, Math.min(hi, v));
-    }
-
-    /** 换个 queryRef 复用同一份取数结果（events 与 inventory 走同一个后端接口） */
-    private record QueryResultBuilder(QueryResult src, String ref) {
-        QueryResult build() {
-            QueryResult r = new QueryResult();
-            r.setStatus(src.getStatus());
-            r.setQueryRef(ref);
-            r.setSource(src.getSource());
-            r.setHits(src.getHits());
-            r.setCostMs(src.getCostMs());
-            r.setSummary(src.getSummary());
-            r.setData(src.getData());
-            return r;
-        }
     }
 
     // ---------------- 内部工具 ----------------

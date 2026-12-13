@@ -15,9 +15,13 @@ BASE = os.environ.get("INSIGHT_BASE", "http://127.0.0.1:8008/api/v1/insight")
 USER = os.environ.get("INSIGHT_USER", "local-admin")
 AGENT_ID = os.environ.get("AGENT_ID", "")
 
+# 默认问题集：主机名/agentId 取绑定终端，避免写死一个在资产库里已不存在的 id，
+# 否则每个问题都只会得到"资产库中查不到"这种正确但没意义的结论。
+_HOST = AGENT_ID or "这台终端"
 DEFAULT_QUESTIONS = [
-    "AGENT-85CE3753B4484CDD 这台终端现在什么情况？把属性、进程和网络连接都看一遍",
+    "%s 现在什么情况？把属性、进程和网络连接都看一遍" % _HOST,
     "它有可疑的外联域名吗",
+    "有没有固定周期的外联（C2 心跳）",
     "这台机器上有没有异常的计划任务或自启动项",
 ]
 

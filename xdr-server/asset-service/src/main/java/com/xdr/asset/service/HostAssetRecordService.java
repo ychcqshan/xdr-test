@@ -317,6 +317,19 @@ public class HostAssetRecordService {
                 .last("LIMIT " + limit));
     }
 
+    /** 外联对端聚合：按采集批次统计，用于判断是否存在固定周期的外联（心跳） */
+    public List<Map<String, Object>> aggregateTrafficPeers(String agentId, int hours, int minBatches, int limit) {
+        LocalDateTime since = LocalDateTime.now().minusHours(Math.max(1, Math.min(hours, 168)));
+        return hostAssetRecordMapper.aggregateTrafficPeers(agentId, since,
+                Math.max(1, minBatches), Math.max(1, Math.min(limit, 50)));
+    }
+
+    /** 时间窗内的采集批次数（算覆盖率的分母） */
+    public int countTrafficBatches(String agentId, int hours) {
+        LocalDateTime since = LocalDateTime.now().minusHours(Math.max(1, Math.min(hours, 168)));
+        return hostAssetRecordMapper.countTrafficBatches(agentId, since);
+    }
+
     public List<HostAssetRecord> getTimelineSnapshot(String agentId, LocalDateTime timestamp) {
         return hostAssetRecordMapper.selectList(new LambdaQueryWrapper<HostAssetRecord>()
                 .eq(HostAssetRecord::getAgentId, agentId)
