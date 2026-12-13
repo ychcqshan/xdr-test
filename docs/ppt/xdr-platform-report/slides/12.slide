@@ -1,52 +1,75 @@
 <Slide style={{ width: 1280, height: 720, background: '#FFFFFF', padding: 60, position: 'relative', fontFamily: '腾讯体 W3, Microsoft YaHei' }}>
-    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 16, borderBottom: '1px solid #D3DBE5' }}>
-        <Text style={{ fontSize: 34, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>核心功能 ①　一台终端的九张明细</Text>
-        <Text style={{ fontSize: 15, color: '#6B7280' }}>资产测绘</Text>
+    <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingBottom: 12, borderBottom: '1px solid #D3DBE5' }}>
+        <Text style={{ fontSize: 32, color: '#26282E', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>核心功能 ②　先学一轮常态，再判每轮偏差</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280' }}>安全基线</Text>
     </Box>
 
-    <Box style={{ flexDirection: 'row', marginTop: 20, gap: 26 }}>
-        <Box style={{ flexDirection: 'column' }}>
-            <Image src='assets/10-asset-traffic.png' style={{ width: 680, height: 425, objectFit: 'cover', borderRadius: 6, border: '1px solid #D3DBE5' }} />
-            <Text style={{ fontSize: 12, color: '#6B7280', marginTop: 8 }}>资产详情 · 网络流量审计（真实界面 v2.13.0）</Text>
-        </Box>
-
-        <Box style={{ flex: 1, flexDirection: 'column' }}>
-            <Text style={{ fontSize: 24, color: '#1A3358', fontWeight: 'bold', fontFamily: '腾讯体 W7, Microsoft YaHei' }}>端侧属性一次清点</Text>
-            <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.8, marginTop: 8 }}>
-                九类明细按终端归集，按时间留档；问到哪一项，都能直接翻到那一页。
-            </Text>
-
-            <Box style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
-                {[['480', '运行进程'], ['386', '监听端口'], ['2204', '连接总数']].map((s, i) => (
-                    <Box key={i} style={{ flex: 1, background: '#EDF1F6', borderRadius: 4, paddingTop: 8, paddingBottom: 8, alignItems: 'center' }}>
-                        <Text style={{ fontSize: 24, color: '#234B80', fontFamily: 'Arial', fontWeight: 'bold' }}>{s[0]}</Text>
-                        <Text style={{ fontSize: 11, color: '#6B7280', marginTop: 2 }}>{s[1]}</Text>
-                    </Box>
-                ))}
+    <Box style={{ flexDirection: 'row', gap: 14, marginTop: 18 }}>
+        {[
+            { n: '① 学', t: '边收边学', d: '探针每 60 秒上报一轮快照，服务端按「比对键」给每个项累加一次、轮次 +1。默认学 24 小时，学习期内不判偏差。', c: '采样项 → baseline_sample' },
+            { n: '② 成稿', t: '出现率定稿', d: '出现轮次 ÷ 总轮次 ≥ 50% 的项才留下当基线，只采到 1 轮则全收。首次学习转待审核，已有基线再学则版本 +1 直接生效。', c: 'seen / rounds ≥ 50%' },
+            { n: '③ 比对', t: '集合运算', d: '之后每轮快照与基线做差集：当前有、基线无是新增；基线有、当前无是缺失；键相同而稳定字段变了是修改。', c: '新增 / 缺失 / 修改' },
+        ].map((s, i) => (
+            <Box key={i} style={{ flex: 1, background: '#F5F7FA', borderRadius: 6, paddingLeft: 16, paddingRight: 16, paddingTop: 12, paddingBottom: 12, flexDirection: 'column' }}>
+                <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={{ fontSize: 12, color: '#4A73A8', fontWeight: 'bold', fontFamily: 'Arial' }}>{s.n}</Text>
+                    <Text style={{ fontSize: 17, color: '#1A3358', fontWeight: 'bold' }}>{s.t}</Text>
+                </Box>
+                <Text style={{ fontSize: 13, color: '#40444C', lineHeight: 1.7, marginTop: 6, minHeight: 66 }}>{s.d}</Text>
+                <Text style={{ fontSize: 11, color: '#4A73A8', marginTop: 8, fontFamily: 'Arial' }}>{s.c}</Text>
             </Box>
+        ))}
+    </Box>
 
-            <Box style={{ flexDirection: 'column', gap: 10, marginTop: 16 }}>
+    <Box style={{ flexDirection: 'row', gap: 16, marginTop: 18 }}>
+        <Box style={{ width: 690, background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: 6, paddingLeft: 16, paddingRight: 16, paddingTop: 12, paddingBottom: 10, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 16, color: '#234B80', fontWeight: 'bold' }}>以进程为例：480 个进程，怎么学、怎么判、多少条报警</Text>
+            <Box style={{ flexDirection: 'column', gap: 10, marginTop: 10 }}>
                 {[
-                    '八类资产面分表存储，按增量上报，只传变化不传全量',
-                    '流量按「源—目的—端口—协议」聚合，端口自动映射服务名',
-                    'DNS 查询独立成表，域名按归属粗分类，可疑后缀单独标出',
-                ].map((t, i) => (
+                    ['认谁', '比对键 = 进程名 + 完整路径，如 svchost.exe | C:\\Windows\\System32\\svchost.exe。pid、CPU、内存、启动时间不参与比对——否则进程一重启，修改就刷满全表。'],
+                    ['留不留', '一台机 30 轮采样共 480 个进程项：某进程 28 轮在场 → 28/30 = 93% ≥ 50%，入基线；只在 3 轮出现（10%），不入。'],
+                    ['差几条', '当前有、基线无 → 新增；基线有、当前无 → 缺失；键相同而稳定字段变了 → 修改。三者之和即本轮偏差总数。'],
+                    ['报警线', '偏差总数 > 0 即生成告警：> 10 条判高危（优先级 80），1–10 条判中危（50）；同样的偏差数 30 分钟内不重复报，数量变了才算新事件。'],
+                ].map((r, i) => (
                     <Box key={i} style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
-                        <Text style={{ fontSize: 11, color: '#4A73A8', fontFamily: 'Arial', fontWeight: 'bold', marginTop: 4 }}>0{i + 1}</Text>
-                        <Text style={{ fontSize: 14, color: '#40444C', lineHeight: 1.7, flex: 1 }}>{t}</Text>
+                        <Box style={{ width: 44, background: '#EDF1F6', borderRadius: 3, paddingTop: 3, paddingBottom: 3, alignItems: 'center' }}>
+                            <Text style={{ fontSize: 11, color: '#234B80', fontWeight: 'bold' }}>{r[0]}</Text>
+                        </Box>
+                        <Text style={{ fontSize: 13, color: '#40444C', lineHeight: 1.65, flex: 1 }}>{r[1]}</Text>
                     </Box>
                 ))}
             </Box>
+        </Box>
 
-            <Box style={{ background: '#F5F7FA', borderLeft: '3px solid #234B80', borderRadius: 4, paddingLeft: 12, paddingTop: 10, paddingBottom: 10, marginTop: 16 }}>
-                <Text style={{ fontSize: 12, color: '#6B7280' }}>对准的缺口</Text>
-                <Text style={{ fontSize: 15, color: '#1A3358', fontWeight: 'bold', marginTop: 3 }}>属性不全，现场难还原</Text>
+        <Box style={{ flex: 1, background: '#F5F7FA', borderLeft: '3px solid #234B80', borderRadius: 4, paddingLeft: 16, paddingRight: 14, paddingTop: 12, paddingBottom: 10, flexDirection: 'column' }}>
+            <Text style={{ fontSize: 16, color: '#234B80', fontWeight: 'bold', lineHeight: 1.4 }}>漂移分析：把「该有的」和「现在的」摆在一起</Text>
+            <Box style={{ flexDirection: 'column', gap: 8, marginTop: 10 }}>
+                {[
+                    ['是什么', '左栏这台机器的基线标准，右栏最近一次比对的新增 / 缺失 / 修改清单与时间戳'],
+                    ['答什么', '差在哪、差几条、什么时候开始差，而不是只给一个"有告警"'],
+                    ['怎么处置', '属正常变更就一键固化，当前状态升为新版本；属异常就转策略或工单'],
+                    ['看什么', '一次性的新增多半是可接受变更，连续多轮都在才是持续漂移，优先处置'],
+                    ['与合规的分工', '漂移回答"变没变"，合规回答"该不该"'],
+                ].map((t, i) => (
+                    <Text key={i} style={{ fontSize: 13, color: '#40444C', lineHeight: 1.65 }}>· <Text style={{ fontWeight: 'bold', color: '#1A3358' }}>{t[0]}</Text>：{t[1]}</Text>
+                ))}
             </Box>
         </Box>
     </Box>
 
-    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
-        <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
-        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>12 / 24</Text>
+    <Box style={{ flexDirection: 'row', gap: 10, marginTop: 16, alignItems: 'center' }}>
+        <Box style={{ background: '#EDF1F6', borderRadius: 3, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3 }}>
+            <Text style={{ fontSize: 12, color: '#6B7280' }}>对准的缺口</Text>
+        </Box>
+        <Text style={{ fontSize: 15, color: '#1A3358', fontWeight: 'bold' }}>判断不准，告警难采信</Text>
+    </Box>
+
+    <Box style={{ flexDirection: 'row', marginTop: 8 }}>
+        <Text style={{ fontSize: 12, color: '#6B7280', lineHeight: 1.6 }}>现网 2 条生效基线 · 220 个基线项 · 近 7 天 4901 条偏差，按运行进程 / 监听端口 / 账号登录 / 外设授权 / 已装软件五类分面</Text>
+    </Box>
+
+    <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 16, flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 13, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
+        <Text style={{ fontSize: 13, color: '#6B7280', fontFamily: 'Arial' }}>12 / 23</Text>
     </Box>
 </Slide>

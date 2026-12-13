@@ -7,7 +7,7 @@
     <Box style={{ flexDirection: 'row', gap: 16, marginTop: 18 }}>
         {[
             { n: '9', t: '后端服务', d: '网关 + 8 个业务' },
-            { n: '13', t: '功能页面', d: '覆盖管理与运营' },
+            { n: '14', t: '功能页面', d: '覆盖管理与运营' },
             { n: '8', t: '端侧资产面', d: '每类一张明细' },
             { n: '6', t: '核心功能域', d: '本次汇报重点' },
         ].map((k, i) => (
@@ -48,8 +48,27 @@
         </Text>
     </Box>
 
+    <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 40 }}>
+        {[
+            ['①', '采集', '探针 60 秒一轮'],
+            ['②', '归一', '统一到资产面'],
+            ['③', '基线', '学出该有的样子'],
+            ['④', '检测', '命中即生成告警'],
+            ['⑤', '处置', '策略与工单'],
+            ['⑥', '留痕', '过程可查可举证'],
+        ].map((x, i) => (
+            <Box key={i} style={{ flex: 1, background: '#EDF1F6', borderRadius: 4, paddingLeft: 12, paddingRight: 12, paddingTop: 13, paddingBottom: 13, flexDirection: 'column' }}>
+                <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text style={{ fontSize: 11, color: '#4A73A8', fontFamily: 'Arial' }}>{x[0]}</Text>
+                    <Text style={{ fontSize: 15, color: '#1A3358', fontWeight: 'bold' }}>{x[1]}</Text>
+                </Box>
+                <Text style={{ fontSize: 12, color: '#6B7280', marginTop: 5 }}>{x[2]}</Text>
+            </Box>
+        ))}
+    </Box>
+
     <Box style={{ position: 'absolute', left: 60, right: 60, bottom: 20, flexDirection: 'row', justifyContent: 'space-between' }}>
         <Text style={{ fontSize: 14, color: '#6B7280' }}>XDR 轻量化终端安全检测系统 · v2.13.0</Text>
-        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>08 / 24</Text>
+        <Text style={{ fontSize: 14, color: '#6B7280', fontFamily: 'Arial' }}>08 / 23</Text>
     </Box>
 </Slide>
