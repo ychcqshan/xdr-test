@@ -429,10 +429,14 @@ h4,
   background-color: #94a3b8;
 }
 
-/* Scrollbar refinement */
+/* Scrollbar refinement
+   Windows Chrome 的经典滚动条默认占 15–17px，且轨道是白色实心，
+   在浅色页面上会在最右侧形成一条贯穿全高的"白边"，看起来像排版被切掉一块。
+   这里把轨道改为透明、滑块收窄成 4px 视觉宽（10px 槽位 + 3px 透明边框 + content-box 裁切），
+   既保留滚动手感，又不破坏右侧留白。 */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-track {
@@ -440,12 +444,19 @@ h4,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #E2E8F0;
+  background: rgba(148, 163, 184, 0.36);
+  border: 3px solid transparent;
+  background-clip: content-box;
   border-radius: 10px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #CBD5E1;
+  background: rgba(100, 116, 139, 0.52);
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 /* ==========================================================================
@@ -488,7 +499,7 @@ h4,
    阴影、表头底色都不一样。这里收敛成一份，页面只留视图特有的部分。
    ========================================================================== */
 .board-page {
-  padding: 22px 26px 36px;
+  padding: 22px 26px 24px;
   min-height: 100%;
   background: var(--bg-color);
 }

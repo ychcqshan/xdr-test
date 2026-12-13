@@ -713,8 +713,12 @@ onMounted(load)
 .gap-list {
   border-top: 1px dashed #E2E8F0;
   padding-top: 10px;
-  max-height: 190px;
+  padding-bottom: 4px;
+  /* 原来 190px 装不下 4 条缺口，第 4 条会被切在中间；给到 260 并预留滚动槽位，
+     出现/消失时不抖动 */
+  max-height: 260px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .gap-item {
@@ -762,6 +766,9 @@ onMounted(load)
 .eff {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* 两行强制等高：配合 .eff-i 的垂直分布，卡片被拉高时空白均摊，
+     不会出现"内容全顶在上半格、下半格空一片"的观感 */
+  grid-template-rows: repeat(2, minmax(0, 1fr));
   gap: 1px;
   background: #F1F5F9;
   flex: 1;
@@ -771,6 +778,10 @@ onMounted(load)
   background: var(--card-bg);
   padding: 16px 18px;
   transition: background 0.2s ease;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 84px;
 }
 
 .eff-i:hover {
@@ -809,7 +820,8 @@ onMounted(load)
 /* ---------- 时间线 ---------- */
 .tl {
   padding: 12px 18px 16px;
-  max-height: 320px;
+  /* 后端固定最多返回 6 条，原 max-height:320 比 6 条的实际高度还矮，
+     必然把最后一条切掉一半；这里交给内容撑开，只在极端情况才滚动 */
   overflow-y: auto;
 }
 
