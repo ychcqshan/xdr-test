@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xdr.common.dto.PageResponse;
 import com.xdr.common.exception.BusinessException;
+import com.xdr.insight.core.AgenticEngine;
 import com.xdr.insight.core.AnswerEngine;
 import com.xdr.insight.core.Bound;
 import com.xdr.insight.core.Catalog;
@@ -48,6 +49,7 @@ public class ChatSessionService {
     private final ChatMessageMapper messageMapper;
     private final SkillPrefMapper skillPrefMapper;
     private final AnswerEngine answerEngine;
+    private final AgenticEngine agenticEngine;
     private final ObjectMapper objectMapper;
 
     @Value("${xdr.insight.session-retention-days:30}")
@@ -167,9 +169,26 @@ public class ChatSessionService {
         // 多轮上下文：只继承上一轮的「意图」，不继承结论 —— 结论必须每轮重新取数，避免复述过期判断
         String lastIntent = lastAssistantIntent(sessionId);
 
-        InsightAnswer answer;
+        InsightAnswer answer = null;
         try {
-            answer = answerEngine.answer(req.getContent().trim(), Catalog.role(roleId), bound, lastIntent);
+            // agent 模式：模型自己决定取哪些数（工具白名单仍是角色 Skill ∩ 用户开关）。
+            // 返回 null 表示"这轮用不了"（模型未配置/超时/没跑通），此时回退规则引擎 ——
+            // 用户要么拿到更贴问题的答案，要么拿到原来那个，不会拿到"智能体挂了"。
+            String mode = req.getMode() == null ? "auto" : req.getMode().trim().toLowerCase();
+            if (!"rule".equals(mode)) {
+                answer = agenticEngine.answer(req.getContent().trim(), Catalog.role(roleId), bound,
+                        enabledSkillIds(userId), recentContext(sessionId));
+            }
+            if (answer == null) {
+                answer = answerEngine.answer(req.getContent().trim(), Catalog.role(roleId), bound, lastIntent);
+                // 用户开了模型却走了规则链路，必须在回答里说清，否则会以为"模型看过这些数据"。
+                // 规则引擎自己也会写 llmFallback（措辞改写失败），那种情况不覆盖。
+                if (answer != null && answer.getLlmFallback() == null
+                        && agenticEngine.available() && !"rule".equals(mode)) {
+                    answer.setLlmFallback("模型取数本轮未完成（超时或输出不合格），已回退规则引擎取数；"
+                            + "结论与数字仍来自确定性查询");
+                }
+            }
         } catch (Exception e) {
             log.error("生成回答失败 sessionId={}", sessionId, e);
             answer = new InsightAnswer();
@@ -317,6 +336,55 @@ public class ChatSessionService {
     }
 
     /** 上一轮回答的意图：只在没命中关键词的追问句上生效，见 Intent#detect(String, String) */
+    /** 用户启用的 Skill：无记录按默认启用，显式关掉的不进模型工具集 */
+    private List<String> enabledSkillIds(String userId) {
+        Map<String, Boolean> pref = new LinkedHashMap<>();
+        for (SkillPref p : skillPrefMapper.selectList(
+                new LambdaQueryWrapper<SkillPref>().eq(SkillPref::getUserId, userId))) {
+            pref.put(p.getSkillId(), p.getEnabled() != null && p.getEnabled() == 1);
+        }
+        List<String> out = new ArrayList<>();
+        for (var sk : Catalog.skills()) {
+            Boolean v = pref.get(sk.getId());
+            if (v == null ? sk.isDefaultEnabled() : v) {
+                out.add(sk.getId());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 最近两轮问答的极简上下文。
+     * 只带"问过什么、结论是什么"，不带全部取数细节：追问（"它的计划任务呢"）需要知道
+     * 上一轮说的是哪台机器，但不需要把上一轮的进程清单再灌一遍。
+     */
+    private String recentContext(String sessionId) {
+        List<ChatMessage> recent = messageMapper.selectList(new LambdaQueryWrapper<ChatMessage>()
+                .eq(ChatMessage::getSessionId, sessionId)
+                .orderByDesc(ChatMessage::getCreatedAt)
+                .last("limit 6"));
+        if (recent == null || recent.size() <= 1) {
+            return "";
+        }
+        List<ChatMessage> ordered = new ArrayList<>(recent);
+        java.util.Collections.reverse(ordered);
+        // 最后一条是本轮刚插入的提问，不能进"上文"，否则问题会出现两遍
+        if (!ordered.isEmpty()) {
+            ordered.remove(ordered.size() - 1);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (ChatMessage m : ordered) {
+            String text = m.getContent();
+            if (text == null || text.isBlank()) {
+                continue;
+            }
+            sb.append("user".equals(m.getRole()) ? "用户问：" : "上一轮结论：")
+                    .append(text.length() > 120 ? text.substring(0, 120) + "…" : text)
+                    .append("\n");
+        }
+        return sb.toString().trim();
+    }
+
     private String lastAssistantIntent(String sessionId) {
         ChatMessage last = messageMapper.selectOne(new LambdaQueryWrapper<ChatMessage>()
                 .eq(ChatMessage::getSessionId, sessionId)

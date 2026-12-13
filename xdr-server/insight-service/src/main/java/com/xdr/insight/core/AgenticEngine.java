@@ -1,0 +1,707 @@
+package com.xdr.insight.core;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xdr.insight.client.LlmClient;
+import com.xdr.insight.dto.AnswerStep;
+import com.xdr.insight.dto.Evidence;
+import com.xdr.insight.dto.InsightAction;
+import com.xdr.insight.dto.InsightAnswer;
+import com.xdr.insight.model.LlmConfig;
+import com.xdr.insight.service.LlmConfigService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 自主取数引擎：模型自己决定查什么、查几次，然后基于真实数据出结论。
+ * <p>
+ * 与 {@link AnswerEngine} 的分工：
+ * <ul>
+ *   <li>规则引擎 = 关键词命中哪条预置查询，就取那条数据，模板拼正文，模型只改措辞。
+ *       好处是稳定可审计，坏处是「问什么」被 7 条查询钉死了 —— 用户问"看一下它的计划任务"，
+ *       规则引擎没有对应的预置查询，只能答非所问。</li>
+ *   <li>本引擎 = 给模型一张只读工具清单，它按问题自己组合取数。工具仍是白名单、参数仍是枚举，
+ *       但「组合方式」不再需要提前穷举。</li>
+ * </ul>
+ * 失败（模型不可用 / 超时 / 一轮工具都没跑通 / 输出不合契约）时返回 null，
+ * 由上层回退规则引擎 —— 用户要么拿到更好的答案，要么拿到原来那个，不会拿到"智能体崩了"。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class AgenticEngine {
+
+    private final LlmConfigService configService;
+    private final LlmClient client;
+    private final ToolRegistry toolRegistry;
+    private final ObjectMapper objectMapper;
+
+    /** 最多 3 轮：前两轮取数，第 3 轮不再给工具、强制出结论 */
+    private static final int MAX_ROUNDS = 3;
+    /** 总预算：超过就带着已有数据出结论，不再追加取数 */
+    private static final long MAX_TOTAL_MS = 75_000L;
+    /**
+     * 单条工具结果回灌上限。
+     * <p>
+     * 实测：给 4 份 8KB 结果时，模型把预算大量花在推理上，1600 token 只写出 173 字正文就被
+     * finish_reason=length 截断（正文断在词中间）。压到 2.5KB 后正文能完整收尾 ——
+     * 判断「有没有异常」并不需要 80 条进程全看见，前 20 条足够。
+     */
+    private static final int MAX_TOOL_CHARS = 2_500;
+    /**
+     * 取数轮的 token 预算。取数轮只输出 tool_calls（实测 completion 约 110），
+     * 给 800 既安全又快；无脑给 3000 只会让它多写推理，白等几秒。
+     */
+    private static final int TOOL_ROUND_TOKENS = 800;
+    /**
+     * 收敛轮的 token 预算。这段要写完整三节正文，且推理链也吃同一个预算，
+     * 1600 会偶发截断，3000 才有余量（实测正文 450–510 字、completion 450–650）。
+     */
+    private static final int FINAL_ROUND_TOKENS = 3_000;
+
+    private static final Pattern NUM = Pattern.compile("\\d+(?:\\.\\d+)?");
+    private static final Pattern ACTION_LINE = Pattern.compile("^\\s*[-*•]\\s*(.+)$");
+
+    /**
+     * @return 装配好的回答；返回 null 表示"本轮用不了 agent 模式"，调用方应回退规则引擎
+     */
+    public InsightAnswer answer(String question, AgentRole role, Bound bound,
+            List<String> enabledSkills, String context) {
+        LlmConfig cfg = configService.current();
+        if (!configService.usable(cfg)) {
+            return null;
+        }
+        List<InsightTool> available = toolRegistry.availableFor(role, enabledSkills);
+        if (available.isEmpty()) {
+            log.warn("角色 {} 没有可用工具，跳过 agent 模式", role.getId());
+            return null;
+        }
+
+        long t0 = System.currentTimeMillis();
+        List<Map<String, Object>> messages = new ArrayList<>();
+        messages.add(msg("system", systemPrompt(role, bound)));
+        messages.add(msg("user", userPrompt(question, bound, context)));
+
+        List<Map<String, Object>> specs = new ArrayList<>();
+        Set<String> allowedNames = new LinkedHashSet<>();
+        for (InsightTool t : available) {
+            specs.add(t.toSpec());
+            allowedNames.add(t.name());
+        }
+
+        InsightAnswer ans = new InsightAnswer();
+        ans.setAgentRole(role.getId());
+        ans.setPerspective(role.getPerspective());
+        ans.setIntent("AGENTIC");
+        ans.setMode("agent");
+
+        List<Map<String, Object>> toolTrail = new ArrayList<>();
+        Set<String> allowedNumbers = new LinkedHashSet<>();
+        int round = 0;
+        int toolCalls = 0;
+        int failedTools = 0;
+        boolean sawData = false;
+        String finalText = null;
+        String abortReason = null;
+        boolean cutOff = false;
+        long llmMs = 0;
+
+        while (round < MAX_ROUNDS) {
+            round++;
+            if (System.currentTimeMillis() - t0 > MAX_TOTAL_MS) {
+                abortReason = "取数预算用尽（" + (MAX_TOTAL_MS / 1000) + "s）";
+                break;
+            }
+            // 最后一轮不再给工具，逼模型用已有数据出结论
+            boolean finalRound = round >= MAX_ROUNDS;
+            List<Map<String, Object>> roundSpecs = finalRound ? List.of() : specs;
+            int tokens = Math.max(cfg.getMaxTokens() == null ? 1600 : cfg.getMaxTokens(),
+                    finalRound ? FINAL_ROUND_TOKENS : TOOL_ROUND_TOKENS);
+            LlmClient.LlmReply reply = client.chatWithTools(cfg.getBaseUrl(), cfg.getApiKey(),
+                    cfg.getModel(),
+                    cfg.getTemperature() == null ? 0.2 : cfg.getTemperature().doubleValue(),
+                    tokens,
+                    cfg.getTimeoutMs() == null ? 25_000 : Math.min(cfg.getTimeoutMs(), 35_000),
+                    messages, roundSpecs);
+            llmMs += reply.ms();
+
+            if (!reply.ok()) {
+                abortReason = reply.error();
+                break;
+            }
+            if (!reply.wantsTools()) {
+                finalText = reply.content();
+                cutOff = "length".equals(reply.finishReason());
+                break;
+            }
+            if (finalRound) {
+                // 收敛轮已经不给工具了，模型还想要工具说明它在拖延。
+                // 丢弃这次调用（不能把 assistant(tool_calls) 写进 messages —— 没有对应的 tool 响应会 400），
+                // 交给循环后的强压总结，别把预算耗在"再查一次"上。
+                log.info("收敛轮模型仍请求取数（{} 个），转为强压总结", reply.toolCalls().size());
+                break;
+            }
+
+            // 把模型的 tool_calls 原样回填，否则下一轮 tool_call_id 对不上直接 400
+            messages.add(assistantCallMsg(reply.toolCalls()));
+            for (LlmClient.ToolCall call : reply.toolCalls()) {
+                toolCalls++;
+                QueryResult qr = execute(call, bound, allowedNames);
+                log.debug("tool {} args={} -> {} hits={}", call.name(), call.arguments(),
+                        qr.getStatus(), qr.getHits());
+                if ("failed".equals(qr.getStatus())) {
+                    failedTools++;
+                }
+                if (qr.getHits() > 0) {
+                    sawData = true;
+                }
+                String json = toJson(qr);
+                collectNumbers(json, allowedNumbers);
+                ans.getSteps().add(new AnswerStep(ans.getSteps().size() + 1,
+                        "取数：" + titleOf(call.name()) + argHint(call.arguments()),
+                        call.name(), qr.getStatus(), qr.getHits(), qr.getCostMs()));
+                ans.getEvidence().add(evidenceOf(call, qr));
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("tool", call.name());
+                item.put("args", call.arguments());
+                item.put("status", qr.getStatus());
+                item.put("hits", qr.getHits());
+                item.put("summary", qr.getSummary());
+                toolTrail.add(item);
+                messages.add(toolMsg(call.id(), json));
+            }
+            if (System.currentTimeMillis() - t0 > MAX_TOTAL_MS) {
+                abortReason = "取数预算用尽（" + (MAX_TOTAL_MS / 1000) + "s）";
+                break;
+            }
+        }
+
+        // 轮次用完、模型却始终没给结论：已取到的数据不能白扔，
+        // 明确告诉它"没有工具可用了，就用上面的数据回答"，逼出一次正文。
+        if ((finalText == null || finalText.isBlank()) && toolCalls > 0) {
+            log.info("轮次用尽仍无结论，基于已取 {} 次数据强压总结", toolCalls);
+            String forced = forceSummary(cfg, messages);
+            if (forced != null && !forced.isBlank()) {
+                finalText = forced;
+            }
+        }
+        if (finalText == null || finalText.isBlank()) {
+            log.warn("agent 模式未拿到结论，回退规则引擎：rounds={} tools={} reason={}",
+                    round, toolCalls, abortReason);
+            return null;
+        }
+        // finish_reason=length：正文会断在半句、多半还缺"建议动作"节。
+        // 不做片段拼接（容易重复小节、语义错位），直接让它按更紧的篇幅重写一次；
+        // 重写失败就保留残缺正文并在正文里标明，绝不假装完整。
+        if (cutOff) {
+            log.info("agent 结论被长度截断（{} 字），要求重写一次", finalText.length());
+            String retry = rewriteConcise(cfg, messages, finalText);
+            if (retry != null && !retry.isBlank()) {
+                finalText = retry;
+                cutOff = false;
+            } else {
+                log.warn("重写仍失败，保留被截断的正文");
+            }
+        }
+        if (!sawData && toolCalls > 0) {
+            // 工具全跑通但都为空：这本身是个结论（没上报数据），但不该比规则引擎更自信
+            log.info("agent 模式取到 0 条数据，轮次={} 工具数={}", round, toolCalls);
+        }
+
+        String text = cleanText(finalText);
+        String conclusion = section(text, "结论");
+        // 结论已经单独进 conclusion 字段（卡片头部会单独展示），正文里再带一遍就是重复。
+        // 规则引擎的正文本来就不含结论节，这里对齐，两种模式渲染一致。
+        String body = dropSection(text, "结论");
+        if (cutOff) {
+            body = body + "\n\n> 本次回答触达输出长度上限，正文可能不完整；可把问题拆小（例如只问进程或只问外联）重试。";
+        }
+
+        // 数字溯源：允许单个数字（序号）与小型计数，重点抓"编造的大数字"
+        List<String> invented = inventedNumbers(text, allowedNumbers);
+        if (!invented.isEmpty()) {
+            body = body + "\n\n> 数字校验：本轮有 " + invented.size()
+                    + " 个数字未能在取数结果中对上（如 " + String.join("、", invented.subList(0,
+                            Math.min(3, invented.size()))) + "），请以「依据」里的原始数据为准。";
+        }
+
+        ans.setConclusion(conclusion.isBlank() ? firstLine(text) : truncate(conclusion, 80));
+        ans.setBody(body);
+        ans.setActions(actionsOf(text));
+        ans.setFollowUps(followUps(role));
+        ans.setDurationMs(System.currentTimeMillis() - t0);
+        ans.setLlmModel(cfg.getModel());
+        ans.setLlmMs(llmMs);
+        ans.setConfidence(confidence(bound, toolCalls, failedTools, invented.size(), sawData));
+        ans.getSteps().add(new AnswerStep(ans.getSteps().size() + 1,
+                "模型取数与研判（" + cfg.getModel() + "，"
+                        + round + " 轮 / " + toolCalls + " 次取数）",
+                "llm/chat/completions", "ok", toolCalls, llmMs));
+        if (!invented.isEmpty()) {
+            ans.getSteps().add(new AnswerStep(ans.getSteps().size() + 1,
+                    "数字校验：发现 " + invented.size() + " 处未溯源数字（已降置信度）",
+                    "guard/numbers", "failed", invented.size(), 0L));
+        }
+        if (abortReason != null) {
+            ans.setLlmFallback("取数提前结束：" + abortReason);
+        }
+        log.info("agent 回答完成 rounds={} tools={} failed={} invented={} cost={}ms",
+                round, toolCalls, failedTools, invented.size(), ans.getDurationMs());
+        return ans;
+    }
+
+    public boolean available() {
+        return configService.usable(configService.current());
+    }
+
+    // ==================== 提示词 ====================
+
+    private String systemPrompt(AgentRole role, Bound bound) {
+        StringBuilder p = new StringBuilder();
+        p.append("你是 XDR 终端安全平台的分析助手，读者是").append(role.getAudience()).append("。\n");
+        p.append("你的职责：").append(role.getScope()).append("\n");
+        p.append("你不做的事：").append(role.getForbidden()).append("\n\n");
+        p.append("""
+                【工作方式】
+                1. 先判断回答这个问题需要哪些真实数据，需要就调用工具；同一轮可以调多个工具。
+                2. 取数最多两轮。第一轮拿主体数据，第二轮只补真正缺的那一项，之后必须给结论。
+                3. 同一个工具配同一组参数只调一次 —— 重复取同一份数据不会得到新答案，只会变慢。
+                4. 用户用主机名或 IP 指代机器、而你没有 agentId 时，先调 asset.search 查出 agentId。
+                5. asset.search 查不到就换一种关键词再试一次；仍然查不到，就如实说"资产库里没有这台机器"，
+                   不要再反复检索 —— 反复查同一个名字只会让用户多等几十秒。
+
+                【铁律】
+                - 任何数字只能来自工具返回结果。禁止估算、换算、四舍五入出新数字。
+                - 工具返回 status=failed 或 hits=0 时，必须如实说"没有取到""该终端没有上报"，
+                  不能写成"没有问题""一切正常"——这两件事在安全上完全不同。
+                - 判断某台终端时，必须真的对该 agentId 取过数。绝不能把全网聚合数字
+                  当作单机数字使用，这是最容易被当真的错误。
+                - 告警结果里的 total 是该终端**全部等级合计**的条数，不是某一等级的条数。
+                  没有按等级查过的，就不要写"高危 N 条"；需要分级数字就再调一次 alert.search 带上 level。
+                - 终端状态为 OFFLINE 时，所有明细都是**最后一次上报的快照**，不是当前实时状态，必须说明这一点。
+                - 不要描述你调用了什么工具、也不要输出思考过程，只给最终正文。
+
+                【输出格式】严格三节，不要多也不要少，全文不超过 420 字：
+                **结论**
+                一句话，60 字以内，直接回答问题。**涉及某台终端时必须点名主机名或 agentId**，
+                否则读者不知道这条结论说的是哪台机器 —— 但在多台终端同时提及时可以不重复。
+                **关键发现**
+                - 4 到 5 条，每条不超过 40 字，关键处必须有数字或事实（主机名、IP、时间、数量）。
+                **建议动作**
+                - 3 条，按优先级排列，每条不超过 30 字，末尾用括号标注风险等级：低风险 / 中风险 / 高风险。
+                """);
+        if (bound != null && bound.present()) {
+            p.append("\n【本轮已绑定终端】").append(bound.display())
+                    .append("（agentId=").append(bound.id()).append("），默认指它。\n");
+        }
+        return p.toString();
+    }
+
+    private String userPrompt(String question, Bound bound, String context) {
+        StringBuilder p = new StringBuilder();
+        if (context != null && !context.isBlank()) {
+            p.append("【上文】").append(context).append("\n\n");
+        }
+        p.append("【用户问题】").append(question == null ? "" : question.trim());
+        return p.toString();
+    }
+
+    /**
+     * 轮次用尽仍未给结论时的强压总结：工具已收回，明确告知"就用手上的数据回答"。
+     * 这一步存在的意义是"已经花掉的取数成本不要白费" —— 没有它，用户等 30 秒换来一句回退提示。
+     */
+    private String forceSummary(LlmConfig cfg, List<Map<String, Object>> messages) {
+        List<Map<String, Object>> m = new ArrayList<>(messages);
+        m.add(msg("user", """
+                轮次已用尽，本轮不再提供任何工具。请直接基于上面已取到的数据作答，
+                不要再说明还想查什么，也不要重复调用工具。严格按三节输出：
+                **结论** 一句话，60 字以内。
+                **关键发现** 4 条，每条不超过 40 字，只用上面出现过的数字。
+                **建议动作** 3 条，每条末尾用括号标注风险等级：低风险 / 中风险 / 高风险。
+                取不到的数据就写"未取到"，不要写成"正常"。全文不超过 450 字。"""));
+        LlmClient.LlmReply r = client.chatWithTools(cfg.getBaseUrl(), cfg.getApiKey(), cfg.getModel(),
+                0.2, FINAL_ROUND_TOKENS,
+                cfg.getTimeoutMs() == null ? 25_000 : Math.min(cfg.getTimeoutMs(), 35_000), m, List.of());
+        if (!r.ok() || r.content() == null || r.content().isBlank()) {
+            return null;
+        }
+        return r.content();
+    }
+
+    // ==================== 工具执行 ====================
+
+    /**
+     * 结论被截断后的重写：把残缺正文回填成 assistant 消息，再用一条"只要三节、450 字内"的
+     * 指令要一次。不给工具，避免它借机又去取数、再撑爆预算。
+     */
+    private String rewriteConcise(LlmConfig cfg, List<Map<String, Object>> messages, String truncated) {
+        List<Map<String, Object>> m = new ArrayList<>(messages);
+        m.add(msg("assistant", truncated));
+        m.add(msg("user", """
+                上一条回答因输出长度限制被截断，正文断在半句。请重新完整输出一遍，不要调用工具、不要重新取数：
+                **结论** 一句话，60 字以内。
+                **关键发现** 4 条，每条不超过 40 字，必须有数字或事实。
+                **建议动作** 3 条，每条末尾用括号标注风险等级：低风险 / 中风险 / 高风险。
+                全文不超过 450 字。"""));
+        LlmClient.LlmReply r = client.chatWithTools(cfg.getBaseUrl(), cfg.getApiKey(), cfg.getModel(),
+                0.2, FINAL_ROUND_TOKENS,
+                cfg.getTimeoutMs() == null ? 25_000 : Math.min(cfg.getTimeoutMs(), 35_000), m, List.of());
+        if (!r.ok() || r.wantsTools() || r.content() == null || r.content().isBlank()) {
+            return null;
+        }
+        if ("length".equals(r.finishReason())) {
+            return null; // 重写还是截断，说明指令没被遵守，保留原文更诚实
+        }
+        return r.content();
+    }
+
+    private QueryResult execute(LlmClient.ToolCall call, Bound bound, Set<String> allowedNames) {
+        // 白名单必须在这里再校验一次：模型看得见的是 available，但执行入口是 find()，
+        // 不校验就等于"角色边界只约束了提示词"，而提示词是可以被诱导的。
+        if (!allowedNames.contains(call.name())) {
+            return QueryResult.failed(call.name(), "insight", 0,
+                    "该工具不在当前角色可用清单内，不可调用");
+        }
+        InsightTool tool = toolRegistry.find(call.name());
+        if (tool == null) {
+            return QueryResult.failed(call.name(), "insight", 0,
+                    "没有这个工具（可用工具见清单），请换一个或直接凭已有数据作答");
+        }
+        Map<String, Object> args = new LinkedHashMap<>();
+        try {
+            if (call.arguments() != null && !call.arguments().isBlank()) {
+                Map<?, ?> parsed = objectMapper.readValue(call.arguments(), Map.class);
+                for (Map.Entry<?, ?> e : parsed.entrySet()) {
+                    args.put(String.valueOf(e.getKey()), e.getValue());
+                }
+            }
+        } catch (Exception e) {
+            return QueryResult.failed(call.name(), "insight", 0, "参数不是合法 JSON：" + call.arguments());
+        }
+        try {
+            QueryResult r = tool.executor().apply(args, bound == null ? Bound.none() : bound);
+            return r == null
+                    ? QueryResult.failed(call.name(), "insight", 0, "工具没有返回结果")
+                    : r;
+        } catch (Exception e) {
+            log.warn("工具 {} 执行失败", call.name(), e);
+            return QueryResult.failed(call.name(), "insight", 0, "执行异常：" + e.getClass().getSimpleName());
+        }
+    }
+
+    private Map<String, Object> msg(String role, String content) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("role", role);
+        m.put("content", content);
+        return m;
+    }
+
+    private Map<String, Object> assistantCallMsg(List<LlmClient.ToolCall> calls) {
+        List<Map<String, Object>> arr = new ArrayList<>();
+        for (LlmClient.ToolCall c : calls) {
+            Map<String, Object> fn = new LinkedHashMap<>();
+            fn.put("name", c.name());
+            fn.put("arguments", c.arguments());
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("id", c.id());
+            one.put("type", "function");
+            one.put("function", fn);
+            arr.add(one);
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("role", "assistant");
+        m.put("content", "");
+        m.put("tool_calls", arr);
+        return m;
+    }
+
+    private Map<String, Object> toolMsg(String callId, String content) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("role", "tool");
+        m.put("tool_call_id", callId);
+        m.put("content", content);
+        return m;
+    }
+
+    /** 工具结果转给模型的形态：状态 + 一句话摘要 + 数据。失败时明确写 failed，不给模型留猜测空间 */
+    private String toJson(QueryResult r) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("status", r.getStatus());
+        m.put("summary", r.getSummary());
+        m.put("hits", r.getHits());
+        Object data = r.getData();
+        if ("ok".equals(r.getStatus()) || "empty".equals(r.getStatus())) {
+            m.put("data", data);
+        }
+        String json = write(m);
+        if (json.length() <= MAX_TOOL_CHARS) {
+            return json;
+        }
+        // 超长时按"减少条数"收缩，不切断字符串：
+        // 半截 JSON 会让模型把残缺结构当成全部数据（只看到 12 条进程就断言"进程很少"），
+        // 这比给它 20 条完整记录更危险。
+        if (data instanceof List<?> list && !list.isEmpty()) {
+            int keep = list.size();
+            while (json.length() > MAX_TOOL_CHARS && keep > 1) {
+                keep = Math.max(1, keep / 2);
+                m.put("data", new ArrayList<>(list.subList(0, keep)));
+                m.put("note", "结果过长，仅回灌前 " + keep + " 条（共 " + list.size() + " 条）；需要更多请缩小查询范围");
+                json = write(m);
+            }
+        }
+        if (json.length() > MAX_TOOL_CHARS) {
+            m.remove("data");
+            m.put("note", "结果过长已省略明细，请用更小的 limit 或更具体的 type 重取");
+            json = write(m);
+        }
+        return json;
+    }
+
+    private String write(Map<String, Object> m) {
+        try {
+            return objectMapper.writeValueAsString(m);
+        } catch (Exception e) {
+            return "{\"status\":\"failed\",\"summary\":\"结果序列化失败\"}";
+        }
+    }
+
+    // ==================== 输出解析与守卫 ====================
+
+    /** 从正文里摘掉某一节（用于结论：它单独占一个字段，正文不再重复） */
+    private String dropSection(String text, String name) {
+        Pattern p = Pattern.compile("(?m)^\\*\\*" + Pattern.quote(name) + "\\*\\*\\s*\\n[\\s\\S]*?(?=\\n\\*\\*|$)");
+        Matcher m = p.matcher(text == null ? "" : text);
+        String out = m.replaceFirst("").trim();
+        return out.isBlank() ? text : out;
+    }
+
+    private String section(String text, String name) {        Pattern p = Pattern.compile("\\*\\*" + Pattern.quote(name) + "\\*\\*\\s*\\n([\\s\\S]*?)(?=\\n\\*\\*|$)");
+        Matcher m = p.matcher(text);
+        if (!m.find()) {
+            return "";
+        }
+        String body = m.group(1).trim();
+        // 结论节可能写成列表，取第一条
+        for (String line : body.split("\n")) {
+            String l = line.trim().replaceFirst("^[-*•]\\s*", "");
+            if (!l.isBlank()) {
+                return l;
+            }
+        }
+        return "";
+    }
+
+    private List<InsightAction> actionsOf(String text) {
+        List<InsightAction> out = new ArrayList<>();
+        Pattern p = Pattern.compile("\\*\\*建议动作\\*\\*\\s*\\n([\\s\\S]*?)(?=\\n\\*\\*|$)");
+        Matcher m = p.matcher(text);
+        if (!m.find()) {
+            return out;
+        }
+        for (String line : m.group(1).split("\n")) {
+            Matcher lm = ACTION_LINE.matcher(line);
+            if (!lm.find()) {
+                continue;
+            }
+            String label = lm.group(1).trim();
+            if (label.isBlank() || out.size() >= 4) {
+                continue;
+            }
+            String risk = label.contains("高风险") ? "高" : label.contains("中风险") ? "中" : "低";
+            String type = inferActionType(label);
+            if (type == null) {
+                continue; // 映射不到预置动作就不给按钮，避免点了没反应
+            }
+            out.add(new InsightAction("act-" + System.nanoTime(), type,
+                    truncate(stripRisk(label), 28), risk,
+                    "动作需人工确认；本回答只给建议，不执行任何变更", true));
+        }
+        return out;
+    }
+
+    /** 只有能对上真实接口的动作才给按钮：取证 / 隔离 / 重学基线 / 导出清单 */
+    private String inferActionType(String label) {
+        if (label.contains("取证")) {
+            return "FORENSICS";
+        }
+        if (label.contains("隔离")) {
+            return "ISOLATE";
+        }
+        if (label.contains("基线") && (label.contains("重学") || label.contains("重新学习"))) {
+            return "REBASELINE";
+        }
+        if (label.contains("整改") || label.contains("清单")) {
+            return "REPORT";
+        }
+        return null;
+    }
+
+    private String stripRisk(String label) {
+        return label.replaceAll("[（(]\\s*(低|中|高)风险\\s*[)）]", "")
+                .replaceAll("[（(]\\s*风险\\s*(低|中|高)\\s*[)）]", "")
+                .trim();
+    }
+
+    /** 抓出答案里出现、但工具结果中不存在的"大数字"（≥10）。单个数字当作序号放行，避免误伤 */
+    private List<String> inventedNumbers(String text, Set<String> allowed) {
+        List<String> bad = new ArrayList<>();
+        Matcher m = NUM.matcher(scrubNonFacts(stripQuoted(text)));
+        while (m.find()) {
+            String n = m.group();
+            String norm = n.contains(".") ? n.replaceAll("0+$", "").replaceAll("\\.$", "") : n;
+            if (allowed.contains(norm) || allowed.contains(n)) {
+                continue;
+            }
+            if (norm.length() < 2) {
+                continue; // 1–9 当作序号/计数词
+            }
+            if (!bad.contains(norm)) {
+                bad.add(norm);
+            }
+            if (bad.size() >= 8) {
+                break;
+            }
+        }
+        return bad;
+    }
+
+    private void collectNumbers(String json, Set<String> out) {
+        Matcher m = NUM.matcher(json == null ? "" : json);
+        while (m.find()) {
+            String n = m.group();
+            out.add(n);
+            if (n.contains(".")) {
+                out.add(n.replaceAll("0+$", "").replaceAll("\\.$", ""));
+            }
+        }
+    }
+
+    /** 引用块里的数字（我们自己的提示语）不算模型编的 */
+    private String stripQuoted(String text) {
+        StringBuilder sb = new StringBuilder();
+        for (String line : (text == null ? "" : text).split("\n")) {
+            if (!line.trim().startsWith(">")) {
+                sb.append(line).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 剔除"看着像数字、其实不是取自平台数据"的标识符，避免误判成编造：
+     * ATT&CK 技术编号（T1053.005）、IP 地址、版本号与 KB 号。
+     * 误报的代价是被降置信度并挂一条难看的提示，比漏报真数字伤害小，但也不该天天误报。
+     */
+    private String scrubNonFacts(String text) {
+        return text
+                .replaceAll("\\bT\\d{4}(?:\\.\\d{3})?\\b", " ")
+                .replaceAll("\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b", " ")
+                .replaceAll("\\bKB\\d{4,}\\b", " ");
+    }
+
+    private int confidence(Bound bound, int toolCalls, int failed, int invented, boolean sawData) {
+        int v = 72;
+        if (bound != null && bound.present()) {
+            v += 6;
+        }
+        if (toolCalls == 0) {
+            v -= 12;
+        }
+        if (failed > 0 && toolCalls > 0 && failed * 2 >= toolCalls) {
+            v -= 14;
+        }
+        if (invented > 0) {
+            v -= 20;
+        }
+        if (!sawData) {
+            v -= 8;
+        }
+        return Math.max(42, Math.min(92, v));
+    }
+
+    private Evidence evidenceOf(LlmClient.ToolCall call, QueryResult qr) {
+        String title = titleOf(call.name()) + argHint(call.arguments());
+        return switch (qr.getStatus()) {
+            case "failed" -> Evidence.failed(title, qr.getSource(), call.name(), qr.getSummary());
+            case "empty" -> Evidence.empty(title, qr.getSource(), call.name(), qr.getSummary());
+            default -> Evidence.ok(title, qr.getSource(), call.name(), qr.getSummary(), qr.getHits(), null);
+        };
+    }
+
+    private String titleOf(String toolName) {
+        InsightTool t = toolRegistry.find(toolName);
+        return t == null ? toolName : t.title();
+    }
+
+    /** 参数只取有信息量的几个，拼在步骤标题后面便于核对"到底查了谁" */
+    private String argHint(String argsJson) {
+        if (argsJson == null || argsJson.isBlank() || "{}".equals(argsJson.trim())) {
+            return "";
+        }
+        try {
+            Map<?, ?> m = objectMapper.readValue(argsJson, Map.class);
+            List<String> parts = new ArrayList<>();
+            for (String k : List.of("agentId", "type", "level", "status", "keyword", "alertId", "limit")) {
+                Object v = m.get(k);
+                if (v == null || String.valueOf(v).isBlank()) {
+                    continue;
+                }
+                String s = String.valueOf(v);
+                if ("agentId".equals(k) && s.length() > 12) {
+                    s = s.substring(0, 8) + "…";
+                }
+                parts.add(s);
+            }
+            return parts.isEmpty() ? "" : "（" + String.join(" / ", parts) + "）";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private List<String> followUps(AgentRole role) {
+        List<String> s = role.getSuggestions();
+        if (s == null || s.isEmpty()) {
+            return List.of("把关键发现里涉及的数据再展开一层", "这些结论里哪一条最需要今天处理",
+                    "按 ATT&CK 视角给一条排查路径");
+        }
+        return s.size() > 3 ? s.subList(0, 3) : s;
+    }
+
+    private String cleanText(String s) {
+        String t = s == null ? "" : s.trim();
+        if (t.startsWith("```")) {
+            int nl = t.indexOf('\n');
+            if (nl > 0) {
+                t = t.substring(nl + 1);
+            }
+            if (t.endsWith("```")) {
+                t = t.substring(0, t.length() - 3);
+            }
+        }
+        return t.trim();
+    }
+
+    private String firstLine(String text) {
+        for (String line : text.split("\n")) {
+            String l = line.replace("*", "").trim();
+            if (!l.isBlank()) {
+                return truncate(l, 80);
+            }
+        }
+        return "已取到数据，详见正文";
+    }
+
+    private String truncate(String s, int max) {
+        String t = s == null ? "" : s.trim();
+        return t.length() <= max ? t : t.substring(0, max) + "…";
+    }
+}

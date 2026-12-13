@@ -94,6 +94,10 @@ def main():
     skills = d.get("data") or []
     check("Skill 接口返回 7 个只读查询", st == 200 and len(skills) == 7, len(skills))
 
+    st, dllm = call("GET", "/insight/llm/status", token=token)
+    llm_ready = bool((dllm.get("data") or {}).get("ready"))
+    print("   · 大模型状态：%s" % ("已就绪（时延阈值放宽到 20s）" if llm_ready else "未配置（阈值 5s）"))
+
     print("== 3. 关联对象候选 ==")
     st, d = call("GET", "/insight/targets?size=5", token=token)
     targets = d.get("data") or []
@@ -116,7 +120,7 @@ def main():
     check("重命名会话", st == 200 and (d.get("data") or {}).get("title") == "冒烟-管理视角", d)
 
     print("== 5. 管理视角提问（运营总览专家）==")
-    st, d, cost = ask(sid, "本周风险是升还是降", "overview", token)
+    st, d, cost = ask(sid, "本周风险是升还是降", "overview", token, mode="rule")
     m = (d.get("data") or {}).get("message") or {}
     check("提问成功", st == 200 and bool(m.get("id")), d)
     check("管理视角 → OVERVIEW 意图", m.get("intent") == "OVERVIEW", m.get("intent"))
@@ -126,11 +130,12 @@ def main():
     check("返回依据与执行过程", len(m.get("evidence") or []) >= 1 and len(m.get("steps") or []) >= 1,
           (len(m.get("evidence") or []), len(m.get("steps") or [])))
     check("管理视角结论不含命令行细节", "reg add" not in (m.get("answer") or "").lower())
-    check("单轮响应 < 5s", cost < 5000, "%dms" % cost)
+    limit = 20000 if llm_ready else 5000
+    check("单轮响应 < %ds" % (limit // 1000), cost < limit, "%dms" % cost)
     notes.append("管理视角单轮耗时 %dms" % cost)
 
     print("== 6. 多轮上下文继承 ==")
-    st, d, cost = ask(sid, "那这台呢", None, token)
+    st, d, cost = ask(sid, "那这台呢", None, token, mode="rule")
     m2 = (d.get("data") or {}).get("message") or {}
     check("追问不报错", st == 200, d)
     check("未命中关键词时沿用上一轮意图", m2.get("intent") == "OVERVIEW", m2.get("intent"))
@@ -139,7 +144,7 @@ def main():
     print("== 7. 运营视角提问（威胁分析专家）==")
     st, d = call("PATCH", "/insight/chat/sessions/%s" % sid, {"agentRole": "threat"}, token=token)
     check("切换角色到威胁分析", st == 200 and (d.get("data") or {}).get("agentRole") == "threat", d)
-    st, d, cost = ask(sid, "这台机器的外联有 C2 心跳特征吗", "threat", token)
+    st, d, cost = ask(sid, "这台机器的外联有 C2 心跳特征吗", "threat", token, mode="rule")
     m3 = (d.get("data") or {}).get("message") or {}
     check("运营视角 → INTRUSION 意图", m3.get("intent") == "INTRUSION", m3.get("intent"))
     check("未绑定终端时明确拒答单机结论",
@@ -154,7 +159,7 @@ def main():
                      {"agentRole": "threat", "boundType": "AGENT", "boundId": agent_id,
                       "boundLabel": agent_label}, token=token)
         check("绑定终端", st == 200 and (d.get("data") or {}).get("boundId") == agent_id, d)
-        st, d, cost = ask(sid, "这台机器的外联有 C2 心跳特征吗", "threat", token)
+        st, d, cost = ask(sid, "这台机器的外联有 C2 心跳特征吗", "threat", token, mode="rule")
         m4 = (d.get("data") or {}).get("message") or {}
         ev = m4.get("evidence") or []
         check("绑定后取到单机依据",
@@ -163,28 +168,45 @@ def main():
         check("绑定后置信度 >= 未绑定", (m4.get("confidence") or 0) >= (m3.get("confidence") or 0),
               (m4.get("confidence"), m3.get("confidence")))
         notes.append("绑定终端单轮耗时 %dms" % cost)
+
+        print("== 8b. agent 模式（模型自主取数）==")
+        st, d, cost = ask(sid, "这台机器的外联有 C2 心跳特征吗", "threat", token, mode="auto")
+        mb = (d.get("data") or {}).get("message") or {}
+        check("agent 模式生效（intent=AGENTIC）", mb.get("intent") == "AGENTIC", mb.get("intent"))
+        check("agent 模式留下取数轨迹", len(mb.get("steps") or []) >= 2, len(mb.get("steps") or []))
+        check("agent 依据来自真实工具",
+              any(str(e.get("queryRef") or "").startswith(
+                  ("asset.", "alert.", "baseline.", "compliance.", "policy."))
+                  for e in (mb.get("evidence") or [])),
+              [e.get("queryRef") for e in (mb.get("evidence") or [])])
+        check("agent 结论非空", bool((mb.get("content") or "").strip()), mb.get("content"))
+        check("agent 数字校验未降级（原因为未溯源数字的降置信度）",
+              not any("数字校验" in str(x.get("label") or "") for x in (mb.get("steps") or [])),
+              [x.get("label") for x in (mb.get("steps") or []) if "数字校验" in str(x.get("label") or "")])
+        check("agent 单轮响应 < 25s", cost < 25000, "%dms" % cost)
+        notes.append("agent 模式单轮耗时 %dms" % cost)
     else:
         print("  [skip] 资产库无终端，跳过绑定测试")
 
     print("== 9. 其余三种角色 ==")
-    st, d, _ = ask(sid, "隔离和取证的可回滚顺序", "response", token)
+    st, d, _ = ask(sid, "隔离和取证的可回滚顺序", "response", token, mode="rule")
     m5 = (d.get("data") or {}).get("message") or {}
     check("应急处置 → RESPONSE 意图", m5.get("intent") == "RESPONSE", m5.get("intent"))
     check("应急处置给出取证优先顺序", "取证" in (m5.get("answer") or ""))
 
-    st, d, _ = ask(sid, "这台终端的基线偏差正常吗", "compliance", token)
+    st, d, _ = ask(sid, "这台终端的基线偏差正常吗", "compliance", token, mode="rule")
     m6 = (d.get("data") or {}).get("message") or {}
     check("基线合规 → BASELINE 意图", m6.get("intent") == "BASELINE", m6.get("intent"))
 
-    st, d, _ = ask(sid, "等保测评能不能过", "governance", token)
+    st, d, _ = ask(sid, "等保测评能不能过", "governance", token, mode="rule")
     m7 = (d.get("data") or {}).get("message") or {}
     check("安全治理 → COMPLIANCE 意图", m7.get("intent") == "COMPLIANCE", m7.get("intent"))
     check("安全治理不承诺测评结论", "不承诺" in (m7.get("answer") or "") or "测评机构" in (m7.get("answer") or ""))
     check("安全治理仍给管理口径", "管理口径" in (m7.get("answer") or ""))
 
     print("== 10. 同一问题两种视角答案不同 ==")
-    st, da, _ = ask(sid, "哪些部门需要推动整改", "overview", token)
-    st, db, _ = ask(sid, "哪些部门需要推动整改", "governance", token)
+    st, da, _ = ask(sid, "哪些部门需要推动整改", "overview", token, mode="rule")
+    st, db, _ = ask(sid, "哪些部门需要推动整改", "governance", token, mode="rule")
     ma = (da.get("data") or {}).get("message") or {}
     mb = (db.get("data") or {}).get("message") or {}
     check("运营总览命中 OVERVIEW", ma.get("intent") == "OVERVIEW", ma.get("intent"))

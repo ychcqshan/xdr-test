@@ -92,7 +92,7 @@
             </span>
             <el-tooltip :content="modeTip" placement="bottom">
               <span class="mode-badge" :class="{ hybrid: llmStatus.ready }">
-                {{ llmStatus.ready ? '规则 + 模型' : '规则模式' }}
+                {{ llmStatus.ready ? '模型取数' : '规则模式' }}
               </span>
             </el-tooltip>
           </div>
@@ -157,9 +157,11 @@
                   <span class="tag-intent">{{ intentLabel(m.intent) }}</span>
                   <span class="ans-dur">{{ m.durationMs ?? 0 }} ms</span>
                   <span
-                    v-if="m.mode === 'hybrid' && m.llmModel"
+                    v-if="(m.mode === 'hybrid' || m.mode === 'agent') && m.llmModel"
                     class="ans-llm"
-                    :title="'措辞由 ' + m.llmModel + ' 改写；事实、数字与结论来自只读查询与规则引擎'"
+                    :title="m.mode === 'agent'
+                      ? '取数与结论由 ' + m.llmModel + ' 在只读工具白名单内完成，答案中的数字经二次校验'
+                      : '措辞由 ' + m.llmModel + ' 改写；事实、数字与结论来自只读查询与规则引擎'"
                   >
                     <el-icon><MagicStick /></el-icon>{{ m.llmModel }}
                   </span>
@@ -175,7 +177,7 @@
                 <div class="ans-conclusion">{{ m.content }}</div>
                 <div v-if="m.llmFallback" class="llm-fallback">
                   <el-icon><WarningFilled /></el-icon>
-                  <span>模型这次没有生效，已保留规则原文：{{ m.llmFallback }}</span>
+                  <span>本次模型未参与，已用确定性链路回答：{{ m.llmFallback }}</span>
                 </div>
                 <div class="ans-body" v-html="mdToHtml(m.answer || '')"></div>
 
@@ -209,11 +211,11 @@
                   </div>
                 </div>
 
-                <!-- 执行过程 -->
+                <!-- 取数轨迹 -->
                 <details class="steps" v-if="m.steps && m.steps.length">
                   <summary>
-                    执行过程 · {{ m.steps.length }} 步
-                    <span class="sum-hint">全部为预置只读查询</span>
+                    {{ m.mode === 'agent' ? '取数轨迹' : '执行过程' }} · {{ m.steps.length }} 步
+                    <span class="sum-hint">{{ m.mode === 'agent' ? '模型自主取数，逐步可复核' : '全部为预置只读查询' }}</span>
                   </summary>
                   <div class="step" v-for="st in m.steps" :key="st.seq">
                     <span class="step-seq">{{ st.seq }}</span>
@@ -535,9 +537,9 @@ const llmStatus = ref<{ enabled: boolean; ready: boolean; mode: string; model: s
 
 const modeTip = computed(() => {
   if (llmStatus.value.ready) {
-    const scope = llmStatus.value.scope
-    const how = scope === 'analysis' ? '只追加一段模型研判' : scope === 'full' ? '改写措辞并追加研判' : '只改写措辞'
-    return `规则 + 模型（${llmStatus.value.model || '已配置'}）：意图识别、取数、结论与依据全部是确定性代码，模型${how}；模型超时或输出不合格会自动回退规则原文`
+    const model = llmStatus.value.model || '已配置'
+    return `模型取数（${model}）：模型在只读工具白名单内自主决定查哪些数据，`
+      + `结论只允许引用取数结果、数字会被二次校验；超时或输出不合格会自动回退规则引擎并在回答里标明`
   }
   return '当前为规则模式：意图识别、取数、装配全部是确定性代码，模型只负责措辞；可在「系统 → 大模型配置」接入模型'
 })

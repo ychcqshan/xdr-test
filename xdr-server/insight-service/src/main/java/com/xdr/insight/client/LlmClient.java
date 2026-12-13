@@ -136,6 +136,122 @@ public class LlmClient {
         }
     }
 
+    /** 一次工具调用：id 必须原样回传给模型，否则下一轮 messages 会因 tool_call_id 失配被拒 */
+    public record ToolCall(String id, String name, String arguments) {
+    }
+
+    /**
+     * 带工具的调用结果。两种形态：
+     * toolCalls 非空 → 模型要取数，本轮不产出结论；content 非空 → 模型认为数据够了，出结论。
+     */
+    public record LlmReply(boolean ok, String content, List<ToolCall> toolCalls, String finishReason,
+            long ms, String error, int httpStatus) {
+
+        public static LlmReply fail(String error, long ms, int status) {
+            return new LlmReply(false, null, List.of(), null, ms, error, status);
+        }
+
+        public boolean wantsTools() {
+            return toolCalls != null && !toolCalls.isEmpty();
+        }
+    }
+
+    /**
+     * 带 function calling 的多轮调用。
+     * <p>
+     * messages 由调用方维护完整历史（system → user → assistant(tool_calls) → tool 结果 → …），
+     * 这里不做任何裁剪或拼装 —— 多轮工具调用一旦丢条或被改写，模型会重复取同样的数。
+     */
+    public LlmReply chatWithTools(String baseUrl, String apiKey, String model, double temperature,
+            int maxTokens, int timeoutMs, List<Map<String, Object>> messages, List<Map<String, Object>> tools) {
+        long t0 = System.currentTimeMillis();
+        String endpoint;
+        try {
+            endpoint = endpointOf(baseUrl);
+        } catch (Exception e) {
+            return LlmReply.fail("接口地址不合法：" + e.getMessage(), 0, 0);
+        }
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("model", model);
+        body.put("temperature", temperature);
+        body.put("max_tokens", maxTokens);
+        body.put("stream", false);
+        body.put("messages", messages);
+        if (tools != null && !tools.isEmpty()) {
+            body.put("tools", tools);
+            body.put("tool_choice", "auto");
+        }
+
+        HttpRequest req;
+        try {
+            req = HttpRequest.newBuilder(URI.create(endpoint))
+                    .timeout(Duration.ofMillis(Math.max(3000, timeoutMs)))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + (apiKey == null ? "" : apiKey.trim()))
+                    .header("Accept", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(
+                            objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
+                    .build();
+        } catch (Exception e) {
+            return LlmReply.fail("构造请求失败：" + e.getMessage(), 0, 0);
+        }
+
+        HttpResponse<String> resp;
+        try {
+            resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        } catch (java.net.http.HttpTimeoutException e) {
+            return LlmReply.fail("取数决策超时（" + timeoutMs + "ms）", System.currentTimeMillis() - t0, 0);
+        } catch (ConnectException e) {
+            return LlmReply.fail("连接失败：无法访问 " + hostOf(endpoint), System.currentTimeMillis() - t0, 0);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return LlmReply.fail("调用被中断", System.currentTimeMillis() - t0, 0);
+        } catch (Exception e) {
+            return LlmReply.fail("调用异常：" + e.getClass().getSimpleName(), System.currentTimeMillis() - t0, 0);
+        }
+
+        long ms = System.currentTimeMillis() - t0;
+        int status = resp.statusCode();
+        if (status < 200 || status >= 300) {
+            return LlmReply.fail(classify(status, resp.body()), ms, status);
+        }
+
+        try {
+            JsonNode root = objectMapper.readTree(resp.body() == null ? "" : resp.body());
+            JsonNode choices = root.path("choices");
+            if (!choices.isArray() || choices.isEmpty()) {
+                String err = root.path("error").path("message").asText("");
+                return LlmReply.fail(err.isBlank() ? "返回结构异常：没有 choices" : "模型返回错误：" + err, ms, status);
+            }
+            JsonNode choice = choices.get(0);
+            JsonNode msg = choice.path("message");
+            String content = msg.path("content").asText("");
+            if (content.isBlank()) {
+                content = msg.path("reasoning_content").asText("");
+            }
+            List<ToolCall> calls = new ArrayList<>();
+            JsonNode tc = msg.path("tool_calls");
+            if (tc.isArray()) {
+                for (JsonNode one : tc) {
+                    String id = one.path("id").asText("");
+                    String name = one.path("function").path("name").asText("");
+                    String args = one.path("function").path("arguments").asText("{}");
+                    if (!name.isBlank()) {
+                        calls.add(new ToolCall(id.isBlank() ? "call_" + calls.size() : id, name, args));
+                    }
+                }
+            }
+            String finish = choice.path("finish_reason").asText("");
+            if (content.isBlank() && calls.isEmpty()) {
+                return LlmReply.fail("模型既没有取数也没有给结论", ms, status);
+            }
+            return new LlmReply(true, content.isBlank() ? null : content, calls, finish, ms, null, status);
+        } catch (Exception e) {
+            return LlmReply.fail("响应解析失败：" + e.getMessage(), ms, status);
+        }
+    }
+
     /** 连通性测试：短 prompt、短超时，只要能拿到一句话就算通 */
     public LlmResult ping(String baseUrl, String apiKey, String model, int timeoutMs) {
         return chat(baseUrl, apiKey, model, 0.0, 16, Math.min(timeoutMs, 10000),

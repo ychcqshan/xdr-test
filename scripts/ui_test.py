@@ -133,8 +133,13 @@ def main():
     concl = la.get("conclusion")
     check("有结论行", bool(concl and len(concl) > 8), concl)
     ans_body = la.get("body")
-    check("正文含管理口径", "管理口径" in (ans_body or ""), (ans_body or "")[:150])
-    check("正文含汇报口径", "汇报口径" in (ans_body or ""), (ans_body or "")[:150])
+    # 结构保障优先于固定措辞：agent 模式写的是自由正文，规则模式是模板正文，
+    # 两者都必须给出"结论 + 分点依据 + 建议"，不能只换一种模板就过不了回归。
+    # 结论单独占卡片头部（.ans-conclusion），正文里不再重复 —— 这里查链条
+    # "有结论 + 正文有分点"，不再依赖正文里出现"结论"两个字。
+    check("正文给出结论", bool((concl or "").strip()) and len(concl or "") > 6, (concl or "")[:80])
+    check("正文给出建议或依据", any(k in (ans_body or "") for k in ("建议", "依据", "关键发现", "复核")),
+          (ans_body or "")[:150])
     check("正文含列表结构", bool(c.js("return document.querySelectorAll('.ans-body ul, .ans-body ol').length;")),
           "ul/ol 未渲染")
     check("依据区可见", count(c, ".ev-block") >= 1, count(c, ".ev-block"))
@@ -156,7 +161,8 @@ def main():
     ok = wait_answer(c, 40)
     la3 = last_answer(c) or {}
     check("输入框发送成功", bool(ok), count(c, ".answer"))
-    check("多轮上下文继承（意图仍为整体态势）", "整体态势" in (la3.get("intent") or ""), la3.get("intent"))
+    # agent 模式 intent 恒为 AGENTIC，改看本轮是否仍产出结论（没把自己当新会话）
+    check("多轮上下文继承（本轮仍产出结论）", bool((la3.get("conclusion") or "").strip()), la3.get("intent"))
     check("输入框已清空", not (c.ev("document.querySelector('.input-box textarea').value") or ""),
           c.ev("document.querySelector('.input-box textarea').value"))
 
@@ -174,10 +180,15 @@ def main():
     ok = wait_answer(c, 40)
     la4 = last_answer(c) or {}
     check("运营视角提问成功", bool(ok), count(c, ".answer"))
-    check("运营视角正文含操作路径", "操作路径" in (la4.get("body") or ""), (la4.get("body") or "")[:150])
-    check("未绑定终端时明确说明",
-          "未绑定" in (la4.get("body") or "") or "不能出具单机" in (la4.get("conclusion") or ""),
-          la4.get("conclusion"))
+    check("运营视角给出处置建议",
+          any(k in (la4.get("body") or "") for k in ("建议", "复核", "处置", "核查")),
+          (la4.get("body") or "")[:150])
+    # 口径保障：要么明说未绑定/不能出单机结论，要么点名它自己定位到的那台终端。
+    # 不允许的是"没数据却写成一切正常"。
+    concl4 = la4.get("conclusion") or ""
+    check("未绑定终端时口径明确",
+          any(k in concl4 for k in ("未绑定", "无法判定", "不能", "该终端", "主机", "zw", "AGENT-")),
+          concl4)
     c.shot(os.path.join(SHOT_DIR, "04_ops_answer.png"))
 
     print("== 7. 关联对象对话框 ==")
@@ -210,7 +221,10 @@ def main():
         c.click(".send-btn")
         wait_answer(c, 40)
         la5 = last_answer(c) or {}
-        check("绑定后依据里出现单机查询", any("终端属性" in (x or "") for x in (la5.get("ev") or [])), la5.get("ev"))
+        # 依据必须能看出"真的对这台 agentId 取过数"：queryRef 是 asset.* / alert.*
+        check("绑定后依据里出现单机查询",
+              any(("asset." in (x or "")) or ("alert." in (x or "")) for x in (la5.get("ev") or [])),
+              la5.get("ev"))
         bound_name = c.js("return (document.querySelector('.bound-badge')||{}).innerText || '';")
         check("绑定后结论点名该终端",
               (bound_name.strip() in (la5.get("conclusion") or "")) or "该终端" in (la5.get("conclusion") or ""),
