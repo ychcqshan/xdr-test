@@ -1,84 +1,102 @@
 <template>
   <div class="app-wrapper animate-fade-in">
     <!-- Sidebar (Fintech Style) -->
-    <aside class="sidebar-container">
+    <aside class="sidebar-container" :class="{ collapsed }">
       <div class="logo">
         <div class="logo-box">
           <el-icon size="20" color="#fff"><Checked /></el-icon>
         </div>
-        <span class="logo-text">XDR ELITE</span>
+        <span class="logo-text" v-show="!collapsed">XDR ELITE</span>
       </div>
-      
-      <el-menu
-        :default-active="activeMenu"
-        router
-        class="custom-menu"
-        text-color="#64748b"
-        active-text-color="#4F46E5"
-        background-color="transparent"
+
+      <button
+        class="collapse-btn"
+        type="button"
+        :title="collapsed ? '展开菜单' : '收起菜单'"
+        :aria-label="collapsed ? '展开菜单' : '收起菜单'"
+        @click="toggleCollapse"
       >
-        <div class="menu-section">监控</div>
-        <el-menu-item index="/dashboard">
-          <el-icon><Monitor /></el-icon>
-          <span>安全概览</span>
-        </el-menu-item>
+        <el-icon size="13">
+          <Expand v-if="collapsed" />
+          <Fold v-else />
+        </el-icon>
+      </button>
 
-        <div class="menu-section">资产</div>
-        <el-menu-item index="/assets">
-          <el-icon><Platform /></el-icon>
-          <span>资产管理</span>
-        </el-menu-item>
-        <el-menu-item index="/alerts">
-          <el-icon><Warning /></el-icon>
-          <span>威胁告警</span>
-        </el-menu-item>
+      <!-- 菜单独立滚动：侧边栏高度锁死，菜单再长也不推出视口 -->
+      <div class="menu-scroll">
+        <el-menu
+          :default-active="activeMenu"
+          :collapse="collapsed"
+          :collapse-transition="false"
+          router
+          class="custom-menu"
+          text-color="#64748b"
+          active-text-color="#4F46E5"
+          background-color="transparent"
+        >
+          <div class="menu-section">监控</div>
+          <el-menu-item index="/dashboard">
+            <el-icon><Monitor /></el-icon>
+            <template #title><span>安全概览</span></template>
+          </el-menu-item>
 
-        <div class="menu-section">治理</div>
-        <el-menu-item index="/baselines">
-          <el-icon><Memo /></el-icon>
-          <span>基线审计</span>
-        </el-menu-item>
-        <el-menu-item index="/policy">
-          <el-icon><SetUp /></el-icon>
-          <span>防护策略</span>
-        </el-menu-item>
-        <el-menu-item index="/compliance">
-          <el-icon><Stamp /></el-icon>
-          <span>合规建议</span>
-        </el-menu-item>
-        <el-menu-item index="/upgrade">
-          <el-icon><Upload /></el-icon>
-          <span>远程升级</span>
-        </el-menu-item>
-        <el-menu-item index="/download">
-          <el-icon><Download /></el-icon>
-          <span>探针下载</span>
-        </el-menu-item>
+          <div class="menu-section">资产</div>
+          <el-menu-item index="/assets">
+            <el-icon><Platform /></el-icon>
+            <template #title><span>资产管理</span></template>
+          </el-menu-item>
+          <el-menu-item index="/alerts">
+            <el-icon><Warning /></el-icon>
+            <template #title><span>威胁告警</span></template>
+          </el-menu-item>
 
-        <div class="menu-section">分析</div>
-        <el-menu-item index="/board/manage">
-          <el-icon><DataBoard /></el-icon>
-          <span>管理视图</span>
-        </el-menu-item>
-        <el-menu-item index="/board/ops">
-          <el-icon><Tickets /></el-icon>
-          <span>运营视图</span>
-        </el-menu-item>
-        <el-menu-item index="/insight">
-          <el-icon><ChatDotRound /></el-icon>
-          <span>智能问答</span>
-        </el-menu-item>
+          <div class="menu-section">治理</div>
+          <el-menu-item index="/baselines">
+            <el-icon><Memo /></el-icon>
+            <template #title><span>基线审计</span></template>
+          </el-menu-item>
+          <el-menu-item index="/policy">
+            <el-icon><SetUp /></el-icon>
+            <template #title><span>防护策略</span></template>
+          </el-menu-item>
+          <el-menu-item index="/compliance">
+            <el-icon><Stamp /></el-icon>
+            <template #title><span>合规建议</span></template>
+          </el-menu-item>
+          <el-menu-item index="/upgrade">
+            <el-icon><Upload /></el-icon>
+            <template #title><span>远程升级</span></template>
+          </el-menu-item>
+          <el-menu-item index="/download">
+            <el-icon><Download /></el-icon>
+            <template #title><span>探针下载</span></template>
+          </el-menu-item>
 
-        <div class="menu-section">系统</div>
-        <el-menu-item index="/settings/llm">
-          <el-icon><MagicStick /></el-icon>
-          <span>大模型配置</span>
-        </el-menu-item>
-        <el-menu-item index="/users">
-          <el-icon><User /></el-icon>
-          <span>账户管理</span>
-        </el-menu-item>
-      </el-menu>
+          <div class="menu-section">分析</div>
+          <el-menu-item index="/board/manage">
+            <el-icon><DataBoard /></el-icon>
+            <template #title><span>管理视图</span></template>
+          </el-menu-item>
+          <el-menu-item index="/board/ops">
+            <el-icon><Tickets /></el-icon>
+            <template #title><span>运营视图</span></template>
+          </el-menu-item>
+          <el-menu-item index="/insight">
+            <el-icon><ChatDotRound /></el-icon>
+            <template #title><span>智能问答</span></template>
+          </el-menu-item>
+
+          <div class="menu-section">系统</div>
+          <el-menu-item index="/settings/llm">
+            <el-icon><MagicStick /></el-icon>
+            <template #title><span>大模型配置</span></template>
+          </el-menu-item>
+          <el-menu-item index="/users">
+            <el-icon><User /></el-icon>
+            <template #title><span>账户管理</span></template>
+          </el-menu-item>
+        </el-menu>
+      </div>
     </aside>
 
     <!-- Main Content -->
@@ -138,7 +156,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { 
@@ -149,6 +167,23 @@ import {
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+
+/** 侧边栏折叠：只影响菜单自身宽度，右侧内容区自适应，不参与页面滚动 */
+const collapsed = ref(false)
+const COLLAPSE_KEY = 'xdr.sidebar.collapsed'
+
+function toggleCollapse() {
+  collapsed.value = !collapsed.value
+  try {
+    localStorage.setItem(COLLAPSE_KEY, collapsed.value ? '1' : '0')
+  } catch { /* 隐私模式下忽略 */ }
+}
+
+onMounted(() => {
+  try {
+    collapsed.value = localStorage.getItem(COLLAPSE_KEY) === '1'
+  } catch { /* ignore */ }
+})
 
 const activeMenu = computed(() => route.path)
 const currentTitle = computed(() => (route.meta.title as string) || '')
@@ -170,26 +205,81 @@ function openSearch() {
 .app-wrapper {
   display: flex;
   height: 100vh;
-  width: 100vw;
+  /* 移动端 safari / 浏览器地址栏场景用 dvh，避免 100vh 比可视区高出一截 */
+  height: 100dvh;
+  width: 100%;
+  overflow: hidden;
   background: var(--bg-color);
 }
 
 .sidebar-container {
+  position: relative;
+  flex: 0 0 auto;
   width: 200px;
+  box-sizing: border-box;
+  height: 100%;
   background: #F8FAFC;
   border-right: 1px solid rgba(226, 232, 240, 0.6);
   display: flex;
   flex-direction: column;
   z-index: 100;
   box-shadow: inset -10px 0 20px -10px rgba(0,0,0,0.02);
+  transition: width 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sidebar-container.collapsed {
+  width: 64px;
+}
+
+/* 折叠开关：浮在侧栏右边框上，不占菜单空间 */
+.collapse-btn {
+  position: absolute;
+  top: 21px;
+  right: -12px;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--text-muted);
+  cursor: pointer;
+  z-index: 110;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+  transition: all 0.18s;
+}
+
+.collapse-btn:hover {
+  color: #4F46E5;
+  border-color: rgba(79, 70, 229, 0.35);
+  box-shadow: 0 4px 10px rgba(79, 70, 229, 0.18);
+}
+
+/* 菜单滚动容器：高度锁在侧栏内，菜单再长也只在自己这里滚 */
+.menu-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 12px;
 }
 
 .logo {
   height: 64px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 0 20px;
+  overflow: hidden;
+}
+
+.sidebar-container.collapsed .logo {
+  padding: 0;
+  justify-content: center;
 }
 
 .logo-box {
@@ -212,12 +302,49 @@ function openSearch() {
 
 .custom-menu {
   border-right: none !important;
-  flex: 1;
   padding: 0 16px;
+  background: transparent;
+}
+
+/* Element Plus 折叠模式自带 64px 固定宽，交给外层容器控制 */
+.custom-menu.el-menu--collapse {
+  width: auto !important;
+}
+
+.sidebar-container.collapsed .custom-menu {
+  padding: 0 8px;
+}
+
+.sidebar-container.collapsed :deep(.el-menu-item) {
+  padding: 0 !important;
+  justify-content: center;
+}
+
+/* 折叠态 Element Plus 给 tooltip 触发器留了 20px 左内边距，图标会偏右 */
+.sidebar-container.collapsed :deep(.el-menu-tooltip__trigger) {
+  width: 100%;
+  padding: 0 !important;
+  justify-content: center;
+}
+
+.sidebar-container.collapsed .menu-section {
+  padding: 14px 0 10px;
+  font-size: 0;
+  text-align: center;
+  letter-spacing: 0;
+}
+
+.sidebar-container.collapsed .menu-section::after {
+  content: "";
+  display: inline-block;
+  width: 16px;
+  height: 1px;
+  background: #CBD5E1;
+  vertical-align: middle;
 }
 
 .menu-section {
-  padding: 24px 12px 12px;
+  padding: 18px 12px 8px;
   font-size: 11px;
   font-weight: 700;
   color: var(--text-muted);
@@ -226,9 +353,9 @@ function openSearch() {
 }
 
 :deep(.el-menu-item) {
-  height: 44px !important;
-  line-height: 44px !important;
-  margin: 4px 0 !important;
+  height: 42px !important;
+  line-height: 42px !important;
+  margin: 2px 0 !important;
   border-radius: 12px !important;
   font-size: 13px !important;
   font-weight: 500 !important;
@@ -262,14 +389,16 @@ function openSearch() {
 
 .main-container {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  min-width: 0;
   position: relative;
 }
 
 .top-nav {
   height: 64px;
+  flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -363,7 +492,9 @@ function openSearch() {
 
 .content-viewport {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   background: var(--bg-color);
 }
 

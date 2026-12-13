@@ -55,6 +55,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except Exception as e:
             self.send_error(502, "proxy failed: %s" % e)
 
+    def end_headers(self):
+        # 静态文件一律不缓存：重构建后 index.html 若被浏览器复用旧副本，
+        # 会去引用已删除的 hash chunk，表现为整页白屏，很容易被误判成代码打崩了。
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        super().end_headers()
+
     def do_GET(self):
         if self.path.startswith("/api/"):
             return self._proxy()
