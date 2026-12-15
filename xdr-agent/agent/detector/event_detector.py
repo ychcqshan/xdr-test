@@ -1,10 +1,12 @@
 import threading
 import time
-import subprocess
+import os
+import json
 import logging
 from datetime import datetime, timedelta
 import xml.etree.ElementTree as ET
 
+from agent.core.config import get_base_path
 from agent.core.procutil import run_text
 
 logger = logging.getLogger('xdr-agent')
@@ -22,6 +24,27 @@ class EventDetector(threading.Thread):
         self.poll_interval = 10
         self.last_ts_powershell = datetime.utcnow() - timedelta(seconds=self.poll_interval)
         self.last_record_id = 0
+        # 4104 游标持久化：重启后不重复上报最近 15 条，也不丢重启窗口内的事件
+        self._state_file = os.path.join(get_base_path(), 'cache', 'event_detector_state.json')
+        self._load_cursor()
+
+    def _load_cursor(self):
+        try:
+            with open(self._state_file, 'r', encoding='utf-8') as f:
+                data = json.load(f) or {}
+            self.last_record_id = int(data.get('4104_last_record_id') or 0)
+        except Exception:
+            self.last_record_id = 0
+
+    def _save_cursor(self):
+        try:
+            os.makedirs(os.path.dirname(self._state_file), exist_ok=True)
+            tmp = self._state_file + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump({'4104_last_record_id': self.last_record_id}, f)
+            os.replace(tmp, self._state_file)
+        except Exception as e:
+            logger.debug(f"EventDetector: 保存 4104 游标失败: {e}")
 
     def start(self):
         self.running = True
@@ -50,8 +73,9 @@ class EventDetector(threading.Thread):
         # 简单使用 wevtutil 根据 Record Number 查询增量，或 TimeCreated 进行查询
         # 为了兼容性，我们直接查最近 10 条并用时间戳过滤
         cmd = 'wevtutil qe Microsoft-Windows-PowerShell/Operational /q:"*[System[(EventID=4104)]]" /f:xml /rd:true /c:15'
+        changed = False
         try:
-            output = run_text(cmd, shell=True)
+            output = run_text(cmd, shell=True, timeout=15)
             if not output.strip():
                 return
 
@@ -89,6 +113,7 @@ class EventDetector(threading.Thread):
                 # 更新最新游标
                 if record_id > self.last_record_id:
                     self.last_record_id = record_id
+                    changed = True
                     
                 # 提取明文脚本 (4104 的明文通常在 EventData 的 ScriptBlockText)
                 event_data = event.find('ns:EventData', ns)
@@ -128,7 +153,9 @@ class EventDetector(threading.Thread):
                 if self.callback:
                     # 复用 main 中的 report_alert 上报
                     self.callback(alert)
-                    
+
+            if changed:
+                self._save_cursor()
             self.last_ts_powershell = datetime.utcnow()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"EventDetector: 4104 轮询失败，将按周期重试: {e}")

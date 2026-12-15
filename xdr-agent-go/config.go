@@ -1,0 +1,269 @@
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+const AgentVersion = "3.0.0"
+
+// Config 是 Go 探针的配置，字段与 Python 探针的 config.yaml 保持同名同义，
+// 便于运维沿用同一份配置模板。解析器只实现标量与两级缩进（无列表），
+// 足够覆盖安装模板，避免为一个配置文件引入外部 YAML 依赖。
+type Config struct {
+	Path            string
+	BaseDir         string
+	ServerURL       string
+	AgentID         string
+	CommandInterval int
+	AssetInterval   int
+	ExtraInterval   int
+	ForensicInterval int
+	HeartbeatInterval int
+	FlushInterval   int
+	PolicyInterval  int
+	ComplianceInterval int
+	Timeout         int
+	RetryTimes      int
+	RetryDelay      int
+	CacheDays       int
+	CacheMaxMB      int
+	CacheMaxRows    int
+	Compress        bool
+	AgentBind       string
+	UnitLevel1      string
+	UnitLevel2      string
+	UnitLevel3      string
+	UnitLevel4      string
+	Department      string
+	Username        string
+	Post            string
+	Phone           string
+	Email           string
+}
+
+func defaultConfig(base string) Config {
+	return Config{
+		BaseDir:            base,
+		Path:               filepath.Join(base, "config.yaml"),
+		CommandInterval:    10,
+		AssetInterval:      60,
+		ExtraInterval:      600,
+		ForensicInterval:   3600,
+		HeartbeatInterval:  300,
+		FlushInterval:      60,
+		PolicyInterval:     600,
+		ComplianceInterval: 21600,
+		Timeout:            15,
+		RetryTimes:         3,
+		RetryDelay:         5,
+		CacheDays:          7,
+		CacheMaxMB:         50,
+		CacheMaxRows:       200000,
+		Compress:           true,
+	}
+}
+
+func baseDir() string {
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		// 开发态 go run / go test 时二进制在临时目录，优先读工作目录里的配置
+		if _, err := os.Stat(filepath.Join(dir, "config.yaml")); err == nil {
+			return dir
+		}
+		if cwd, err := os.Getwd(); err == nil {
+			if _, err := os.Stat(filepath.Join(cwd, "config.yaml")); err == nil {
+				return cwd
+			}
+		}
+		return dir
+	}
+	cwd, _ := os.Getwd()
+	return cwd
+}
+
+func loadConfig(path string) (Config, error) {
+	base := baseDir()
+	if path == "" {
+		path = filepath.Join(base, "config.yaml")
+	} else if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+		base = filepath.Dir(abs)
+	}
+	cfg := defaultConfig(base)
+	cfg.Path = path
+	f, err := os.Open(path)
+	if err != nil {
+		return cfg, err
+	}
+	defer f.Close()
+
+	section := ""
+	values := map[string]string{}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		raw := strings.TrimRight(sc.Text(), "\r")
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(raw) - len(strings.TrimLeft(raw, " "))
+		if indent == 0 {
+			if strings.HasSuffix(trimmed, ":") {
+				section = strings.TrimSuffix(trimmed, ":")
+				continue
+			}
+			section = ""
+		}
+		if !strings.Contains(trimmed, ":") {
+			continue
+		}
+		parts := strings.SplitN(trimmed, ":", 2)
+		key := strings.TrimSpace(parts[0])
+		val := strings.TrimSpace(parts[1])
+		val = strings.Trim(val, `"'`)
+		// 去掉行尾注释（简单处理，不处理引号内 #）
+		if idx := strings.Index(val, " #"); idx >= 0 && !strings.Contains(val[:idx], `"`) {
+			val = strings.TrimSpace(val[:idx])
+		}
+		full := key
+		if indent > 0 && section != "" {
+			full = section + "." + key
+		}
+		values[full] = val
+	}
+	if err := sc.Err(); err != nil {
+		return cfg, err
+	}
+
+	get := func(key string) string { return values[key] }
+	getInt := func(key string, def int) int {
+		if v, ok := values[key]; ok && v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				return n
+			}
+		}
+		return def
+	}
+	getBool := func(key string, def bool) bool {
+		if v, ok := values[key]; ok && v != "" {
+			return strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
+		}
+		return def
+	}
+
+	cfg.ServerURL = get("agent.server_url")
+	cfg.AgentID = get("agent.agent_id")
+	cfg.CommandInterval = getInt("agent.command_interval", cfg.CommandInterval)
+	cfg.AssetInterval = getInt("collector.asset_interval", cfg.AssetInterval)
+	cfg.ExtraInterval = getInt("collector.extra_interval", cfg.ExtraInterval)
+	cfg.ForensicInterval = getInt("collector.forensic_interval", cfg.ForensicInterval)
+	cfg.HeartbeatInterval = getInt("heartbeat.interval", cfg.HeartbeatInterval)
+	cfg.FlushInterval = getInt("comm.flush_interval", cfg.FlushInterval)
+	cfg.Timeout = getInt("comm.timeout", cfg.Timeout)
+	cfg.RetryTimes = getInt("comm.retry_times", cfg.RetryTimes)
+	cfg.RetryDelay = getInt("comm.retry_delay", cfg.RetryDelay)
+	cfg.CacheDays = getInt("comm.cache_days", cfg.CacheDays)
+	cfg.CacheMaxMB = getInt("comm.cache_max_mb", cfg.CacheMaxMB)
+	cfg.CacheMaxRows = getInt("comm.cache_max_rows", cfg.CacheMaxRows)
+	cfg.Compress = getBool("comm.compress", true)
+	cfg.PolicyInterval = getInt("policy.sync_interval", cfg.PolicyInterval)
+	cfg.ComplianceInterval = getInt("compliance.interval", cfg.ComplianceInterval)
+
+	cfg.AgentBind = get("user_info.unit_level1")
+	cfg.UnitLevel1 = get("user_info.unit_level1")
+	cfg.UnitLevel2 = get("user_info.unit_level2")
+	cfg.UnitLevel3 = get("user_info.unit_level3")
+	cfg.UnitLevel4 = get("user_info.unit_level4")
+	cfg.Department = get("user_info.department")
+	cfg.Username = get("user_info.username")
+	cfg.Post = get("user_info.post")
+	cfg.Phone = get("user_info.phone")
+	cfg.Email = get("user_info.email")
+
+	if strings.TrimSpace(cfg.ServerURL) == "" {
+		return cfg, fmt.Errorf("config.yaml 缺少 agent.server_url")
+	}
+	if !strings.HasPrefix(cfg.ServerURL, "http://") && !strings.HasPrefix(cfg.ServerURL, "https://") {
+		return cfg, fmt.Errorf("agent.server_url 必须以 http:// 或 https:// 开头")
+	}
+	cfg.ServerURL = strings.TrimRight(cfg.ServerURL, "/")
+	if cfg.AssetInterval < 10 {
+		cfg.AssetInterval = 10
+	}
+	if cfg.CommandInterval < 5 {
+		cfg.CommandInterval = 5
+	}
+	if cfg.ExtraInterval < 60 {
+		cfg.ExtraInterval = 60
+	}
+	if cfg.Timeout < 1 {
+		cfg.Timeout = 15
+	}
+	return cfg, nil
+}
+
+func tokenPath(cfg Config) string {
+	return filepath.Join(cfg.BaseDir, ".agent_token")
+}
+
+func readToken(cfg Config) string {
+	b, err := os.ReadFile(tokenPath(cfg))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func writeToken(cfg Config, token string) error {
+	return os.WriteFile(tokenPath(cfg), []byte(token), 0600)
+}
+
+// saveAgentID 只改 agent 段内的 agent_id 行，保留用户注释与字段顺序。
+func saveAgentID(cfg *Config, agentID string) error {
+	b, err := os.ReadFile(cfg.Path)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(b), "\n")
+	inAgent := false
+	replaced := false
+	agentLine := -1
+	for i, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		indent := len(raw) - len(strings.TrimLeft(raw, " "))
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if indent == 0 {
+			inAgent = strings.HasPrefix(trimmed, "agent:")
+			if inAgent {
+				agentLine = i
+			}
+			continue
+		}
+		if inAgent && strings.HasPrefix(trimmed, "agent_id:") {
+			lines[i] = fmt.Sprintf("  agent_id: %s", agentID)
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		if agentLine >= 0 {
+			lines = append(lines[:agentLine+1], append([]string{"  agent_id: " + agentID}, lines[agentLine+1:]...)...)
+		} else {
+			lines = append([]string{"agent:", "  agent_id: " + agentID}, lines...)
+		}
+	}
+	content := strings.Join(lines, "\n")
+	if err := os.WriteFile(cfg.Path, []byte(content), 0600); err != nil {
+		return err
+	}
+	cfg.AgentID = agentID
+	return nil
+}

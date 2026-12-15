@@ -29,6 +29,8 @@ collector:
   network_interval: 60
   login_interval: 60
   asset_interval: 300
+  # 软件/USB/登录等重采集项周期（秒），默认 600，避免 60s 一次起 PowerShell/wevtutil
+  extra_interval: 600
   forensic_interval: 3600
 
 heartbeat:
@@ -37,6 +39,11 @@ heartbeat:
 comm:
   # 断网补传：本地缓存最长保留天数
   cache_days: 7
+  # 本地补传库容量上限：超过后丢弃最旧事件，防止 7 天离线撑爆磁盘
+  cache_max_mb: 50
+  cache_max_rows: 200000
+  # 磁盘剩余空间低于该值(MB)时暂停写缓存并记 ERROR 日志
+  cache_min_free_mb: 100
   compress: true
   # 补传轮询间隔（秒）
   flush_interval: 60
@@ -70,3 +77,10 @@ logging:
   file: logs/agent.log
   max_bytes: 10485760
   backup_count: 5
+
+watchdog:
+  # 内存占用超过该值(MB)记 WARNING
+  memory_warn_mb: 150
+  # 内存占用连续超过该值(MB)时主动退出，由计划任务/systemd 拉起
+  memory_exit_mb: 300
+

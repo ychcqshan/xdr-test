@@ -165,6 +165,7 @@ def clear_agent_token():
 # config.yaml 里的可调项在这里统一兜底，避免各模块写死数字后又和配置文件对不上。
 DEFAULTS = {
     'collector.asset_interval': 60,
+    'collector.extra_interval': 600,
     'collector.forensic_interval': 3600,
     'heartbeat.interval': 300,
     'agent.command_interval': 10,
@@ -177,6 +178,13 @@ DEFAULTS = {
     'comm.timeout': 15,
     'comm.trust_env': False,
     'comm.proxy': '',
+    # 本地缓存容量上限：断网 7 天也不能把终端磁盘写满
+    'comm.cache_max_mb': 50,
+    'comm.cache_max_rows': 200000,
+    'comm.cache_min_free_mb': 100,
+    # 看门狗阈值：需求目标常驻 ≤100MB，告警 150MB、连续超 300MB 主动退出由系统拉起
+    'watchdog.memory_warn_mb': 150,
+    'watchdog.memory_exit_mb': 300,
     'logging.level': 'INFO',
     'baseline.enabled': True,
     'baseline.refresh_interval': 1800,

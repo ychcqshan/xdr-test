@@ -1,14 +1,16 @@
 """
 XDR Agent 主入口 - Phase 2 (Advanced Detection & Enriched Collection)
 """
-import os
-import sys
-import platform
+import json
 import logging
-import threading
-import psutil
+import os
+import platform
+import signal
 import socket
 import subprocess
+import sys
+import threading
+import psutil
 
 # ---------------------------------------------------------
 # 全局静默配置：防止打包后调用系统命令（如 ipconfig）弹出 CMD 黑框
@@ -36,25 +38,45 @@ subprocess.Popen.__init__ = _patched_popen_init
 # 同一台终端上报两份数据，抓包句柄也会互相干扰导致流量采不到。
 # ---------------------------------------------------------
 _instance_handle = None
+_instance_error = ''
 
 
 def _acquire_single_instance() -> bool:
     """拿单实例锁；已有实例在跑返回 False。非 Windows 降级为文件锁。"""
-    global _instance_handle
+    global _instance_handle, _instance_error
     try:
         if sys.platform == 'win32':
             import ctypes
             from ctypes import wintypes
 
-            kernel32 = ctypes.windll.kernel32
+            # 必须显式声明类型：默认 c_int 会把 64 位 HANDLE 截断，CloseHandle/GetLastError
+            # 会作用到错误句柄上；原实现未声明，属于 64 位上的句柄截断隐患。
+            kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+            kernel32.CreateMutexW.restype = wintypes.HANDLE
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            kernel32.GetLastError.argtypes = []
+            kernel32.GetLastError.restype = wintypes.DWORD
+
             ERROR_ALREADY_EXISTS = 183
+            # 互斥量按安装目录隔离：同一安装目录（服务 + 手工双击/计划任务）仍互斥，
+            # 不同目录的探针（如测试副本与已安装版）不会互相挡住。
+            try:
+                import hashlib
+                base_key = hashlib.md5(get_base_path().lower().encode('utf-8')).hexdigest()[:12]
+            except Exception:
+                base_key = 'default'
+            mutex_suffix = f'XDR-Agent-SingleInstance-{base_key}'
             # Global\\ 覆盖所有会话（SYSTEM 服务 + 用户手工启动）；
             # 普通用户没有 SeCreateGlobalPrivilege 时退回本会话命名空间。
-            for name in ('Global\\XDR-Agent-SingleInstance', 'Local\\XDR-Agent-SingleInstance'):
+            for name in (f'Global\\{mutex_suffix}', f'Local\\{mutex_suffix}'):
                 handle = kernel32.CreateMutexW(None, wintypes.BOOL(True), name)
+                err = ctypes.get_last_error() or kernel32.GetLastError()
                 if not handle:
+                    _instance_error = f'CreateMutexW({name}) 失败, GetLastError={err}'
                     continue
-                if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+                if err == ERROR_ALREADY_EXISTS:
                     kernel32.CloseHandle(handle)
                     return False
                 _instance_handle = handle
@@ -71,18 +93,26 @@ def _acquire_single_instance() -> bool:
             return True
         except OSError:
             return False
-    except Exception:
+    except Exception as e:
+        _instance_error = str(e)
         return True
+
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 from datetime import datetime, timedelta
 
-from agent.core.config import load_config, get_config, get_agent_id, set_agent_id, save_config, get_int, get_bool, get_value, validate_config
+from agent.core.config import load_config, get_config, get_agent_id, set_agent_id, save_config, get_int, get_bool, get_value, validate_config, get_base_path
 from agent.core.logger import setup_logger
-from agent.core.platform_info import capabilities as detect_capabilities, capability_summary
+from agent.core.platform_info import (
+    capabilities as detect_capabilities, capability_summary,
+    os_type as detect_os_type, os_version as detect_os_version,
+    os_pretty_name as detect_os_pretty_name, cpu_arch as detect_cpu_arch,
+)
+from agent.core import health as collector_health
 
 # 启动时就固定下来：Win7 与 Win10 的可用检测能力不同，运行期不会变
 DETECT_CAPS = detect_capabilities()
+
 from agent.collector.process_collector import ProcessCollector
 from agent.collector.host_collector import HostCollector
 from agent.collector.port_collector import PortCollector
@@ -101,7 +131,6 @@ from agent.detector.usb_control import UsbControl
 from agent.detector.signature_matcher import SignatureMatcher
 from agent.detector.event_detector import EventDetector
 from agent.core.watchdog import AgentWatchdog
-import json
 
 logger: logging.Logger = None
 comm: CommManager = None
@@ -117,8 +146,124 @@ detectors = []
 traffic_collector: TrafficCollector = None
 forensic_collector: ForensicCollector = None
 watchdog: AgentWatchdog = None
+# 优雅退出与看门狗主动重启用
+_scheduler = None
+_stoppables = []
+_shutdown_reason = ''
+_cleaned = False
 
 SEVERITY_ORDER = {'LOW': 1, 'MEDIUM': 2, 'HIGH': 3, 'CRITICAL': 4}
+
+
+def _cleanup():
+    """统一退出清理：停调度器 → 停检测/嗅探 → 停看门狗 → 刷新日志。"""
+    global _cleaned
+    if _cleaned:
+        return
+    _cleaned = True
+    try:
+        if _scheduler is not None:
+            try:
+                _scheduler.shutdown(wait=False)
+            except Exception:
+                pass
+        for obj in reversed(_stoppables):
+            try:
+                obj.stop()
+            except Exception as e:
+                if logger:
+                    logger.debug(f"停止模块 {type(obj).__name__} 出错: {e}")
+        if watchdog is not None:
+            try:
+                watchdog.stop()
+            except Exception:
+                pass
+        if comm is not None:
+            # 仅关闭当前线程 session；缓存事件已在写入时落库，无需网络刷出
+            try:
+                comm.session.close()
+            except Exception:
+                pass
+        if logger:
+            logger.info("XDR Agent 已优雅退出")
+        logging.shutdown()
+    except Exception:
+        pass
+
+
+def _request_shutdown(reason: str):
+    """请求优雅退出（信号或看门狗触发）。
+
+    BlockingScheduler 阻塞在 start()，从看门狗线程调用 shutdown(wait=False)
+    会让 start() 返回，主流程进入 finally 清理；此时不能再等网络补传。
+    """
+    global _shutdown_reason
+    _shutdown_reason = reason
+    if logger:
+        logger.warning(f"收到退出请求: {reason}")
+    sched = _scheduler
+    if sched is not None:
+        try:
+            sched.shutdown(wait=False)
+        except Exception as e:
+            if logger:
+                logger.error(f"停止调度器失败: {e}")
+    else:
+        raise SystemExit(0)
+
+
+def _handle_shutdown_signal(signum, frame):
+    """SIGTERM/SIGINT/SIGBREAK 统一走优雅退出路径（systemd 默认发 SIGTERM）"""
+    try:
+        if logger:
+            logger.info(f"收到退出信号 {signum}，开始优雅退出...")
+    except Exception:
+        pass
+    raise SystemExit(0)
+
+
+def _install_signal_handlers():
+    signals = [getattr(signal, 'SIGTERM', None), getattr(signal, 'SIGINT', None),
+               getattr(signal, 'SIGBREAK', None)]
+    for sig in signals:
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, _handle_shutdown_signal)
+        except Exception as e:
+            if logger:
+                logger.debug(f"注册信号 {sig} 处理失败: {e}")
+
+
+def _summarize_collector(name: str, data):
+    """把采集结果归一化成 (status, count, reason) 供心跳上报"""
+    if not isinstance(data, dict):
+        return ('ok' if data else 'empty', 0, '')
+    if data.get('error'):
+        return ('failed', 0, str(data.get('error')))
+    degraded = data.get('degraded') or []
+    if name == 'EXTRA':
+        count = sum(len(data.get(k) or []) for k in ('softwares', 'usb_devices', 'logins'))
+    elif name == 'PROCESS':
+        count = len(data.get('processes') or [])
+    elif name == 'NETWORK':
+        count = len(data.get('ports') or [])
+    elif name == 'TRAFFIC':
+        count = len(data.get('connections') or []) + len(data.get('dns') or [])
+    elif name == 'HOST':
+        count = (1 if (data.get('memory') or {}).get('total') else 0) + len(data.get('disks') or [])
+    else:
+        count = len(data.get('items') or []) if 'items' in data else 1
+    if degraded:
+        return ('degraded', count, '; '.join(str(x) for x in degraded)[:300])
+    if count == 0:
+        return ('empty', 0, '')
+    return ('ok', count, '')
+
+
+def _record_collector_health(name: str, data):
+    status, count, reason = _summarize_collector(name, data)
+    collector_health.record(name, status, count, reason)
 
 
 def report_alert(alert):
@@ -148,19 +293,28 @@ def report_alert(alert):
         priority="CRITICAL" if severity == "CRITICAL" else "HIGH"
     )
 
+
 def collect_and_report():
     """执行采集并上报"""
     for collector in collectors:
-        if watchdog: watchdog.heartbeat(f"Collector_{collector.name()}")
+        if collector is None:
+            continue
         try:
             name = collector.name()
+        except Exception as e:
+            logger.error(f"采集器名称读取异常: {e}")
+            continue
+        if watchdog:
+            watchdog.heartbeat(f"Collector_{name}")
+        try:
             data = collector.collect()
             if not data:
+                collector_health.record(name, 'empty', 0, '')
                 continue
 
             # 1. 进程数据统一对齐 Backend (camelCase)
             if name == 'PROCESS':
-                key_fields = ['pid', 'name', 'createTime'] 
+                key_fields = ['pid', 'name', 'createTime']
                 raw_items = data.get("processes", [])
                 items = []
                 for p in raw_items:
@@ -172,7 +326,7 @@ def collect_and_report():
                         "cpuPercent": p.get("cpuPercent"),
                         "path": p.get("path", "")
                     })
-                
+
                 report_type, diff_items = incremental.get_diff(name, items, key_fields)
                 if report_type != "NONE":
                     comm.report_event(event_type=name, event_data={'items': diff_items, 'reportType': report_type}, priority='LOW')
@@ -180,6 +334,7 @@ def collect_and_report():
                 # 基线比对用全量数据，不受增量上报影响
                 if baseline_reporter:
                     baseline_reporter.offer('PROCESS', items)
+                _record_collector_health(name, data)
 
             # 2. 网络数据统一对齐 Backend (camelCase)
             elif name == 'NETWORK':
@@ -192,17 +347,21 @@ def collect_and_report():
                         "localAddr": p.get("localAddr"),
                         "remoteAddr": p.get("remoteAddr"),
                         "pid": p.get("pid"),
-                        "status": p.get("status")
+                        "status": p.get("status"),
+                        # 基线 PORT 按 port|protocol 比对，processName 仅供画像展示
+                        "processName": p.get("processName", "")
                     })
-                
+
                 report_type, diff_items = incremental.get_diff(name, items, key_fields)
                 if report_type != "NONE":
                     comm.report_event(event_type=name, event_data={'items': diff_items, 'reportType': report_type}, priority='LOW')
 
                 if baseline_reporter:
                     baseline_reporter.offer('PORT', items)
+                _record_collector_health(name, data)
 
             elif name == 'EXTRA':
+                _record_collector_health(name, data)
                 # 拆分为独立事件并分别走增量比对
                 if 'softwares' in data and data['softwares']:
                     sw_keys = ['name', 'version']
@@ -230,7 +389,9 @@ def collect_and_report():
                     comm.report_event(event_type='TRAFFIC', event_data={'items': data['connections'], 'reportType': 'FULL'}, priority='LOW')
                 if 'dns' in data and data['dns']:
                     comm.report_event(event_type='DNS', event_data={'items': data['dns'], 'reportType': 'FULL'}, priority='LOW')
+                _record_collector_health(name, data)
             else:
+                _record_collector_health(name, data)
                 # 不支持增量的直接全量
                 comm.report_event(
                     event_type=name,
@@ -238,7 +399,9 @@ def collect_and_report():
                     priority='LOW'
                 )
         except Exception as e:
-            logger.error(f"采集异常: {e}")
+            collector_health.record(name, 'failed', 0, str(e))
+            logger.error(f"采集异常[{name}]: {e}")
+
 
 def poll_and_execute_commands():
     """轮询并执行后端下发的处置指令"""
@@ -250,11 +413,11 @@ def poll_and_execute_commands():
             cmd_type = cmd.get("commandType")
             try:
                 data = json.loads(cmd.get("commandData", "{}"))
-            except:
+            except Exception:
                 data = {}
 
             logger.info(f"开启执行指令: {cmd_type} {data}")
-            
+
             success = False
             error_msg = None
 
@@ -286,7 +449,7 @@ def poll_and_execute_commands():
                     error_msg = f"不支持的指令类型: {cmd_type}"
             except Exception as e:
                 error_msg = str(e)
-            
+
             if success:
                 comm.update_command_status(cmd_id, "EXECUTED")
                 logger.info(f"指令执行成功: {cmd_id}")
@@ -297,8 +460,9 @@ def poll_and_execute_commands():
     except Exception as e:
         logger.error(f"执行器状态异常: {e}")
 
+
 def send_heartbeat():
-    """增强版心跳 - 补全资产识别字段"""
+    """增强版心跳 - 补全资产识别字段，并携带能力与采集健康状态"""
     mem = psutil.virtual_memory()
     # 获取主网卡 IP/MAC
     ip_addr = "127.0.0.1"
@@ -308,21 +472,32 @@ def send_heartbeat():
             for addr in addrs:
                 if addr.family == socket.AF_INET and not addr.address.startswith("127."):
                     ip_addr = addr.address
-                if addr.family == psutil.AF_LINK: # MAC
+                if addr.family == psutil.AF_LINK:  # MAC
                     mac_addr = addr.address
-    except: pass
+    except Exception:
+        pass
 
+    caps = detect_capabilities()
+    collector_health.set_capabilities(caps)
     data = {
         'hostname': platform.node(),
-        'osType': platform.system().upper(),
-        'osVersion': platform.version(),
-        'cpuArch': platform.machine(),
+        'osType': detect_os_type(),
+        'osVersion': detect_os_version(),
+        'osPrettyName': detect_os_pretty_name(),
+        'kernel': platform.release(),
+        'cpuArch': detect_cpu_arch(),
         'memoryTotal': mem.total,
         'ipAddress': ip_addr,
         'macAddress': mac_addr,
         'agentVersion': AGENT_VERSION,
+        # 能力与各采集器最近状态：让现场区分"系统不支持/采集失败/确实没有"
+        'capabilities': caps,
+        'collectorStatus': collector_health.snapshot(),
     }
+    if watchdog:
+        data['watchdog'] = watchdog.health()
     comm.heartbeat(data)
+
 
 def _popup_error(msg):
     """collect-user 模式隐藏了控制台，错误必须用弹窗告诉用户"""
@@ -337,6 +512,48 @@ def _popup_error(msg):
         print('[-] ' + msg, file=sys.stderr)
 
 
+def run_doctor():
+    """--doctor：输出 JSON 自检，不启动采集、不发网络请求"""
+    report = {
+        'agentVersion': AGENT_VERSION,
+        'basePath': get_base_path(),
+        'os': {
+            'osType': detect_os_type(),
+            'osVersion': detect_os_version(),
+            'osPrettyName': detect_os_pretty_name(),
+            'kernel': platform.release(),
+            'arch': detect_cpu_arch(),
+            'win7': DETECT_CAPS.get('win7'),
+        },
+        'capabilities': detect_capabilities(),
+        'collectorStatus': collector_health.snapshot(),
+        'configWarnings': [],
+        'cache': {},
+        'tokenPresent': False,
+    }
+    try:
+        load_config()
+        report['configWarnings'] = validate_config()
+    except Exception as e:
+        report['configWarnings'] = [f'配置加载失败: {e}']
+    try:
+        cache_db = os.path.join(get_base_path(), 'cache.db')
+        if os.path.exists(cache_db):
+            report['cache']['sizeBytes'] = os.path.getsize(cache_db)
+            import sqlite3
+            conn = sqlite3.connect(cache_db, timeout=1)
+            try:
+                report['cache']['events'] = conn.execute('SELECT COUNT(*) FROM event_cache').fetchone()[0]
+            finally:
+                conn.close()
+        report['tokenPresent'] = bool(
+            os.path.exists(os.path.join(get_base_path(), '.agent_token')))
+    except Exception as e:
+        report['cache']['error'] = str(e)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
 def run_collect_user():
     """单独运行一次「终端登记」窗口（--collect-user）。
 
@@ -348,9 +565,15 @@ def run_collect_user():
     if sys.platform == 'win32':
         try:
             import ctypes
-            hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+            from ctypes import wintypes
+            user32 = ctypes.WinDLL('user32', use_last_error=True)
+            user32.GetConsoleWindow.argtypes = []
+            user32.GetConsoleWindow.restype = wintypes.HWND
+            user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.ShowWindow.restype = wintypes.BOOL
+            hwnd = user32.GetConsoleWindow()
             if hwnd:
-                ctypes.windll.user32.ShowWindow(hwnd, 0)
+                user32.ShowWindow(hwnd, 0)
         except Exception:
             pass
 
@@ -360,10 +583,7 @@ def run_collect_user():
         _popup_error('配置文件加载失败，请确认 config.yaml 与程序在同一目录。\n\n%s' % e)
         return 2
 
-    from agent.core.config import get_agent_id
     from agent.comm.comm_manager import CommManager
-    from agent.user_info.collector_gui import UserInfoCollectorGUI
-
     agent_id = get_agent_id()
     if not agent_id:
         _popup_error('本终端尚未完成注册。\n\n请先运行 install-service.bat 安装服务，'
@@ -371,7 +591,7 @@ def run_collect_user():
         return 3
 
     try:
-        comm = CommManager()
+        comm_local = CommManager()
     except Exception as e:
         _popup_error('初始化通信失败。\n\n%s' % e)
         return 4
@@ -379,7 +599,7 @@ def run_collect_user():
     # 优先走 UserInfoManager：先加密落本地库再上报，断网也不会白填一次
     try:
         from agent.user_info.manager import UserInfoManager
-        manager = UserInfoManager(comm)
+        manager = UserInfoManager(comm_local)
 
         def on_submit(data):
             manager.save_and_report(data, block=True)
@@ -388,24 +608,38 @@ def run_collect_user():
         logging.getLogger('xdr-agent').warning(f'本地存储不可用，改为直接上报: {e}')
 
         def on_submit(data):
-            comm.post(f'/api/v1/assets/{agent_id}/asset-user', data, compress=False)
+            comm_local.post(f'/api/v1/assets/{agent_id}/asset-user', data, compress=False)
 
+    from agent.user_info.collector_gui import UserInfoCollectorGUI
     UserInfoCollectorGUI(on_submit).run()
     return 0
 
 
+def _schedule_job(scheduler, func, seconds, job_id, first_delay=None):
+    """统一任务参数：合并补跑、禁止同任务并发、错峰容忍，避免休眠/时钟跳变后堆积"""
+    kwargs = dict(
+        seconds=seconds,
+        id=job_id,
+        coalesce=True,
+        max_instances=1,
+        misfire_grace_time=max(30, min(int(seconds), 300)),
+    )
+    if first_delay is not None:
+        kwargs['next_run_time'] = datetime.now() + timedelta(seconds=first_delay)
+    scheduler.add_job(func, 'interval', **kwargs)
+
+
 def main():
+    global logger, comm, collectors, incremental, traffic_collector, matcher, forensic_collector, watchdog, baseline_reporter
+    global policy_sync, compliance_checker, _scheduler
+
     # 终端登记模式：独立进程，只弹窗上报，不进入常驻采集流程
     if '--collect-user' in sys.argv:
         sys.exit(run_collect_user())
-
-    # baseline_reporter 必须在此声明：collect_and_report 读的是模块级变量，
-    # 漏声明会让 main 里的赋值变成局部变量，上报器永远不会被调用（基线闭环静默失效）
-    global logger, comm, collectors, incremental, traffic_collector, matcher, forensic_collector, watchdog, baseline_reporter
-    global policy_sync, compliance_checker
+    if '--doctor' in sys.argv:
+        sys.exit(run_doctor())
 
     try:
-        from agent.core.config import get_base_path
         base_dir = get_base_path()
 
         try:
@@ -424,6 +658,8 @@ def main():
             logger.warning("已有 Agent 实例在运行（单实例互斥量已存在），本进程退出，"
                            "避免重复采集与 cache.db 争用")
             sys.exit(0)
+        if _instance_error:
+            logger.warning(f"单实例锁创建异常（降级继续启动）: {_instance_error}")
 
         # 配置自检：server_url 非法直接退出，其余问题只告警
         try:
@@ -434,11 +670,15 @@ def main():
             print(f"[-] 配置错误: {e}", file=sys.stderr)
             sys.exit(1)
 
+        # 信号处理：SIGTERM/SIGINT/SIGBREAK 走统一优雅退出
+        _install_signal_handlers()
+
         # 启动自保护看门狗
         config_path = os.path.join(base_dir, "config.yaml")
         # 僵死阈值取 1.5 倍采集周期（至少 180s），否则采集间隔内必然误判"僵死"
         collect_sec = get_int('collector.asset_interval', minimum=10)
         watchdog = AgentWatchdog(config_path, stale_after=max(180, int(collect_sec * 1.5)))
+        watchdog.on_fatal = _request_shutdown
         watchdog.start()
 
         # ====== 初始化通信（先于注册，用于换取 Agent JWT）======
@@ -493,28 +733,26 @@ def main():
             logger.info("本地缺少 Agent 凭证，尝试注册换取 Token...")
             if not comm.register_agent():
                 logger.warning("凭证获取失败，将在请求返回 401 时自动重试")
+            if watchdog: watchdog.update_baseline()
 
         # 4. 用户信息采集：本地无记录时弹窗；有记录则启动时补报一次
-        #    注意：不能只在 need_register 时执行，否则已注册的终端永远不会补报，
-        #    首次上报一旦失败（断网/服务端异常）该终端的单位与使用人信息就永久缺失。
         try:
             from agent.user_info.manager import UserInfoManager
             user_mgr = UserInfoManager(comm)
             user_mgr.check_and_collect()
         except Exception as e:
             logger.error(f"用户信息采集窗口弹出失败 (可能是无界面环境): {e}")
-        
+
         # 规则引擎 (可选加载)
         rules_path = os.path.join(base_dir, "agent/rules/attack_features.yaml")
         if getattr(sys, 'frozen', False):
             rules_path = os.path.join(sys._MEIPASS, "agent/rules/attack_features.yaml")
-        
+
         if os.path.exists(rules_path):
             matcher = SignatureMatcher(rules_path)
         else:
             logger.warning(f"检测到规则文件缺失: {rules_path}, 特征匹配引擎将跳过。")
-            # 初始化一个空的匹配器或 Mock 逻辑
-            matcher = SignatureMatcher(None) 
+            matcher = SignatureMatcher(None)
 
         # 策略同步与合规检查：必须在检测器创建之前实例化，否则 bind 到的是 None
         policy_sync = PolicySync(comm)
@@ -527,20 +765,23 @@ def main():
 
         # 1. 启动实时检测模块 (线程驱动)
         logger.info("启动实时检测模块...")
-        # 能力一栏先打出来：现场排查「为什么没告警」时，先看这行就知道是不是系统不支持
         logger.info(f"运行环境能力: {capability_summary()}")
-        
+        collector_health.set_capabilities(DETECT_CAPS)
+
         # 指令监控
         cmd_monitor = CommandMonitor(report_alert)
         cmd_monitor.start()
-        
+        _stoppables.append(cmd_monitor)
+
         # 勒索监控
         ransom_detector = RansomwareDetector(report_alert)
         ransom_detector.start()
+        _stoppables.append(ransom_detector)
 
         # USB 存储管控：策略到位后按 usb.enabled / mode 写注册表，并监控可移动盘接入
         usb_control = UsbControl(report_alert)
         usb_control.start()
+        _stoppables.append(usb_control)
 
         # 检测器就绪后再绑定策略，避免策略在实例创建前到达而丢失
         if policy_sync:
@@ -550,35 +791,37 @@ def main():
                 policy_sync.sync(force=True)
             except Exception as e:
                 logger.warning(f"首次拉取策略失败，将在下个周期重试: {e}")
-        
+
         # 4104 PowerShell 挂钩与注册表事件监控 (A 队列强化)
         # Win7 出厂是 PowerShell 2.0，没有脚本块日志（4104），硬订阅只会拿到空流
         if DETECT_CAPS.get('scriptBlockLog'):
             event_detector = EventDetector(report_alert)
             event_detector.start()
+            _stoppables.append(event_detector)
         else:
             logger.warning("当前系统不支持 PowerShell 4104 脚本块日志（需 Win8+/PS 5.0），该检测不启用")
-        
+
         # 2. 启动流量监听 (混杂模式)
         if DETECT_CAPS.get('traffic'):
             logger.info("开启网卡混杂模式流量监听...")
             traffic_collector = TrafficCollector()
             traffic_collector.start_sniffing()
+            _stoppables.append(traffic_collector)
         else:
             logger.warning("流量监听不可用（scapy 或 Npcap 缺失），跳过；资产与告警上报不受影响")
 
-        # 3. 初始化周期采集器
+        # 3. 初始化周期采集器（None 不能入列：原实现每轮都会抛 NoneType.name 错误）
         proc_coll = ProcessCollector()
         port_coll = PortCollector()
         forensic_collector = ForensicCollector(proc_coll, port_coll)
-        
-        collectors = [
+
+        collectors = [c for c in [
             proc_coll,
             HostCollector(),
             port_coll,
             ExtraCollector(),
-            traffic_collector
-        ]
+            traffic_collector,
+        ] if c is not None]
 
         # 基线快照上报器：只在服务端存在 ACTIVE 基线时才真正上报
         baseline_reporter = BaselineReporter(comm)
@@ -607,50 +850,51 @@ def main():
         )
 
         scheduler = BlockingScheduler()
-        scheduler.add_job(collect_and_report, 'interval', seconds=collect_interval, id='collect')
-        scheduler.add_job(send_heartbeat, 'interval', seconds=heartbeat_interval, id='heartbeat')
-        scheduler.add_job(poll_and_execute_commands, 'interval', seconds=command_interval, id='commands')
-        scheduler.add_job(comm.flush_cache, 'interval', seconds=flush_interval, id='flush_cache')
-        
+        _scheduler = scheduler
+        _schedule_job(scheduler, collect_and_report, collect_interval, 'collect')
+        _schedule_job(scheduler, send_heartbeat, heartbeat_interval, 'heartbeat')
+        _schedule_job(scheduler, poll_and_execute_commands, command_interval, 'commands')
+        _schedule_job(scheduler, comm.flush_cache, flush_interval, 'flush_cache')
+
         # 深度取证定期执行
         def periodic_forensic():
             if forensic_collector:
+                if watchdog:
+                    watchdog.heartbeat("Forensic")
                 res = forensic_collector.collect()
                 comm.report_event(event_type="INTRUSION_REPORT", event_data=res, priority="LOW")
-                
-        scheduler.add_job(periodic_forensic, 'interval', seconds=forensic_interval, id='forensic_periodic')
+
+        _schedule_job(scheduler, periodic_forensic, forensic_interval, 'forensic_periodic')
 
         # 策略同步：服务端版本号变化时才真正应用
         if policy_sync and policy_sync.enabled:
-            scheduler.add_job(policy_sync.sync, 'interval', seconds=policy_sync.interval, id='policy_sync')
+            _schedule_job(scheduler, policy_sync.sync, policy_sync.interval, 'policy_sync')
 
         # 合规检查：默认 6 小时一次，首次启动延迟 60 秒执行，避免和采集抢资源
         if compliance_checker and compliance_checker.enabled:
-            scheduler.add_job(compliance_checker.run, 'interval',
-                              seconds=compliance_checker.interval, id='compliance',
-                              next_run_time=datetime.now() + timedelta(seconds=60))
+            _schedule_job(scheduler, compliance_checker.run, compliance_checker.interval,
+                          'compliance', first_delay=60)
 
         logger.info("XDR Agent Phase 2 运行中...")
         scheduler.start()
+        if _shutdown_reason:
+            logger.warning(f"调度器已退出: {_shutdown_reason}")
 
     except (KeyboardInterrupt, SystemExit):
-        logger.info("正在停止 Agent...")
-        if watchdog: watchdog.stop()
-        if 'cmd_monitor' in locals(): cmd_monitor.stop()
-        if 'ransom_detector' in locals(): ransom_detector.stop()
-        if 'usb_control' in locals(): usb_control.stop()
-        if 'event_detector' in locals(): event_detector.stop()
-        if traffic_collector: traffic_collector.stop()
-    except Exception as e:
+        if logger:
+            logger.info("正在停止 Agent...")
+    except Exception:
         import traceback
         error_info = traceback.format_exc()
         if logger:
             logger.critical(f"FATAL: Agent 崩溃退出! 详情:\n{error_info}")
         else:
             print(f"FATAL: Agent 崩溃退出! 详情:\n{error_info}", file=sys.stderr)
-        
-        if watchdog: watchdog.stop()
+        _cleanup()
         os._exit(1)
+    finally:
+        _cleanup()
+
 
 if __name__ == '__main__':
     main()

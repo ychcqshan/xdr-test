@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import platform
+import shutil
 import sqlite3
 import threading
 import time
@@ -23,9 +24,13 @@ logger = logging.getLogger('xdr-agent')
 # 补传缓存会随进程退出一起消失。
 DB_PATH = os.path.join(get_base_path(), 'cache.db')
 
-AGENT_VERSION = '2.3.2'
+AGENT_VERSION = '2.4.0'
 AUTH_RETRY_INTERVAL = 60  # 401 重注册最小间隔（秒）
 FLUSH_BATCH_SIZE = 100    # 单轮补传上限，避免长时间占用网络
+
+# 进程内串行化 SQLite 写事务：多线程同时 INSERT 时 SQLite 的锁等待机制容易抛
+# database is locked；单实例已挡住跨进程并发，这里只需一把进程级写锁。
+_DB_WRITE_LOCK = threading.RLock()
 
 
 class CommManager:
@@ -33,9 +38,12 @@ class CommManager:
 
     def __init__(self):
         self.base_url = get_server_url().rstrip('/')
-        self.session = requests.Session()
-        self.session.headers.update({'Content-Type': 'application/json'})
+        # requests.Session 不是为多线程共享设计的；采集/心跳/指令/检测线程各自持有
+        # 独立 Session（线程本地），避免连接池与 cookie 状态竞争。
+        self._local = threading.local()
         self.token = get_agent_token()
+        self._trust_env = get_bool('comm.trust_env')
+        self._proxies = None
 
         # 通信参数来自 config.yaml，缺省值见 core/config.py 的 DEFAULTS
         self.retry_times = get_int('comm.retry_times', minimum=0)
@@ -43,18 +51,20 @@ class CommManager:
         self.compress_enabled = get_bool('comm.compress')
         self.cache_days = get_int('comm.cache_days', minimum=1)
         self.timeout = get_int('comm.timeout', minimum=1)
+        self.cache_max_bytes = get_int('comm.cache_max_mb', minimum=1) * 1024 * 1024
+        self.cache_max_rows = get_int('comm.cache_max_rows', minimum=1000)
+        self.cache_min_free_bytes = get_int('comm.cache_min_free_mb', minimum=0) * 1024 * 1024
 
         # 管控流量默认直连：requests 默认 trust_env=True 会读取 HTTP_PROXY / HTTPS_PROXY
         # 以及 Windows 注册表代理。终端上装了 Clash 之类代理软件时，上报会被劫持到
         # 127.0.0.1:7897，现象是 Read timed out（连接建得起来但拿不到响应），
         # 而补传/重试只会把事件堆在本地库里。需要走代理时显式配 comm.proxy。
-        self.session.trust_env = get_bool('comm.trust_env')
         proxy = (get_value('comm.proxy') or '')
         proxy = proxy.strip() if isinstance(proxy, str) else ''
         if proxy:
-            self.session.proxies = {'http': proxy, 'https': proxy}
+            self._proxies = {'http': proxy, 'https': proxy}
             logger.info(f"Agent 使用显式代理: {proxy} -> {self.base_url}")
-        elif not self.session.trust_env:
+        elif not self._trust_env:
             env_proxy = (os.environ.get('HTTP_PROXY') or os.environ.get('http_proxy')
                          or os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy'))
             if env_proxy:
@@ -66,10 +76,41 @@ class CommManager:
         self._auth_lock = threading.Lock()
         self._flush_lock = threading.Lock()
         self._last_register_attempt = 0.0
+        # 先创建主线程的 Session，早失败早暴露
+        _ = self.session
         self._init_cache_db()
 
         if self.base_url.startswith('http://'):
             logger.warning("当前使用明文 HTTP 传输 Agent 凭证，生产环境请配置 HTTPS")
+
+    @property
+    def session(self) -> requests.Session:
+        """每个线程独立 Session（含各自连接池），headers/代理配置一致"""
+        sess = getattr(self._local, 'session', None)
+        if sess is None:
+            sess = requests.Session()
+            sess.headers.update({'Content-Type': 'application/json'})
+            sess.trust_env = self._trust_env
+            if self._proxies:
+                sess.proxies = dict(self._proxies)
+            self._local.session = sess
+        return sess
+
+    def _connect(self):
+        """统一 SQLite 连接：WAL + busy_timeout + synchronous=NORMAL。
+
+        WAL 让补传读取不挡事件写入；busy_timeout 避免短时锁竞争直接抛
+        database is locked；单写锁在 Python 层再做一层串行化。
+        """
+        conn = sqlite3.connect(DB_PATH, timeout=10)
+        try:
+            conn.execute('PRAGMA busy_timeout=5000')
+            conn.execute('PRAGMA journal_mode=WAL')
+            conn.execute('PRAGMA synchronous=NORMAL')
+        except sqlite3.DatabaseError:
+            conn.close()
+            raise
+        return conn
 
     def _init_cache_db(self):
         """初始化本地SQLite缓存，坏库自愈
@@ -95,7 +136,7 @@ class CommManager:
             self._ensure_cache_schema()
 
     def _ensure_cache_schema(self):
-        conn = sqlite3.connect(DB_PATH, timeout=10)
+        conn = self._connect()
         try:
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS event_cache (
@@ -105,6 +146,8 @@ class CommManager:
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             ''')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_event_cache_created '
+                         'ON event_cache(created_at)')
             conn.commit()
         finally:
             conn.close()
@@ -287,7 +330,7 @@ class CommManager:
 
         conn = None
         try:
-            conn = sqlite3.connect(DB_PATH)
+            conn = self._connect()
             # 先丢弃超过 cache_days 的陈旧事件：补传是为了断网恢复，重放几个月前的
             # 数据只会污染服务端时间线（事件自带老 timestamp，容易被误读为当前告警）
             expired = conn.execute(
@@ -326,6 +369,32 @@ class CommManager:
                 conn.close()
             self._flush_lock.release()
 
+    def _cache_limits(self, conn):
+        """缓存容量兜底：行数或体积超限时丢弃最旧事件，避免 7 天离线写满终端磁盘"""
+        try:
+            row_count = conn.execute('SELECT COUNT(*) FROM event_cache').fetchone()[0]
+        except Exception:
+            return
+        remove = 0
+        if row_count > self.cache_max_rows:
+            remove = row_count - self.cache_max_rows
+        else:
+            try:
+                size = os.path.getsize(DB_PATH) if os.path.exists(DB_PATH) else 0
+            except OSError:
+                size = 0
+            if size > self.cache_max_bytes:
+                want = max(100, min(row_count, max(self.cache_max_rows // 10, 100)))
+                remove = want
+                logger.warning(
+                    f"缓存库体积 {size / 1048576:.1f}MB 超过上限 "
+                    f"{self.cache_max_bytes / 1048576:.0f}MB，丢弃最旧 {want} 条")
+        if remove > 0:
+            conn.execute(
+                'DELETE FROM event_cache WHERE id IN '
+                '(SELECT id FROM event_cache ORDER BY id LIMIT ?)', (int(remove),))
+            logger.warning(f"缓存超过容量上限（{row_count} 行），已丢弃最旧 {remove} 条")
+
     def get_pending_commands(self) -> list:
         """获取待执行的处置指令"""
         endpoint = f"/api/v1/policies/commands/pending/{get_agent_id()}"
@@ -356,17 +425,30 @@ class CommManager:
         """
         conn = None
         try:
-            conn = sqlite3.connect(DB_PATH, timeout=10)
-            conn.execute(
-                'INSERT INTO event_cache (endpoint, payload) VALUES (?, ?)',
-                (endpoint, payload)
-            )
-            # 清理超过 cache_days 天的缓存，避免长期离线撑爆磁盘
-            conn.execute(
-                "DELETE FROM event_cache WHERE created_at < datetime('now', ?)",
-                (f'-{self.cache_days} days',)
-            )
-            conn.commit()
+            # 磁盘剩余空间过低时不再继续堆积缓存，避免把系统盘写满导致整机异常
+            if self.cache_min_free_bytes > 0:
+                try:
+                    free = shutil.disk_usage(os.path.dirname(DB_PATH) or '.').free
+                    if free < self.cache_min_free_bytes:
+                        logger.error(
+                            f"磁盘剩余 {free / 1048576:.0f}MB 低于阈值 "
+                            f"{self.cache_min_free_bytes / 1048576:.0f}MB，放弃缓存本条 {endpoint}")
+                        return
+                except OSError:
+                    pass
+            with _DB_WRITE_LOCK:
+                conn = self._connect()
+                conn.execute(
+                    'INSERT INTO event_cache (endpoint, payload) VALUES (?, ?)',
+                    (endpoint, payload)
+                )
+                # 清理超过 cache_days 天的缓存与超限容量
+                conn.execute(
+                    "DELETE FROM event_cache WHERE created_at < datetime('now', ?)",
+                    (f'-{self.cache_days} days',)
+                )
+                self._cache_limits(conn)
+                conn.commit()
         except Exception as e:
             logger.error(f"事件缓存失败，本条 {endpoint} 丢失: {e}")
         finally:

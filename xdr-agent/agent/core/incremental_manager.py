@@ -3,6 +3,8 @@ import os
 import logging
 from typing import List, Dict, Any, Tuple
 
+from agent.core.config import get_base_path
+
 logger = logging.getLogger('xdr-agent')
 
 class IncrementalManager:
@@ -10,10 +12,13 @@ class IncrementalManager:
     增量上报管理器
     负责维护本地状态缓存，并计算两次采集之间的差异（ADD/REMOVE/UPDATE）
     """
-    def __init__(self, cache_dir: str = "cache"):
+    def __init__(self, cache_dir: str = None):
+        # 不能用相对路径 "cache"：systemd/计划任务的 WorkingDirectory 不一定在安装目录，
+        # 会把状态写到 / 或服务目录下（甚至无写权限），表现为每次启动都全量上报。
+        if cache_dir is None:
+            cache_dir = os.path.join(get_base_path(), "cache")
         self.cache_dir = cache_dir
-        if not os.path.exists(self.cache_dir):
-            os.makedirs(self.cache_dir)
+        os.makedirs(self.cache_dir, exist_ok=True)
         self.state_file = os.path.join(self.cache_dir, "incremental_state.json")
         self.state_data = self._load_state()
         self.last_state = self.state_data.get("categories", {})

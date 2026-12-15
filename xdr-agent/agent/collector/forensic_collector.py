@@ -6,9 +6,57 @@ import base64
 import logging
 from datetime import datetime
 from .base import BaseCollector
-from agent.core.procutil import run_text
+from agent.core.procutil import run_text, run_powershell
 
 logger = logging.getLogger('xdr-agent')
+
+
+def parse_schtasks_csv(raw_csv: str):
+    """解析 `schtasks /query /fo csv /v` 输出。
+
+    不用 DictReader：表头随系统语言本地化（中文「要运行的任务/任务名/作者」、
+    英文 Task To Run/TaskName/Author），按列名取值在中文 Win10 与 Win7 上都恒空。
+    schtasks 的列顺序与语言无关：第 0 列任务名、第 6 列作者/创建者、第 7 列要运行的任务。
+    """
+    import csv
+    from io import StringIO
+    rows = []
+    try:
+        reader = csv.reader(StringIO(raw_csv or ''))
+        all_rows = list(reader)
+    except Exception:
+        return rows
+    for row in all_rows[1:]:
+        if len(row) < 8:
+            continue
+        name = (row[0] or '').strip()
+        author = (row[6] or '').strip()
+        action = (row[7] or '').strip()
+        if not name:
+            continue
+        if 'Microsoft' in author or 'Microsoft' in action:
+            continue
+        rows.append({'name': name, 'path': name, 'action': action, 'author': author})
+    return rows
+
+
+def parse_wmic_list(raw: str):
+    """解析 `wmic ... /format:list` 的 key=value 块，输出 dict 列表。"""
+    blocks = []
+    current = {}
+    for line in (raw or '').splitlines():
+        line = line.strip().replace('\x00', '')
+        if not line:
+            if current:
+                blocks.append(current)
+                current = {}
+            continue
+        if '=' in line:
+            key, value = line.split('=', 1)
+            current[key.strip()] = value.strip()
+    if current:
+        blocks.append(current)
+    return blocks
 
 class ForensicCollector(BaseCollector):
     """
@@ -72,42 +120,50 @@ class ForensicCollector(BaseCollector):
             return collector._get_softwares()
         except: return []
 
+    @staticmethod
+    def _parse_displaydns(raw_txt: str):
+        """解析 ipconfig /displaydns，兼容中文（记录名称/A (主机) 记录）与英文表头。"""
+        dns_items = []
+        current_entry = None
+        for raw_line in (raw_txt or '').splitlines():
+            line = raw_line.strip()
+            if not line or ':' not in line:
+                continue
+            label, value = line.split(':', 1)
+            value = value.strip()
+            if 'Record Name' in label or '记录名称' in label:
+                current_entry = value
+            elif ('A (Host) Record' in label or 'A (主机) 记录' in label) and current_entry:
+                if value and not value.startswith('127.'):
+                    dns_items.append({"Entry": current_entry, "Data": value, "TimeToLive": "N/A"})
+                current_entry = None
+        return dns_items
+
     def _get_dns_cache(self):
         """提取本地 DNS 客户端缓存 (兼容 Win7/XP/Linux)"""
         try:
             if platform.system() == "Windows":
-                # 1. 尝试首选 PowerShell 命令 (Win8+)
+                # 1. 尝试首选 PowerShell 命令 (Win8+)；Win7 PS2 无 Get-DnsClientCache，自动走降级
                 cmd = "Get-DnsClientCache | Select-Object Entry, TimeToLive, Data | Where-Object { $_.Entry -notlike '127.0.*' -and $_.Entry -notlike 'localhost' } | Select -First 50 | ConvertTo-Json"
                 raw = self._run_ps(cmd)
                 if raw:
                     out = json.loads(raw)
                     return out if isinstance(out, list) else [out]
-                
-                # 2. 降级方案 (Win7/XP): 解析 ipconfig /displaydns
-                logger.info("Forensic: Get-DnsClientCache failed or not supported, falling back to ipconfig /displaydns")
-                raw_txt = run_text(["ipconfig", "/displaydns"])
-                dns_items = []
-                import re
-                # 匹配 Record Name 和 A (Host) Record
-                parts = re.split(r'\s{2,}', raw_txt)
-                current_entry = None
-                for line in raw_txt.splitlines():
-                    line = line.strip()
-                    if "Record Name" in line:
-                        current_entry = line.split(":")[-1].strip()
-                    elif "A (Host) Record" in line and current_entry:
-                        addr = line.split(":")[-1].strip()
-                        if addr and not addr.startswith("127."):
-                            dns_items.append({"Entry": current_entry, "Data": addr, "TimeToLive": "N/A"})
-                        current_entry = None
-                return dns_items[:50]
+
+                # 2. 降级方案 (Win7/XP): 解析 ipconfig /displaydns，中英文表头都要认
+                raw_txt = run_text(["ipconfig", "/displaydns"], timeout=10)
+                items = self._parse_displaydns(raw_txt)
+                if not items:
+                    logger.info("Forensic: DNS 缓存为空或未取到（已尝试中文/英文表头）")
+                return items[:50]
             else:
-                # Linux 分支: 尝试解析常用缓存文件或 /etc/hosts (简单模拟)
+                # Linux 分支: 尝试解析常用缓存文件或 /etc/hosts (完整版由 Go 探针实现)
                 if os.path.exists("/etc/hosts"):
                     with open("/etc/hosts", "r") as f:
                         lines = f.readlines()
                         return [{"Entry": l.split()[-1], "Data": l.split()[0]} for l in lines if len(l.split()) >= 2 and not l.startswith("#")][:30]
-        except: pass
+        except Exception as e:
+            logger.warning(f"Forensic: DNS 缓存采集失败: {e}")
         return []
 
     def _get_cmd_history(self):
@@ -164,23 +220,19 @@ class ForensicCollector(BaseCollector):
                     self._audit_payload(item, "action")
                     res["scheduledTasks"].append(item)
             else:
-                # 降级方案 (Win7/XP): 使用 schtasks 命令
+                # 降级方案 (Win7/XP): 使用 schtasks 命令，按列序号解析兼容中英文系统
                 logger.info("Forensic: Get-ScheduledTask failed, falling back to schtasks")
-                raw_csv = run_text(["schtasks", "/query", "/fo", "csv", "/v"])
-                import csv
-                from io import StringIO
-                reader = csv.DictReader(StringIO(raw_csv))
-                for row in list(reader)[:50]:
-                    if "Microsoft" not in str(row.get("Author", "")):
-                        item = {
-                            "name": row.get("TaskName"),
-                            "path": row.get("TaskName"),
-                            "action": row.get("Task To Run"),
-                            "author": row.get("Author"),
-                            "isSuspicious": False
-                        }
-                        self._audit_payload(item, "action")
-                        res["scheduledTasks"].append(item)
+                raw_csv = run_text(["schtasks", "/query", "/fo", "csv", "/v"], timeout=15)
+                for row in parse_schtasks_csv(raw_csv)[:50]:
+                    item = {
+                        "name": row["name"],
+                        "path": row["path"],
+                        "action": row["action"],
+                        "author": row["author"],
+                        "isSuspicious": False,
+                    }
+                    self._audit_payload(item, "action")
+                    res["scheduledTasks"].append(item)
         except Exception as e:
             logger.error(f"Forensic: ScheduledTask check failed: {e}")
         
@@ -283,33 +335,58 @@ class ForensicCollector(BaseCollector):
 
         return items
 
+    def _collect_wmi_rows(self, class_name: str, prop: str):
+        """优先 Get-CimInstance（PS3+）；Win7 PS2 下失败则改用 wmic（XP 起自带）。
+
+        返回 (rows, source)：rows 是 dict 列表，source 用于日志标注降级来源。
+        """
+        ps_cmd = (
+            f"Get-CimInstance -Namespace root/subscription -ClassName {class_name} | "
+            f"Select-Object Name, {prop} | ConvertTo-Json"
+        )
+        raw = self._run_ps(ps_cmd)
+        if raw:
+            try:
+                data = json.loads(raw)
+                rows = data if isinstance(data, list) else [data]
+                rows = [r for r in rows if isinstance(r, dict)]
+                if rows:
+                    return rows, 'cim'
+            except Exception:
+                pass
+        # Win7 / PS2 降级：wmic 字段名是 ASCII（不受系统语言影响），/format:list 最稳
+        try:
+            out = run_text(
+                ['wmic', '/namespace:\\\\root\\subscription', 'path', class_name,
+                 'get', f'Name,{prop}', '/format:list'],
+                timeout=10,
+            )
+            rows = [r for r in parse_wmic_list(out) if r.get('Name') or r.get(prop)]
+            return rows, 'wmic'
+        except Exception as e:
+            logger.warning(f"Forensic: WMI 订阅采集降级失败 ({class_name}): {e}")
+            return [], 'none'
+
     def _check_wmi_subscriptions(self):
         """WMI 永久事件订阅：EventFilter + Consumer + Binding"""
         items = []
-        queries = [
-            ("__EventFilter", "Get-CimInstance -Namespace root/subscription -ClassName __EventFilter | Select-Object Name, Query | ConvertTo-Json"),
-            ("CommandLineEventConsumer", "Get-CimInstance -Namespace root/subscription -ClassName CommandLineEventConsumer | Select-Object Name, CommandLineTemplate | ConvertTo-Json"),
+        specs = [
+            ("__EventFilter", "Query"),
+            ("CommandLineEventConsumer", "CommandLineTemplate"),
         ]
-        for kind, ps_cmd in queries:
-            raw = self._run_ps(ps_cmd)
-            if not raw:
-                continue
-            try:
-                data = json.loads(raw)
-            except Exception:
-                continue
-            rows = data if isinstance(data, list) else [data]
+        for class_name, prop in specs:
+            rows, source = self._collect_wmi_rows(class_name, prop)
             for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                detail = row.get("Query") or row.get("CommandLineTemplate") or ""
+                detail = row.get(prop) or row.get("Query") or row.get("CommandLineTemplate") or ""
                 items.append({
-                    "key": f"root\\subscription:{kind}",
+                    "key": f"root\\subscription:{class_name}",
                     "name": row.get("Name", ""),
                     "value": str(detail)[:500],
                     # 任何自定义 WMI 订阅都值得人工确认
                     "isSuspicious": True,
                 })
+            if rows and source == 'wmic':
+                logger.info(f"Forensic: {class_name} 通过 wmic 降级采集 {len(rows)} 条")
         return items
 
     def _is_suspicious_command(self, value: str) -> bool:
@@ -336,7 +413,7 @@ class ForensicCollector(BaseCollector):
                             res["scheduledTasks"].append({"name": "etc_crontab", "action": line.strip(), "isSuspicious": "/" in line})
             # 2. Systemd 简单遍历
             try:
-                units = run_text(["systemctl", "list-unit-files", "--type=service", "--state=enabled"])
+                units = run_text(["systemctl", "list-unit-files", "--type=service", "--state=enabled"], timeout=10)
                 for line in units.splitlines()[1:20]:
                     res["registry"].append({"key": "systemd_service", "value": line.strip()})
             except: pass
@@ -344,7 +421,7 @@ class ForensicCollector(BaseCollector):
         return res
 
     def _get_patch_info(self):
-        """取证_资产盘点：补丁信息 (KB号)"""
+        """取证_资产盘点：补丁信息 (KB号)；Win7 PS2 没有 ConvertTo-Json，降级走 wmic qfe"""
         patches = []
         if platform.system() == "Windows":
             try:
@@ -356,7 +433,18 @@ class ForensicCollector(BaseCollector):
                     for p in data:
                         if p and p.get("HotFixID"):
                             patches.append(p.get("HotFixID"))
-            except: pass
+            except Exception:
+                pass
+            if not patches:
+                # Win7 PS2 不支持 ConvertTo-Json / Get-HotFix 输出受限 → wmic qfe 字段名 ASCII
+                try:
+                    out = run_text(['wmic', 'qfe', 'get', 'HotFixID', '/format:list'], timeout=15)
+                    for row in parse_wmic_list(out):
+                        val = (row.get('HotFixID') or '').strip()
+                        if val:
+                            patches.append(val)
+                except Exception as e:
+                    logger.warning(f"Forensic: 补丁信息降级采集失败: {e}")
         return patches
 
     def _get_process_modules(self, pid):
@@ -508,19 +596,20 @@ class ForensicCollector(BaseCollector):
         res = {"users": [], "anomalies": []}
         try:
             if platform.system() == "Windows":
-                # 优先 PS
+                # 优先 PS（Get-LocalUser 仅 PS5+/Win10 可用）
                 raw = self._run_ps("Get-LocalUser | Select-Object Name, Enabled | ConvertTo-Json")
                 if raw:
                     users = json.loads(raw)
                     res["users"] = users if isinstance(users, list) else [users]
                 else:
-                    # 降级 net user
-                    out = run_text(["net", "user"])
+                    # 降级 net user（Win7 自带），带超时避免卡死
+                    out = run_text(["net", "user"], timeout=10)
                     # 粗暴解析 net user 输出
                     import re
                     names = re.findall(r"(\w+)\s+", out[out.find("-")+1:])
                     res["users"] = [{"Name": n, "Enabled": True} for n in names if n.strip()]
-        except: pass
+        except Exception as e:
+            logger.debug(f"Forensic: 账号采集失败: {e}")
         return res
 
     def _collect_linux_accounts(self):
@@ -572,6 +661,7 @@ class ForensicCollector(BaseCollector):
 
     def _run_ps(self, cmd):
         try:
-            return run_text(["powershell", "-Command", cmd], timeout=15)
-        except:
+            return run_powershell(cmd, timeout=15)
+        except Exception as e:
+            logger.debug(f"Forensic: PowerShell 调用失败: {e}")
             return ""

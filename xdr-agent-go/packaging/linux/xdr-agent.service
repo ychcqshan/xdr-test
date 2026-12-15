@@ -1,0 +1,21 @@
+[Unit]
+Description=XDR Linux/Kylin Endpoint Agent (Go)
+After=network-online.target auditd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/xdr-agent
+ExecStart=/opt/xdr-agent/xdr-agent
+Restart=always
+RestartSec=5
+# 探针需要原始套接字采集流量、写 auditd 规则并终止恶意进程；按最小权限保留 CAP_NET_RAW
+User=root
+LimitNOFILE=65536
+StandardOutput=journal
+StandardError=journal
+# 防止 OOM 时优先杀探针
+OOMScoreAdjust=-200
+
+[Install]
+WantedBy=multi-user.target

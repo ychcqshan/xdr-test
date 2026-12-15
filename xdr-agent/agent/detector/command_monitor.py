@@ -188,6 +188,48 @@ class CommandMonitor:
             threading.Thread(target=self._monitor_linux_auditd, daemon=True).start()
 
     # ---------------- Windows 4688 ----------------
+    @staticmethod
+    def _resolve_short_lived_cmdline(pid_raw, expected_name: str) -> str:
+        """Win7 4688 没有 CommandLine：用 NewProcessId 立即回读进程命令行补采。
+
+        4688 事件到达通常只比进程创建晚几十到几百毫秒，1~3 秒的短命进程
+        （certutil / mshta / curl|powershell 等）此时仍存活，可读到完整 cmdline。
+        防 PID 复用污染：要求进程创建时间距当前 ≤5 秒，且进程名与事件里的
+        NewProcessName 一致；读不到就返回空串，由调用方如实降级而不是乱匹配。
+        """
+        if not pid_raw:
+            return ''
+        try:
+            if isinstance(pid_raw, str):
+                pid = int(pid_raw, 16) if pid_raw.lower().startswith('0x') else int(pid_raw, 0)
+            else:
+                pid = int(pid_raw)
+        except (TypeError, ValueError):
+            return ''
+        if pid <= 0:
+            return ''
+        try:
+            if not psutil.pid_exists(pid):
+                return ''
+            proc = psutil.Process(pid)
+            # PID 复用校验：短命进程事件到达时创建时间应在数秒内
+            try:
+                if abs(time.time() - proc.create_time()) > 5:
+                    return ''
+            except Exception:
+                pass
+            if expected_name:
+                expected_base = os.path.basename(str(expected_name).replace('\\', '/')).lower()
+                actual = (proc.name() or '').lower()
+                # 事件里可能是 NTFS 路径，basename 对不上时再按去扩展名比较
+                if expected_base and actual and actual != expected_base \
+                        and actual.rsplit('.', 1)[0] != expected_base.rsplit('.', 1)[0]:
+                    return ''
+            parts = proc.cmdline() or []
+            return ' '.join(parts).strip()
+        except Exception:
+            return ''
+
     def _monitor_windows_4688(self):
         try:
             import win32evtlog
@@ -220,15 +262,22 @@ class CommandMonitor:
                     xml = win32evtlog.EvtRender(event, win32evtlog.EvtRenderEventXml)
                     data = self._parse_event_xml(xml)
                     cmd_line = data.get('CommandLine') or ''
+                    source = 'WINDOWS_4688'
                     if not cmd_line:
-                        # Windows 7 / Server 2008 R2 的 4688 没有 CommandLine 字段
-                        # （该字段 Win10 / Server 2016 起才有）。空串丢给规则匹配只会
-                        # 误命中 ".*" 这类通配规则，所以直接跳过，只提示一次。
-                        if not empty_warned:
-                            logger.warning("4688 不含命令行字段（Win7/2008R2 典型表现），"
-                                           "命令级规则匹配降级为不可用；资产与告警上报不受影响")
-                            empty_warned = True
-                        continue
+                        # Windows 7 / Server 2008 R2 的 4688 没有 CommandLine 字段。
+                        # 用 NewProcessId 立即回读仍存活进程的命令行，短命进程可补采；
+                        # 进程已退出则跳过（不把空串丢给规则匹配，避免误命中通配规则）。
+                        cmd_line = self._resolve_short_lived_cmdline(
+                            data.get('NewProcessId'), data.get('NewProcessName'))
+                        if cmd_line:
+                            source = 'WINDOWS_4688_PID'
+                        else:
+                            if not empty_warned:
+                                logger.warning("4688 不含命令行字段（Win7/2008R2 典型表现），"
+                                               "已启用 PID 回读补采；已退出进程无法补命令行，"
+                                               "资产与告警上报不受影响")
+                                empty_warned = True
+                            continue
                     fields = {
                         'process': data.get('NewProcessName'),
                         'parent': data.get('ParentProcessName'),
@@ -236,7 +285,7 @@ class CommandMonitor:
                         # NewProcessId 是十六进制字符串，BLOCK 动作要靠它终止进程
                         'pid': data.get('NewProcessId'),
                     }
-                    self._process_command('WINDOWS_4688', cmd_line, fields)
+                    self._process_command(source, cmd_line, fields)
                 except Exception as e:
                     logger.debug(f"解析 4688 事件失败: {e}")
 

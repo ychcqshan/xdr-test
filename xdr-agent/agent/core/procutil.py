@@ -11,6 +11,7 @@ UnicodeDecodeError —— 该异常发生在后台线程，不会让主流程报
 """
 import locale
 import subprocess
+import sys
 
 
 def _candidate_encodings():
@@ -44,19 +45,65 @@ def decode_output(raw):
     return raw.decode('utf-8', errors='replace')
 
 
+def _kill_process_tree(proc):
+    """超时后连同子进程一起结束。
+
+    只 kill 父进程在 Windows 上会留下 powershell 拉起的子命令继续占着管道，
+    communicate() 仍会阻塞；Linux 上则尽力 kill 进程组。这里统一走 taskkill /T。
+    """
+    if sys.platform == 'win32':
+        try:
+            subprocess.run(
+                ['taskkill', '/F', '/T', '/PID', str(proc.pid)],
+                timeout=5,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
 def run_text(cmd, shell=False, timeout=None, stderr=subprocess.DEVNULL):
     """
     执行命令并返回解码后的文本。
 
     与 subprocess.check_output(..., text=True) 行为一致，但解码是显式且容错的。
     命令失败（非零退出码）时仍按 check_output 语义抛 CalledProcessError。
+    指定 timeout 时超时会结束整棵子进程树并抛 subprocess.TimeoutExpired，
+    不会留下僵死子进程把采集线程挂住。
     """
-    raw = subprocess.check_output(
+    proc = subprocess.Popen(
         cmd,
         shell=shell,
-        timeout=timeout,
+        stdout=subprocess.PIPE,
         stderr=stderr,
-        # 明确要 bytes，解码交给 decode_output
-        text=False,
     )
-    return decode_output(raw)
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        try:
+            proc.communicate(timeout=2)
+        except Exception:
+            pass
+        raise
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, cmd)
+    return decode_output(out)
+
+
+def run_powershell(script, timeout=15):
+    """统一带 -NoProfile -NonInteractive -ExecutionPolicy Bypass 的 PowerShell 调用。
+
+    Win7 出厂是 PowerShell 2.0：不带这些参数时启动要读用户配置、遇到执行策略受限会
+    直接失败；所有调用点都显式带参，避免行为随机器策略漂移。超时统一由 run_text 处理。
+    """
+    return run_text(
+        ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+         '-Command', script],
+        timeout=timeout,
+    )

@@ -9,10 +9,26 @@ class ProcessCollector(BaseCollector):
     """
     采集进程详情，包括命令行、用户、资源占用等
     """
+    def __init__(self):
+        # psutil 的 cpu_percent 是"距上次调用"的差值，新进程第一次调用恒为 0；
+        # 先预热一遍，这样首个采集周期之后的 cpuPercent 才是真实值而不是恒 0。
+        self._primed = False
+
     def name(self) -> str:
         return "PROCESS"
 
     def collect(self):
+        if not self._primed:
+            try:
+                for proc in psutil.process_iter():
+                    try:
+                        proc.cpu_percent(None)
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        continue
+                self._primed = True
+            except Exception as e:
+                logger.debug(f"[PROCESS] cpu_percent 预热失败: {e}")
+
         processes = []
         for proc in psutil.process_iter(['pid', 'name', 'username', 'status', 'create_time', 'cpu_percent', 'memory_percent']):
             try:

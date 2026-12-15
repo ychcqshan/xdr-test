@@ -1,0 +1,44 @@
+# XDR Linux / 银河麒麟终端探针配置（Go 版）
+# 修改后重启服务生效：systemctl restart xdr-agent
+
+agent:
+  # 服务端网关地址（必须以 http:// 或 https:// 开头）
+  server_url: http://127.0.0.1:8000
+  # 首次注册后自动回写；留空则自动生成 AGENT-xxxx
+  agent_id: ''
+  command_interval: 10
+
+collector:
+  asset_interval: 60
+  extra_interval: 600
+  forensic_interval: 3600
+
+heartbeat:
+  interval: 300
+
+comm:
+  flush_interval: 60
+  timeout: 15
+  retry_times: 3
+  retry_delay: 5
+  cache_days: 7
+  cache_max_mb: 50
+  cache_max_rows: 200000
+
+policy:
+  sync_interval: 600
+
+compliance:
+  interval: 21600
+
+# 终端登记信息（随资产上报；终端登记页可按此归属）
+user_info:
+  unit_level1: ''
+  unit_level2: ''
+  unit_level3: ''
+  unit_level4: ''
+  department: ''
+  username: ''
+  post: ''
+  phone: ''
+  email: ''

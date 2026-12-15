@@ -2,6 +2,57 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.14.0（2026-12-15）终端 Agent 健壮性加固 + Linux/银河麒麟 Go 探针
+
+按 `docs/agent_robustness_review_20261215.md` 第 1 批止血 + 第 2 批 Linux/麒麟可交付推进。
+**Windows 探针继续走 Python 路线（版本 2.4.0），Linux/银河麒麟新增零依赖 Go 探针（3.0.0）。**
+线上尚未部署，本轮仅本地构建与验证。
+
+**一、Windows 探针（Python 2.4.0）：止血 6 类长期无人值守隐患**
+
+- 通信与缓存：`CommManager` 改为线程本地 `requests.Session`；SQLite 统一
+  `WAL + busy_timeout=5000 + synchronous=NORMAL`，模块级写锁 + 索引；补传缓存加
+  `cache_max_mb/cache_max_rows` 上限（超限丢最旧）与磁盘余量 `cache_min_free_mb` 保护；
+  `IncrementalManager` 缓存目录改用 `get_base_path()`，不再依赖工作目录。
+- 外部命令：`procutil.run_text` 改 `Popen + communicate(timeout)`，超时 `taskkill /T` 杀进程树后抛
+  `TimeoutExpired`；新增 `run_powershell` 统一 `-NoProfile -NonInteractive -ExecutionPolicy Bypass`；
+  `wevtutil`/`schtasks`/`dpkg-query`/`net user`/`systemctl` 全部补超时；4104 游标持久化到
+  `cache/event_detector_state.json`，重启不再重复告警最近 15 条。
+- Win7/中文系统 6 处静默空采集：USB 改为读 `USBSTOR` 注册表（Win7 可用且含历史设备），Win8+ 再合并
+  `Get-PnpDevice` 当前态；WMI 持久化优先 `Get-CimInstance`，失败降级 `wmic`；`schtasks` CSV 改按列序号 +
+  `parse_csv`；`ipconfig /displaydns` 兼容中英表头；4688 缺 `CommandLine` 时按 PID 回读短命进程命令行
+  （校验进程名与创建时间 ≤5s）；`platform_info` 解析 `/etc/os-release` 映射 `KYLIN/UOS/EULER/LINUX`，
+  能力与各采集器状态 `{status,count,reason,updatedAt}` 随心跳上报 `capabilities`/`collectorStatus`。
+- 守护与退出：`ctypes` 显式 `argtypes/restype`（`CreateMutexW`/`CloseHandle`/`GetConsoleWindow`）；
+  单实例互斥量按安装目录隔离（同目录服务+手工仍互斥，测试副本不再互相挡）；注册
+  `SIGTERM/SIGINT/SIGBREAK`，统一 `_cleanup()` 优雅退出；Watchdog 增加模块僵死 2 轮触发主动退出、
+  内存 150MB 告警 / 300MB 连续 3 轮退出、配置哈希忽略 `agent_id/re_register` 误报；
+  过滤 `None` 采集器；HostCollector 逐项降级；ProcessCollector 预热 `cpu_percent`；
+  PortCollector 输出 `processName` 并降噪；新增 `--doctor` JSON 自检。
+- 验证：`agent_resilience_test.py` 20/20；源码副本真实运行 70s 全部采集器 FULL 上报
+  （PROCESS 560 / NETWORK 414 / SOFTWARE 90 / USB 45 / LOGIN 1）；CTRL_BREAK 优雅退出 exit 0；
+  重新构建 Win10（22MB）/Win7（17MB）exe 并实跑 95s 验证注册、心跳、采集与缓存 WAL 正常；
+  `xdr-agent-win.zip`（21.5MB）与 `xdr-agent-win7.zip`（16.3MB）已重新打包。
+
+**二、Linux / 银河麒麟探针（Go 3.0.0，`xdr-agent-go/`，仅标准库零依赖）**
+
+- 新增独立 Go 探针，交叉编译 `x86_64/arm64/loongarch64` 静态 ELF，单文件约 6.2–6.6MB；
+  `install.sh` 按 `uname -m` 选架构、保留已有配置与令牌、安装 systemd 并 `--doctor` 自检；
+  `xdr-agent-linux.zip`（7.9MB）含三架构二进制、unit、配置模板与 README。
+- 采集与协议对齐 Python 口径：`/proc` 进程/端口（fd inode 反查进程名）、主机（cpuinfo/meminfo/mounts）、
+  软件（dpkg-query/rpm 双路）、USB（sysfs + 本地历史 JSON）、登录（wtmp 二进制解析，降级 `last`）、
+  AF_PACKET 原始套接字流量聚合与 DNS 53 查询解析（IPv4/IPv6、单秒 2 万包限速）、
+  auditd 尾随（轮转/截断自动重开）+ 启动自动部署 `60-xdr.rules` + 9 条内置 Linux 命令规则/策略规则
+  （BLOCK 命中 SIGKILL）、取证（cron/systemd/rc.local/profile.d/ld.so.preload/authorized_keys、
+  可疑进程、监听端口、/tmp 文件残留、UID0/空口令、软件清单、hosts、bash_history）、
+  合规（pwquality、auditd）。
+- 可靠性：NDJSON 离线队列（flock + 原子 rename + 过期/行数/体积上限）、401 自动重注册重试、
+  显式 `Proxy:nil` 防终端代理劫持、增量比对（FULL/INCREMENTAL，重启持久化）、单实例 `agent.lock`、
+  SIGTERM 优雅退出、`--doctor` 自检、`user_info` 配置上报终端登记。
+- 验证：`go vet` 通过；7 项 Go 单测在 Alpine 容器全过；容器内真实二进制对接本地后端：
+  注册 → 心跳资产 `LINUX/x86_64/3.0.0 ONLINE` → PROCESS/NETWORK/HOST/TRAFFIC/DNS/INTRUSION_REPORT
+  入库 → 策略 v4 应用 → 合规结果入库 → SIGTERM exit 0。
+
 ## v2.13.1（2026-12-15）智能问答模型自主取数 + 周期外联判定
 
 纯后端改动（asset-service / insight-service 两个 jar），前端与数据库结构未动。
