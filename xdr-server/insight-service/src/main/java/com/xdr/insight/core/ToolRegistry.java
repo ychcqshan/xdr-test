@@ -116,7 +116,7 @@ public class ToolRegistry {
                         + "用户问心跳、守卫、定时回连、外联规律时优先用这个。",
                 schema(props(
                         "agentId", agentIdParam(),
-                        "hours", param("integer", "回溯小时数，默认 12，最多 168（越大越慢，先用 12）"),
+                        "hours", param("integer", "回溯小时数，默认 12，最多 72（越大越慢，先用 12，不够再放大）"),
                         "minBatches", param("integer", "只返回出现在至少几个批次的对端，默认 3")), List.of()),
                 (args, bound) -> {
                     String id = agentId(args, bound);

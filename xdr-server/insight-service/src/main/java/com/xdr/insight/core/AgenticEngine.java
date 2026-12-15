@@ -161,6 +161,8 @@ public class AgenticEngine {
             messages.add(assistantCallMsg(reply.toolCalls()));
             for (LlmClient.ToolCall call : reply.toolCalls()) {
                 toolCalls++;
+                // 模型自己选的参数值（如 hours=72）会写进正文，不该算"编造数字"
+                collectNumbers(call.arguments(), allowedNumbers);
                 QueryResult qr = execute(call, bound, allowedNames);
                 log.debug("tool {} args={} -> {} hits={}", call.name(), call.arguments(),
                         qr.getStatus(), qr.getHits());
@@ -300,6 +302,8 @@ public class AgenticEngine {
                 - 判断"周期/心跳"只能靠 asset.beacon：它会给 batches（出现在几个采集批次）、coverage、
                   端口是否固定、以及命中规则的对端。有 suspect 标注的才能写"疑似固定周期外联"；
                   没标注最多写"反复外联但未达判定条件"，禁止凭端口号或域名猜。
+                - 引用 IP 时写完整四段（如 172.217.112.4），不要缩写成一串 172.217.112/114/115；
+                  缩写会让数字溯源对不上，也会让读者分不清是哪几条地址。
                 - 不要描述你调用了什么工具、也不要输出思考过程，只给最终正文。
 
                 【输出格式】严格三节，不要多也不要少，全文不超过 420 字：
@@ -631,6 +635,11 @@ public class AgenticEngine {
         return text
                 .replaceAll("\\bT\\d{4}(?:\\.\\d{3})?\\b", " ")
                 .replaceAll("\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b", " ")
+                // 模型爱把一串同类 IP 缩写：172.217.112/114/115/118.4。
+                // 上面的四点式正则匹配不到，剩下的 112/114/115 会被判成编造数字
+                // （线上实测：答案正确、却挂一条"4 个数字未溯源"且置信度降 20）。
+                // 这里把「带点的数字 + 若干 /或, 段」整串当标识符剔除。
+                .replaceAll("\\b\\d{1,3}(?:\\.\\d{1,3}){2,3}(?:[/,]\\d{1,3}(?:\\.\\d{1,3})?)*\\b", " ")
                 .replaceAll("\\bKB\\d{4,}\\b", " ");
     }
 

@@ -317,7 +317,9 @@ public class InsightQueryClient {
      */
     public QueryResult trafficPeers(String agentId, int hours, int minBatches) {
         long t0 = System.currentTimeMillis();
-        int h = clamp(hours, 1, 168);
+        // 封顶 72 小时：外联聚合要扫时间窗内全部 TRAFFIC 明细（7 天约 20 万行，实测 6s+），
+        // 168 小时会超过下游读超时，表现成"资产服务无响应"——比取不到更糟，因为模型会当成故障。
+        int h = clamp(hours, 1, 72);
         int mb = clamp(minBatches, 1, 20);
         Map<String, Object> data = getMap(assetUrl + "/api/v1/assets/" + agentId
                 + "/traffic-peers?hours=" + h + "&minBatches=" + mb + "&limit=20");
