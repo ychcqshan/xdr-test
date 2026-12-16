@@ -31,6 +31,11 @@ policy:
 compliance:
   interval: 21600
 
+upgrade:
+  # 远程升级：轮询待办任务并自替换二进制（校验 SHA-256、--version 预检后原子替换并 exec 重启）
+  enabled: true
+  interval: 60
+
 # 终端登记信息（随资产上报；终端登记页可按此归属）
 user_info:
   unit_level1: ''

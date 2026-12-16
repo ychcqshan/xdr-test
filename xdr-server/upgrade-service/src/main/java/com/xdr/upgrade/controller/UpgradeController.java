@@ -1,6 +1,7 @@
 package com.xdr.upgrade.controller;
 
 import com.xdr.common.dto.ApiResponse;
+import com.xdr.common.exception.BusinessException;
 import com.xdr.upgrade.model.UpgradePackage;
 import com.xdr.upgrade.model.UpgradeTask;
 import com.xdr.upgrade.service.UpgradeService;
@@ -10,6 +11,7 @@ import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -113,10 +115,10 @@ public class UpgradeController {
         return ApiResponse.ok(upgradeService.createTasks(id, agentIds, percent));
     }
 
-    /** 获取Agent待处理的升级任务 */
+    /** 获取Agent待处理的升级任务（含升级包元数据与下载地址） */
     @GetMapping("/tasks/pending/{agentId}")
-    public ApiResponse<UpgradeTask> getPendingTask(@PathVariable String agentId) {
-        return ApiResponse.ok(upgradeService.getPendingUpgrade(agentId));
+    public ApiResponse<Map<String, Object>> getPendingTask(@PathVariable String agentId) {
+        return ApiResponse.ok(upgradeService.getPendingUpgradeDetail(agentId));
     }
 
     /** 任务列表（管理端实时流） */
@@ -127,14 +129,22 @@ public class UpgradeController {
         return ApiResponse.ok(upgradeService.listTasks(status, limit));
     }
 
-    /** Agent回传升级状态 */
+    /**
+     * Agent回传升级状态。
+     * 走网关时身份由网关注入的 X-Agent-Id 决定，忽略请求体/参数里的 agentId，防止越权改他人任务。
+     */
     @PostMapping("/tasks/status")
     public ApiResponse<Void> updateStatus(
-            @RequestParam String agentId,
+            @RequestHeader(value = "X-Agent-Id", required = false) String headerAgentId,
+            @RequestParam(required = false) String agentId,
             @RequestParam String status,
             @RequestParam(required = false) String error,
             @RequestParam(required = false) Integer progress) {
-        upgradeService.updateTaskStatus(agentId, status, error, progress);
+        String who = StringUtils.hasText(headerAgentId) ? headerAgentId : agentId;
+        if (!StringUtils.hasText(who)) {
+            throw new BusinessException("缺少 agentId");
+        }
+        upgradeService.updateTaskStatus(who, status, error, progress);
         return ApiResponse.ok();
     }
 }

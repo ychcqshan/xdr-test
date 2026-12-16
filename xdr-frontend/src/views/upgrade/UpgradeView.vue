@@ -151,6 +151,8 @@
         <el-form-item label="目标平台">
           <el-select v-model="uploadForm.platform" style="width: 100%">
             <el-option label="windows" value="windows" />
+            <el-option label="win7" value="win7" />
+            <el-option label="linux" value="linux" />
             <el-option label="kylin" value="kylin" />
             <el-option label="uos" value="uos" />
             <el-option label="euler" value="euler" />

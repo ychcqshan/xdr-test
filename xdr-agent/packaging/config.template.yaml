@@ -84,3 +84,15 @@ watchdog:
   # 内存占用连续超过该值(MB)时主动退出，由计划任务/systemd 拉起
   memory_exit_mb: 300
 
+upgrade:
+  # 远程升级：轮询服务端待办任务并自替换重启（升级包需通过 SHA-256 校验与新版本 --version 预检）
+  enabled: true
+  # 轮询间隔（秒）
+  poll_interval: 60
+
+user_info:
+  # 缺少用户信息时是否弹出「资产登记」窗口。
+  # 无人值守 / 自动化验证 / 批量测试环境必须设为 true，否则探针每次启动都会弹窗抢焦点。
+  # 也可用环境变量 XDR_NO_GUI=1 临时关闭。
+  skip_gui: false
+

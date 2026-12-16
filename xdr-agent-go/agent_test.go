@@ -1,12 +1,14 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/binary"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -250,5 +252,63 @@ func TestLinuxCollectorsSmoke(t *testing.T) {
 	}
 	if status, _, items := complianceCheck(ctx); status == "" || len(items) < 2 {
 		t.Fatalf("合规检查结果异常: %s %d", status, len(items))
+	}
+}
+
+func TestSelectZipEntryByArch(t *testing.T) {
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "pkg.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, name := range []string{"install.sh", "README.md", "config.yaml", "xdr-agent-linux-amd64", "xdr-agent-linux-arm64", "xdr-agent-linux-loong64"} {
+		w, _ := zw.Create(name)
+		_, _ = w.Write([]byte("x"))
+	}
+	_ = zw.Close()
+	_ = f.Close()
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	picked := selectZipEntry(&zr.Reader)
+	if picked == nil {
+		t.Fatal("未选出二进制")
+	}
+	// 当前测试二进制按 GOOS=linux GOARCH=amd64 编译，应命中 amd64 条目
+	want := "xdr-agent-linux-" + runtime.GOARCH
+	if picked.Name != want {
+		t.Fatalf("选错条目: got=%s want=%s", picked.Name, want)
+	}
+}
+
+func TestUpgradeCompatibilityAndState(t *testing.T) {
+	logger := newDiscardLogger()
+	cfg := defaultConfig(t.TempDir())
+	comm := newComm(cfg, logger)
+	m := newUpgradeManager(cfg, comm, logger)
+	if ok, reason := m.compatible("windows", "x86_64"); ok {
+		t.Fatalf("Windows 包不应匹配 Linux 探针: %s", reason)
+	}
+	if ok, reason := m.compatible("linux", normalizeArch(runtime.GOARCH)); !ok {
+		t.Fatalf("linux/当前架构包应匹配: %s", reason)
+	}
+	if ok, reason := m.compatible("kylin", "x86_64"); ok && runtime.GOARCH != "amd64" {
+		t.Fatalf("非 x86 不应匹配 x86_64: %s", reason)
+	}
+	st := &upgradeState{TaskID: "t1", TargetVersion: AgentVersion, FromVersion: "3.0.0", StartedAt: isoTime(time.Now())}
+	if err := m.writeState(st); err != nil {
+		t.Fatalf("写升级状态失败: %v", err)
+	}
+	got := m.readState()
+	if got == nil || got.TargetVersion != AgentVersion || got.TaskID != "t1" {
+		t.Fatalf("读升级状态不一致: %+v", got)
+	}
+	m.clearState()
+	if m.readState() != nil {
+		t.Fatal("清理状态失败")
 	}
 }

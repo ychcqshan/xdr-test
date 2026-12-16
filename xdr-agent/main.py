@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import psutil
 
 # ---------------------------------------------------------
@@ -39,6 +40,17 @@ subprocess.Popen.__init__ = _patched_popen_init
 # ---------------------------------------------------------
 _instance_handle = None
 _instance_error = ''
+
+
+def _extract_arg(argv, flag: str):
+    """取 `--flag value` 形式的参数值，没有则返回 None"""
+    try:
+        idx = argv.index(flag)
+        if idx + 1 < len(argv):
+            return argv[idx + 1]
+    except ValueError:
+        pass
+    return None
 
 
 def _acquire_single_instance() -> bool:
@@ -131,6 +143,7 @@ from agent.detector.usb_control import UsbControl
 from agent.detector.signature_matcher import SignatureMatcher
 from agent.detector.event_detector import EventDetector
 from agent.core.watchdog import AgentWatchdog
+from agent.upgrade.updater import UpgradeManager
 
 logger: logging.Logger = None
 comm: CommManager = None
@@ -139,6 +152,7 @@ matcher: SignatureMatcher = None
 baseline_reporter: BaselineReporter = None
 policy_sync: PolicySync = None
 compliance_checker: ComplianceChecker = None
+upgrade_mgr: UpgradeManager = None
 
 # 实例列表
 collectors = []
@@ -496,7 +510,13 @@ def send_heartbeat():
     }
     if watchdog:
         data['watchdog'] = watchdog.health()
-    comm.heartbeat(data)
+    ok = bool(comm.heartbeat(data))
+    if ok and upgrade_mgr is not None:
+        try:
+            upgrade_mgr.confirm_after_heartbeat()
+        except Exception as e:
+            logger.warning(f"升级确认异常: {e}")
+    return ok
 
 
 def _popup_error(msg):
@@ -631,8 +651,17 @@ def _schedule_job(scheduler, func, seconds, job_id, first_delay=None):
 
 def main():
     global logger, comm, collectors, incremental, traffic_collector, matcher, forensic_collector, watchdog, baseline_reporter
-    global policy_sync, compliance_checker, _scheduler
+    global policy_sync, compliance_checker, _scheduler, upgrade_mgr
 
+    # 版本查询：供升级预检与运维排查（不初始化日志、不联网）
+    if '--version' in sys.argv:
+        print(f"xdr-agent-win {AGENT_VERSION}")
+        sys.exit(0)
+    # 启动凭证：升级替换脚本据此判断"新进程真的跑起来了"。
+    # 不能用 tasklist 按镜像名判断——同机其他目录的同名探针会命中，导致静默假成功。
+    # 注意位置：必须放在单实例锁之后写，否则"因已有实例而立即退出"也会留下凭证，
+    # 把一次失败的重启伪装成成功。
+    _boot_marker = _extract_arg(sys.argv, '--boot-marker')
     # 终端登记模式：独立进程，只弹窗上报，不进入常驻采集流程
     if '--collect-user' in sys.argv:
         sys.exit(run_collect_user())
@@ -661,6 +690,14 @@ def main():
         if _instance_error:
             logger.warning(f"单实例锁创建异常（降级继续启动）: {_instance_error}")
 
+        # 拿到单实例锁才算真正启动成功：此刻写升级启动凭证
+        if _boot_marker:
+            try:
+                with open(_boot_marker, 'w', encoding='utf-8') as f:
+                    f.write(f"{AGENT_VERSION}|{os.getpid()}|{time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+            except OSError as e:
+                logger.warning(f"写升级启动凭证失败: {e}")
+
         # 配置自检：server_url 非法直接退出，其余问题只告警
         try:
             for warn in validate_config():
@@ -684,6 +721,7 @@ def main():
         # ====== 初始化通信（先于注册，用于换取 Agent JWT）======
         comm = CommManager()
         incremental = IncrementalManager()
+        upgrade_mgr = UpgradeManager(comm, on_restart=_request_shutdown)
 
         # ====== 重注册 / 换取凭证 ======
         cfg = get_config()
@@ -734,6 +772,12 @@ def main():
             if not comm.register_agent():
                 logger.warning("凭证获取失败，将在请求返回 401 时自动重试")
             if watchdog: watchdog.update_baseline()
+
+        # 升级收尾：读取上次升级留下的标记（确认新版本或上报回滚失败）
+        try:
+            upgrade_mgr.on_startup()
+        except Exception as e:
+            logger.warning(f"升级启动检查异常: {e}")
 
         # 4. 用户信息采集：本地无记录时弹窗；有记录则启动时补报一次
         try:
@@ -876,6 +920,10 @@ def main():
                           'compliance', first_delay=60)
 
         logger.info("XDR Agent Phase 2 运行中...")
+        # 远程升级轮询：拉取待办任务 → 下载校验 → 替换重启
+        if upgrade_mgr.enabled:
+            _schedule_job(scheduler, upgrade_mgr.poll, upgrade_mgr.poll_interval,
+                          'upgrade_poll', first_delay=15)
         scheduler.start()
         if _shutdown_reason:
             logger.warning(f"调度器已退出: {_shutdown_reason}")

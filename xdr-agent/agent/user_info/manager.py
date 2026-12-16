@@ -58,12 +58,34 @@ class UserInfoManager:
 
         if not row:
             # 后台线程弹窗：不阻塞 Agent 主流程，用户不填也不会让采集/心跳停摆
+            if self._gui_disabled():
+                logger.info("未发现用户信息，但已禁用弹窗（无人值守/自动化验证模式），跳过采集窗口")
+                return
             logger.info("未发现用户信息，后台弹出采集窗口")
             self._launch_gui_async()
         else:
             # 本地已有用户信息：启动时主动补报一次，避免“首次上报失败后永久丢失”
             logger.info("已存在用户信息，执行启动补报")
             threading.Thread(target=self._report_with_retry, daemon=True).start()
+
+    @staticmethod
+    def _gui_disabled() -> bool:
+        """是否禁用采集窗口。
+
+        自动化验证/无人值守场景必须关掉 GUI：探针是 console=False 打包的，
+        每次启动无用户信息就会弹「资产登记」tkinter 窗口并抢焦点，
+        批量跑用例时会反复弹窗把桌面占满（2026-12-16 实际发生过，用户被迫强制关机）。
+        关闭方式（任一即可）：
+          - 环境变量 XDR_NO_GUI=1
+          - config.yaml: user_info.skip_gui: true
+        """
+        if str(os.environ.get('XDR_NO_GUI', '')).strip() in ('1', 'true', 'True', 'yes'):
+            return True
+        try:
+            from agent.core.config import get_bool
+            return get_bool('user_info.skip_gui')
+        except Exception:
+            return False
 
     def _launch_gui_async(self):
         def _run():

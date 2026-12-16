@@ -28,6 +28,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -316,6 +317,43 @@ public class UpgradeService {
                 .last("LIMIT 1"));
     }
 
+    /**
+     * Agent 拉取待办升级任务：任务 + 升级包元数据（含校验值与下载地址）。
+     * 下载走网关透传的接口，Agent 不依赖管理端登录态。
+     */
+    public Map<String, Object> getPendingUpgradeDetail(String agentId) {
+        if (!StringUtils.hasText(agentId)) {
+            throw new BusinessException("缺少 agentId");
+        }
+        UpgradeTask task = getPendingUpgrade(agentId);
+        if (task == null) {
+            return null;
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("id", task.getId());
+        data.put("agentId", task.getAgentId());
+        data.put("packageId", task.getPackageId());
+        data.put("status", task.getStatus());
+        data.put("progress", task.getProgress());
+        data.put("createdAt", task.getCreatedAt());
+
+        UpgradePackage pkg = packageMapper.selectById(task.getPackageId());
+        if (pkg != null) {
+            Map<String, Object> p = new LinkedHashMap<>();
+            p.put("id", pkg.getId());
+            p.put("version", pkg.getVersion());
+            p.put("platform", pkg.getPlatform());
+            p.put("arch", pkg.getArch());
+            p.put("fileName", pkg.getFileName());
+            p.put("fileSize", pkg.getFileSize());
+            p.put("checksum", pkg.getChecksum());
+            p.put("releaseNotes", pkg.getReleaseNotes());
+            p.put("downloadUrl", "/api/v1/upgrades/packages/" + pkg.getId() + "/download");
+            data.put("package", p);
+        }
+        return data;
+    }
+
     /** 任务列表，供管理端实时流展示 */
     public List<UpgradeTask> listTasks(String status, int limit) {
         int safeLimit = Math.max(1, Math.min(limit, 200));
@@ -328,16 +366,32 @@ public class UpgradeService {
     }
 
     public void updateTaskStatus(String agentId, String status, String error, Integer progress) {
+        if (!StringUtils.hasText(agentId) || !StringUtils.hasText(status)) {
+            throw new BusinessException("agentId 与 status 不能为空");
+        }
+        // Agent 只能推进任务状态，不允许把它改回 PENDING 或乱填
+        if (!Set.of("DOWNLOADING", "INSTALLING", "SUCCESS", "FAILED").contains(status)) {
+            throw new BusinessException("非法任务状态: " + status);
+        }
         UpgradeTask task = taskMapper.selectOne(new LambdaQueryWrapper<UpgradeTask>()
                 .eq(UpgradeTask::getAgentId, agentId)
                 .in(UpgradeTask::getStatus, "PENDING", "DOWNLOADING", "INSTALLING")
                 .last("LIMIT 1"));
-        if (task != null) {
-            task.setStatus(status);
-            task.setErrorMessage(error);
-            task.setProgress(progress);
-            taskMapper.updateById(task);
+        if (task == null) {
+            // 任务已终态（如重复回传），幂等忽略
+            return;
         }
+        task.setStatus(status);
+        task.setErrorMessage(error);
+        // 终态默认进度 100；中间态未传进度时保持不变
+        if ("SUCCESS".equals(status)) {
+            task.setProgress(100);
+        } else if (progress != null) {
+            task.setProgress(Math.max(0, Math.min(100, progress)));
+        }
+        taskMapper.updateById(task);
+        log.info("升级任务状态更新: agent={} task={} status={} progress={} error={}",
+                agentId, task.getId(), status, task.getProgress(), error);
     }
 
     private UpgradePackage requirePackage(String id) {

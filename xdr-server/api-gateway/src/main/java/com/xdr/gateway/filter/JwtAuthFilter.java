@@ -170,12 +170,17 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
                     || antPathMatcher.match("/api/v1/events", path)
                     || antPathMatcher.match("/api/v1/assets/*/asset-user", path)
                     || antPathMatcher.match("/api/v1/baselines/snapshot/*/*", path)
-                    || antPathMatcher.match("/api/v1/compliance/results", path);
+                    || antPathMatcher.match("/api/v1/compliance/results", path)
+                    // 探针自升级：回传任务状态（agentId 由网关注入的 X-Agent-Id 确定）
+                    || antPathMatcher.match("/api/v1/upgrades/tasks/status", path);
         }
         if ("GET".equals(m)) {
             return antPathMatcher.match("/api/v1/policies/commands/pending/*", path)
                     || antPathMatcher.match("/api/v1/policies/effective/*", path)
-                    || antPathMatcher.match("/api/v1/baselines/active/*", path);
+                    || antPathMatcher.match("/api/v1/baselines/active/*", path)
+                    // 探针自升级：拉取待办任务与下载升级包
+                    || antPathMatcher.match("/api/v1/upgrades/tasks/pending/*", path)
+                    || antPathMatcher.match("/api/v1/upgrades/packages/*/download", path);
         }
         if ("PUT".equals(m)) {
             return antPathMatcher.match("/api/v1/policies/commands/*/status", path);
@@ -200,6 +205,10 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
         }
         // /api/v1/baselines/active/{agentId}
         if (antPathMatcher.match("/api/v1/baselines/active/*", path)) {
+            return agentId.equals(path.substring(path.lastIndexOf('/') + 1));
+        }
+        // /api/v1/upgrades/tasks/pending/{agentId}：只能拉自己的升级任务
+        if (antPathMatcher.match("/api/v1/upgrades/tasks/pending/*", path)) {
             return agentId.equals(path.substring(path.lastIndexOf('/') + 1));
         }
         // /api/v1/baselines/snapshot/{agentId}/{type}

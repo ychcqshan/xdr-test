@@ -31,6 +31,7 @@ type Agent struct {
 	forensic *ForensicCollector
 	policy   *PolicyManager
 	inc      *IncrementalTracker
+	upgrade  *UpgradeManager
 	startAt  time.Time
 
 	mu           sync.Mutex
@@ -149,6 +150,7 @@ func newAgent(cfg Config, logger *log.Logger) *Agent {
 		lastErrors:  map[string]string{},
 	}
 	a.policy = newPolicyManager(comm, audit, logger)
+	a.upgrade = newUpgradeManager(cfg, comm, logger)
 	return a
 }
 
@@ -233,6 +235,7 @@ func (a *Agent) Run(ctx context.Context) {
 	a.startLoop(ctx, "FLUSH", time.Duration(a.cfg.FlushInterval)*time.Second, 15*time.Second, a.runFlush)
 	a.startLoop(ctx, "POLICY", time.Duration(a.cfg.PolicyInterval)*time.Second, 0, a.runPolicy)
 	a.startLoop(ctx, "COMPLIANCE", time.Duration(a.cfg.ComplianceInterval)*time.Second, 20*time.Second, a.runCompliance)
+	a.startLoop(ctx, "UPGRADE", time.Duration(a.cfg.UpgradeInterval)*time.Second, 5*time.Second, a.runUpgrade)
 
 	<-ctx.Done()
 	// 给正在进行的发送/落盘留一点收尾时间
@@ -410,8 +413,18 @@ func (a *Agent) runHeartbeat(ctx context.Context) {
 		return
 	}
 	a.maybeReportUserInfo(ctx)
-	a.comm.SendHeartbeat(ctx, extra)
+	if a.comm.SendHeartbeat(ctx, extra) && a.upgrade != nil {
+		a.upgrade.ConfirmAfterHeartbeat(ctx)
+	}
 	a.markSuccess("HEARTBEAT")
+}
+
+// runUpgrade 轮询待办升级任务：下载 → SHA-256 校验 → --version 预检 → 原子替换并 exec 重启
+func (a *Agent) runUpgrade(ctx context.Context) {
+	if a.comm.GetAgentID() == "" || a.upgrade == nil {
+		return
+	}
+	a.upgrade.Poll(ctx)
 }
 
 // maybeReportUserInfo 把 config.yaml 里 user_info 段的终端登记信息上报一次（幂等覆盖），

@@ -24,7 +24,7 @@ logger = logging.getLogger('xdr-agent')
 # 补传缓存会随进程退出一起消失。
 DB_PATH = os.path.join(get_base_path(), 'cache.db')
 
-AGENT_VERSION = '2.4.0'
+AGENT_VERSION = '2.5.0'
 AUTH_RETRY_INTERVAL = 60  # 401 重注册最小间隔（秒）
 FLUSH_BATCH_SIZE = 100    # 单轮补传上限，避免长时间占用网络
 
@@ -415,6 +415,61 @@ class CommManager:
             return resp.status_code == 200
         except Exception as e:
             logger.error(f"反馈指令状态失败: {e}")
+            return False
+
+    def get_pending_upgrade(self) -> Optional[dict]:
+        """拉取待执行的远程升级任务（含升级包元数据）；无任务返回 None"""
+        agent_id = get_agent_id()
+        if not agent_id:
+            return None
+        try:
+            resp = self._request('GET', f"/api/v1/upgrades/tasks/pending/{agent_id}")
+            if resp.status_code != 200:
+                if resp.status_code not in (403, 404):
+                    logger.warning(f"拉取升级任务失败: HTTP {resp.status_code}")
+                return None
+            body = resp.json()
+            if body.get('code') != 200:
+                return None
+            return body.get('data') or None
+        except Exception as e:
+            logger.debug(f"拉取升级任务异常: {e}")
+            return None
+
+    def report_upgrade_status(self, status: str, progress: int = None, error: str = None) -> bool:
+        """回传升级任务状态（身份由网关注入的 X-Agent-Id 决定）"""
+        params = {'status': status}
+        if progress is not None:
+            params['progress'] = int(progress)
+        if error:
+            params['error'] = str(error)[:500]
+        try:
+            resp = self._request('POST', '/api/v1/upgrades/tasks/status', params=params)
+            if resp.status_code == 200:
+                return True
+            logger.warning(f"回传升级状态 {status} 失败: HTTP {resp.status_code}")
+            return False
+        except Exception as e:
+            logger.warning(f"回传升级状态 {status} 异常: {e}")
+            return False
+
+    def download_to_file(self, endpoint: str, dest_path: str, timeout: int = 300) -> bool:
+        """流式下载到本地文件（自动附带令牌，401 重注册后重试一次）"""
+        try:
+            resp = self._request('GET', endpoint, stream=True, timeout=timeout)
+            try:
+                if resp.status_code != 200:
+                    logger.warning(f"下载 {endpoint} 失败: HTTP {resp.status_code}")
+                    return False
+                with open(dest_path, 'wb') as f:
+                    for chunk in resp.iter_content(chunk_size=65536):
+                        if chunk:
+                            f.write(chunk)
+                return True
+            finally:
+                resp.close()
+        except Exception as e:
+            logger.warning(f"下载 {endpoint} 异常: {e}")
             return False
 
     def _cache_event(self, endpoint: str, payload: str):

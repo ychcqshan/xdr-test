@@ -2,6 +2,75 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.15.0（2026-12-16）终端探针远程自升级（服务端下发 → 端侧替换重启 → 状态回传）
+
+补上从 v2.13 起一直空着的探针远程升级链路。此前服务端能建升级任务、能传升级包，但没有端侧执行器，
+任务永远停在 PENDING；本轮把「下发 → 下载校验 → 替换 → 重启确认 → 失败回滚」整条链路打通，
+Windows（Python 2.5.0）与 Linux/麒麟（Go 3.1.0）双端实现。线上尚未部署，本轮仅本地验证。
+
+**一、服务端：任务下发接口补齐**
+
+- `UpgradeService.getPendingUpgrade(agentId)`：按 agentId 取待办任务，并附带升级包详情
+  （platform / arch / version / fileName / fileSize / checksum / downloadPath），探针一次拿全，少一次往返。
+- `UpgradeController`：`GET /tasks/pending/{agentId}` 返回任务详情；`POST /tasks/status` 支持
+  agentId 参数化（同时兼容请求头），状态机 PENDING → DOWNLOADING → INSTALLING → SUCCESS/FAILED；
+  `GET /packages/{id}/download` 返回 `Resource` + `Content-Disposition`，支持断点与大包流式下载。
+- 网关 `JwtAuthFilter`：AGENT 令牌白名单新增上述三个接口，并补
+  `/tasks/pending/{agentId}` 的 agentId 与令牌归属一致性校验（防越权拉别人的任务）。
+
+**二、Windows 探针（Python 2.5.0）**
+
+- 新增 `agent/upgrade/updater.py`：`pending.json` 落盘任务（崩溃后可续）、SHA-256 必须存在且校验通过、
+  安装前跑新 exe `--version` 预检（拦 Win7 误推 Py3.12 包，并核对版本号）、备份 → 替换 → 重启 →
+  心跳成功才回传 SUCCESS。`main.py` 注册后调度轮询 job，心跳回写版本供服务端比对。
+- 替换脚本（`apply_update.bat`）经本地真实 exe 反复实测，修掉 5 个会让升级「静默失败」的坑：
+  1. **正斜杠路径**：`os.path.join` 产出的 `E:/a/b.exe` 被 cmd 的 `copy` 当命令行选项解析，
+     结果是「已复制 0 个文件」而替换从未发生 → 统一用 `_bat_path()` 转反斜杠。
+  2. **`DETACHED_PROCESS` 起 cmd**：cmd 没有控制台，脚本里的 `ping/tasklist/findstr`
+     无法初始化 stdio，批处理写完第一行就静默死掉 → 改 `CREATE_NO_WINDOW`（隐藏控制台、不弹窗）。
+  3. **`find` 判活恒真**：查不到进程时 `tasklist` 输出本地化提示「信息: 没有运行的任务匹配指定标准。」，
+     其中含 `exe`，`find /I "xxx.exe"` 会命中 → 永远判「还活着」，等待循环空转到超时；
+     改用「空格+数字+空格」边界匹配 PID 列。
+  4. **`%VAR%` 在 goto 循环里不更新**：解析期一次性替换，`echo %PID1%` 直接打印字面 `PID1`，
+     判定与重试计数全错 → 全程 `setlocal enabledelayedexpansion` + `!VAR!`；
+     另修 `%RETRY%>>` 被吃成句柄重定向（`1>>`）的问题。
+  5. **靠 `tasklist` 按镜像名判断「新进程起来了」**：同机其他目录的同名探针会命中，
+     新进程根本没起也判成功 → 改为启动凭证 `--boot-marker`，新进程拿到单实例锁后才写，
+     凭证出现才算真正启动（放在锁后，避免「因已有实例而立即退出」被误判成功）。
+- 等待旧进程退出时同时覆盖 PyInstaller onefile 的「引导父进程 + Python 子进程」（`_self_pids`
+  按 exe 路径精确枚举），只等一个会因另一进程仍持有句柄而 copy 失败；copy 失败重试 8 次，
+  绝不在替换失败时 `start` 旧 exe（否则旧版同样写启动凭证，把失败伪装成成功）。
+- 失败回滚：连续 3 次拿不到启动凭证 → 回滚 `.bak` 并拉起旧版本，回传 FAILED 附原因；
+  心跳已成功但状态回传失败时保留标记，下一轮 `poll` 重试（此前 `phase=confirm` 会永久卡住标记）。
+- 验证：新增 `scripts/upgrade_apply_verify.py`，用真实 exe 跑两条用例全过 ——
+  正常升级 16s 完成（旧进程退出 → 备份 → 首轮替换成功 → 新进程写凭证 `2.5.0|13588`）；
+  坏包（假 PE）53s 触发 3 次重试后回滚并成功拉起旧版本。
+
+**三、Linux / 麒麟探针（Go 3.1.0）**
+
+- 新增 `upgrade.go`：`archive/zip` 解包并按 `runtime.GOARCH` 选二进制
+  （`xdr-agent-linux-amd64|arm64|loong64`）、平台/架构兼容校验、SHA-256 校验、
+  `upgradeState` JSON 记录（TaskID/TargetVersion/FromVersion/StartedAt）、备份回滚。
+- 用 `syscall.Exec` 原地替换重启：PID 不变、systemd 归属不变，不存在「新进程没起来」的判定问题；
+  `agent.lock` 为 CLOEXEC，新进程会重新加锁。
+- `comm.go` 新增 `GetUpgradeTask` / `DownloadPackage` / `ReportUpgradeStatus`，
+  心跳透传升级状态字段；`config.go` 增 `upgrade.check_interval`（默认 3600s）。
+- 验证：`go vet` 通过；amd64/arm64/loong64 三架构编译通过；新增单测
+  `TestSelectZipEntryByArch`（含三架构 zip，断言按当前 GOARCH 命中）、
+  `TestUpgradeCompatibilityAndState`（平台不匹配拒绝、状态写读清）。
+
+**四、管理端**
+
+- 升级包上传的平台下拉补 `linux` / `win7`（原仅 windows/kylin/uos/euler），
+  Linux 包按架构分发时能正确标注。
+
+**五、无人值守弹窗开关（测试事故修复）**
+
+- 新增 `user_info.skip_gui`（配置项）与 `XDR_NO_GUI=1`（环境变量）：缺少用户信息时不再弹
+  「资产登记」tkinter 窗口。此前探针是 `console=False` 打包，任何没有用户信息的环境启动都会弹窗
+  并抢焦点，批量自动化验证时会反复弹窗占满桌面（本轮验证实际发生，只能强制关机）。
+  默认 `false` 保持原有交互行为，仅无人值守/自动化场景需置 `true`。
+
 ## v2.14.0（2026-12-15）终端 Agent 健壮性加固 + Linux/银河麒麟 Go 探针
 
 按 `docs/agent_robustness_review_20261215.md` 第 1 批止血 + 第 2 批 Linux/麒麟可交付推进。

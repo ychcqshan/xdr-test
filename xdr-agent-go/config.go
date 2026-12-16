@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const AgentVersion = "3.0.0"
+const AgentVersion = "3.1.0"
 
 // Config 是 Go 探针的配置，字段与 Python 探针的 config.yaml 保持同名同义，
 // 便于运维沿用同一份配置模板。解析器只实现标量与两级缩进（无列表），
@@ -27,6 +27,8 @@ type Config struct {
 	FlushInterval   int
 	PolicyInterval  int
 	ComplianceInterval int
+	UpgradeEnabled  bool
+	UpgradeInterval int
 	Timeout         int
 	RetryTimes      int
 	RetryDelay      int
@@ -58,6 +60,8 @@ func defaultConfig(base string) Config {
 		FlushInterval:      60,
 		PolicyInterval:     600,
 		ComplianceInterval: 21600,
+		UpgradeEnabled:     true,
+		UpgradeInterval:    60,
 		Timeout:            15,
 		RetryTimes:         3,
 		RetryDelay:         5,
@@ -174,6 +178,11 @@ func loadConfig(path string) (Config, error) {
 	cfg.Compress = getBool("comm.compress", true)
 	cfg.PolicyInterval = getInt("policy.sync_interval", cfg.PolicyInterval)
 	cfg.ComplianceInterval = getInt("compliance.interval", cfg.ComplianceInterval)
+	cfg.UpgradeEnabled = getBool("upgrade.enabled", true)
+	cfg.UpgradeInterval = getInt("upgrade.interval", cfg.UpgradeInterval)
+	if cfg.UpgradeInterval < 30 {
+		cfg.UpgradeInterval = 30
+	}
 
 	cfg.AgentBind = get("user_info.unit_level1")
 	cfg.UnitLevel1 = get("user_info.unit_level1")

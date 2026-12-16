@@ -262,7 +262,7 @@ func (c *Comm) SendEvent(ctx context.Context, eventType string, eventData any, p
 	_ = c.postWithRetry(ctx, "/api/v1/events", body, true)
 }
 
-func (c *Comm) SendHeartbeat(ctx context.Context, extra map[string]any) {
+func (c *Comm) SendHeartbeat(ctx context.Context, extra map[string]any) bool {
 	info := getOSInfo()
 	ip, mac := primaryIPAndMAC()
 	data := map[string]any{
@@ -283,7 +283,7 @@ func (c *Comm) SendHeartbeat(ctx context.Context, extra map[string]any) {
 	}
 	body, _ := json.Marshal(data)
 	// 心跳不缓存，不重试太多次；失败下个周期会再来
-	_ = c.postWithRetry(ctx, "/api/v1/heartbeat", body, false)
+	return c.postWithRetry(ctx, "/api/v1/heartbeat", body, false) == nil
 }
 
 func (c *Comm) FlushQueue(ctx context.Context) {

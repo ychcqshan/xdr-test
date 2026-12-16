@@ -199,6 +199,9 @@ DEFAULTS = {
     'compliance.enabled': True,
     'compliance.interval': 21600,
     'compliance.standard_id': '',
+    # 远程升级：轮询待办任务间隔（秒）。升级包必须通过 SHA-256 与 --version 预检才会安装
+    'upgrade.enabled': True,
+    'upgrade.poll_interval': 60,
 }
 
 
