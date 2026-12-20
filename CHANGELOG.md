@@ -303,8 +303,57 @@
    **这一步的教训**：单测覆盖不到 ORM 的占位符语义，等价实现也覆盖不到。
    v2.16.1 的接口级验证本应更早做，本地 Docker 未运行把这类缺陷一直推迟到了线上验证阶段。
 
-**四、超时补齐（防级联雪崩）**
+7. **分发包与源码不同批：Linux 侧的安全加固一度等于没上线**
 
+   上线后核查 Linux/麒麟探针时发现：`xdr-agent-go/` 源码 `AgentVersion = 3.1.1`
+   （含本轮的注册凭证 `X-Enroll-Secret`、TLS `MinVersion`、`ca_bundle`），
+   但 `dist/xdr-agent-linux.zip` 与线上 `/root/xdr/agent/xdr-agent-linux.zip`
+   都是 **12-16** 打的 **3.1.0** 包，上述三项**一个都不在里面**。
+
+   后果的隐蔽性在于：下载页有包、能下载、能安装、`--version` 有输出，
+   页面上完全看不出问题。而实际装到终端上的是不含凭证与 TLS 校验的旧版——
+   因为服务端按方案 A 放行未认证注册，所以"看起来一切正常"；
+   一旦按计划启用 `XDR_ENROLL_SECRET` 校验，这批终端会全部注册失败。
+
+   根因是**打包靠手工**：`build_release.py` 只覆盖 Windows（且只打包现成 exe 不编译），
+   Go 侧的 zip 一直是手工 `zip` 出来的，改代码后没有人重打。
+
+   修复：新增 `xdr-agent-go/build_release.py`，一条命令完成
+   交叉编译（三架构、`CGO_ENABLED=0`、`-trimpath`）→ 打包 → 校验。
+   校验不看 mtime、也不在二进制里搜版本字符串，而是三道硬证据：
+
+   - **哈希等价**：包内二进制 sha256 必须等于本次构建产物；
+   - **容器内实跑 `--version`**：取权威版本号，必须等于源码 `AgentVersion`；
+   - **容器内真实解包**：解出来的 `install.sh` 与二进制必须可执行。
+
+   第三道不是多余的。打包过程中踩到两个只在"解包后"才暴露的坑：
+
+   - Python `zipfile` 默认 `external_attr=0` → 解出来全是 0644，
+     `install.sh` 不可执行，终端上表现为 `Permission denied`；
+   - 更隐蔽的是 **`create_system` 必须置 3（UNIX）**。Windows 上默认写 0（MS-DOS），
+     此时 `unzip` 会**忽略** `external_attr` 里的权限位、一律按 0644 解出。
+     而 `unzip -l` 显示 mode 是 0755，看起来完全正确——实测就是在这一步被误导过一次
+     （zip 内列表显示 0755，解出来是 0644，`--version` 直接 Permission denied）。
+     历史包由 Linux 的 `zip` 命令生成，所以从未遇到过。
+
+   **一个反面教训**：第一版校验脚本用"在二进制里搜 `3.1.1`"判断版本，结果旧包
+   **误报通过**——Go 优化后 `3.1.1` 会以纯文本散落在 `.rodata` 里的编译器生成函数名
+   （`syscall.init.OnceFunc.func3.1.1`、`json.encOpts)].func3.1.1`，实测命中 5 次全是巧合）。
+   一个会误报"通过"的校验比没有校验更危险，因此改为容器内实际执行取版本。
+
+   线上已替换并验证：新包 md5 `8a10b16d99fb194b6bfa5df0b1055860`（8,423,213 B），
+   原包 `53fcef3c…` 备份至 `/root/xdr/backups/agent-3.1.0-20261220-114217/`。
+   走网关真实下载链路复核：`Content-Length 8423213`、下载 md5 与磁盘一致、
+   解包权限 0755/0644/0600 且 `create_system=3`、`--version` 输出
+   `xdr-agent-go 3.1.1 (linux/amd64)`、三项安全特征均在包内。
+
+   **Windows 侧存在同一问题，尚未处理**：`comm_manager.py`（AGENT_VERSION 2.5.1）
+   与 `config.py` 均为 12-19 修改，但 `dist/`、`dist-win7/` 的 exe 与线上两个 zip
+   都是 12-16 的 2.5.0 构建，`X-Enroll-Secret` / `verify_tls` / `ca_bundle`
+   在 exe 内均搜不到。即 **Windows 终端同样拿不到本轮的安全加固**，
+   需 `stop-backend` 后重新 PyInstaller 打包并上传（见"十、遗留"）。
+
+**四、超时补齐（防级联雪崩）**
 asset / baseline / threat 三个服务的 `RestTemplateConfig` 都是裸 `new RestTemplate()`，
 连接与读**都没有上限**。下游 GC 停顿或容器假死时，调用线程会一直挂着，
 线程池很快占满，一个下游故障被放大成全链路不可用。
@@ -346,11 +395,19 @@ asset / baseline / threat 三个服务的 `RestTemplateConfig` 都是裸 `new Re
 
 **七、遗留**
 
+- **Windows 探针包仍是 12-16 的 2.5.0 构建**（源码已到 2.5.1，含本轮凭证与 TLS 改动）。
+  `dist/`、`dist-win7/` 的 exe 与线上两个 zip 均未重打，
+  `X-Enroll-Secret` / `verify_tls` / `ca_bundle` 在 exe 内搜不到。
+  需按 `xdr-agent/build_release.py` 重编 + 重打 + 上传。
+  **Linux 侧已修复**（Go 3.1.1 已重建并替换上线，见第六章第 7 条）。
 - 存量探针（2.3.x/2.4.x）无 `enroll_secret`，服务端启用校验后**会注册失败**。
   这是有意为之的 fail-closed，但也意味着**必须先分发新探针包再启用校验**，
   顺序反了会让所有存量终端掉线。部署步骤里按此顺序编排。
 - 共享密钥模型的残留风险见第一段，需终端分发流程才能彻底解决。
-- 仍无终端证书双向认证（mTLS）：当前是单向 TLS + 共享密钥，防窃听但不防伪造客户端。
+- 仍无终端证书双向认证（mTLS）：当前是单向 TLS + 共享密钥，防窃听但不伪造客户端。
+- Linux/麒麟探针**从未在真实麒麟或龙芯机器上运行过**，仅有 alpine 容器 e2e。
+  arm64/loong64 能交叉编译出静态 ELF，但 `AF_PACKET` 抓包、`/proc/net/tcp` inode 反查、
+  auditd 规则加载在麒麟内核上的行为未经验证。
 
 ## v2.15.0（2026-12-16）终端探针远程自升级（服务端下发 → 端侧替换重启 → 状态回传）
 
