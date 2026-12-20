@@ -16,11 +16,47 @@ import argparse
 import os
 import re
 import shutil
+import subprocess
 import sys
 import zipfile
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PKG_DIR = os.path.join(BASE_DIR, 'packaging')
+
+
+def source_agent_version():
+    """从 comm_manager.py 读 AGENT_VERSION，作为 exe 的期望版本。"""
+    path = os.path.join(BASE_DIR, 'agent', 'comm', 'comm_manager.py')
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            m = re.match(r"\s*AGENT_VERSION\s*=\s*['\"]([^'\"]+)['\"]", line)
+            if m:
+                return m.group(1)
+    raise SystemExit('无法从 comm_manager.py 解析 AGENT_VERSION')
+
+
+def probe_exe_version(exe_path, timeout=90):
+    """
+    执行 exe 的 --version 取权威版本号（输出形如 "xdr-agent-win 2.5.1"）。
+
+    为什么不在 exe 里 grep 版本字符串或特性关键字：
+    PyInstaller 会把 Python 模块压进 PYZ 归档（zlib），明文根本不在二进制里。
+    实测新版 exe `grep X-Enroll-Secret` 是 MISSING，但 PYZ 解出来明明有 ——
+    用 grep 判断"新代码有没有打进去"会给出**假阴性**，
+    和 Linux 侧"搜版本串给出假阳性"是同一类错误：拿二进制字节当真相。
+    唯一可靠的方式是让程序自己报版本。
+    """
+    try:
+        r = subprocess.run([exe_path, '--version'], capture_output=True,
+                           text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, '--version 超时'
+    out = ((r.stdout or '') + (r.stderr or '')).strip()
+    m = re.search(r'\b(\d+\.\d+\.\d+)\b', out)
+    if not m:
+        return None, f'无法解析版本: {out[:200]}'
+    return m.group(1), out.splitlines()[0] if out else ''
+
 
 # 两条产线：Win10 版用 Python 3.12，Win7 版用 Python 3.8（详见 README-win7.txt 与 spec 注释）
 VARIANTS = {
@@ -101,6 +137,20 @@ def main():
         print('    Win7 : set XDR_TARGET=win7 && E:\\py38\\python.exe -m PyInstaller '
               'xdr-agent-win.spec --distpath dist-win7 --workpath build-win7')
         return 1
+
+    # 打之前先确认 exe 与源码同批，否则打出来的是旧代码（v2.16.1 踩过：
+    # Linux 侧包停在 3.1.0，Windows 侧停在 2.5.0，页面上完全看不出来）
+    src_ver = source_agent_version()
+    exe_ver, exe_line = probe_exe_version(exe_path)
+    print('[i] 源码 AGENT_VERSION = %s' % src_ver)
+    if exe_ver is None:
+        print('[!] 无法探测 exe 版本（%s），跳过一致性检查' % exe_line)
+    elif exe_ver != src_ver:
+        print('[-] exe 版本 %s ≠ 源码 %s —— 请先重新 PyInstaller 打包再分发' % (exe_ver, src_ver))
+        print('    当前 exe: %s' % exe_path)
+        return 2
+    else:
+        print('[+] exe 版本 %s 与源码一致（%s）' % (exe_ver, exe_line))
 
     for name, src, _ in extra_files:
         if not os.path.exists(os.path.join(PKG_DIR, src)):

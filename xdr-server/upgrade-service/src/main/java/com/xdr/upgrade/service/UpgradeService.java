@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -87,15 +88,35 @@ public class UpgradeService {
     /**
      * 平台 → 分发包文件名。Win7 是独立产物（Python 3.8 内嵌运行时、不含 scapy），
      * 不能和 Win10 版混用：3.12 的运行时在 Win7 上加载不起来。
+     *
+     * <p>国产化发行版（kylin / uos / euler / 中标麒麟等）共用同一个 Linux 包：
+     * Go 探针是零依赖静态 ELF，按架构分发（amd64/arm64/loong64），
+     * 与发行版无关——麒麟 V10、统信 UOS、openEuler 装的是同一个 zip。
+     * 因此这里做别名归一，而不是要求运维记住"麒麟必须选 linux"。
+     *
+     * <p>此前只认 linux/win7/windows，导致：
+     * <ul>
+     *   <li>升级包上传时前端下拉可选 kylin/uos/euler，</li>
+     *   <li>但按任务下发（{@code t.platform()}）走到这里就抛"不支持的平台"，</li>
+     *   <li>麒麟用户从接口层面根本拿不到包——下载页只暴露 linux 才没暴露此问题。</li>
+     * </ul>
      */
     public String agentFileName(String platform) {
-        if ("linux".equalsIgnoreCase(platform)) {
+        if (platform == null) {
+            throw new BusinessException("不支持的平台: null");
+        }
+        String p = platform.trim().toLowerCase(Locale.ROOT);
+        // 国产化 Linux 发行版 → 统一走 Linux Go 包
+        if (p.equals("linux") || p.equals("kylin") || p.equals("uos")
+                || p.equals("euler") || p.equals("openeuler")
+                || p.equals("uniontech") || p.equals("deepin")
+                || p.equals("neokylin") || p.equals("ky")) {
             return "xdr-agent-linux.zip";
         }
-        if ("win7".equalsIgnoreCase(platform) || "windows7".equalsIgnoreCase(platform)) {
+        if (p.equals("win7") || p.equals("windows7")) {
             return "xdr-agent-win7.zip";
         }
-        if ("windows".equalsIgnoreCase(platform) || "win".equalsIgnoreCase(platform)) {
+        if (p.equals("windows") || p.equals("win")) {
             return "xdr-agent-win.zip";
         }
         throw new BusinessException("不支持的平台: " + platform);

@@ -347,11 +347,35 @@
    解包权限 0755/0644/0600 且 `create_system=3`、`--version` 输出
    `xdr-agent-go 3.1.1 (linux/amd64)`、三项安全特征均在包内。
 
-   **Windows 侧存在同一问题，尚未处理**：`comm_manager.py`（AGENT_VERSION 2.5.1）
+   **Windows 侧存在同一问题**：`comm_manager.py`（AGENT_VERSION 2.5.1）
    与 `config.py` 均为 12-19 修改，但 `dist/`、`dist-win7/` 的 exe 与线上两个 zip
-   都是 12-16 的 2.5.0 构建，`X-Enroll-Secret` / `verify_tls` / `ca_bundle`
-   在 exe 内均搜不到。即 **Windows 终端同样拿不到本轮的安全加固**，
-   需 `stop-backend` 后重新 PyInstaller 打包并上传（见"十、遗留"）。
+   都是 12-16 的 2.5.0 构建。已于第六章第 8 条一并修复。
+
+8. **Windows 探针包同批重建 + 国产化平台名无法下载探针**
+
+   Windows 两条产线均重编（源码 2.5.1）：
+   win10 `26,223,667 B` md5 `0aa4e0c3…`、win7 `17,534,265 B` md5 `b0cc80e7…`，
+   原包备份 `/root/xdr/backups/agent-win-2.5.0-20261220-222830/`。
+   包内 `config.yaml` 已含 `enroll_secret` / `verify_tls` / `ca_bundle` 三个新键，
+   `agent_id` 清空未带出本机身份。
+
+   **验证方法本身踩了一个坑，值得记下来**：新版 exe `grep X-Enroll-Secret` 是 **MISSING**，
+   一度以为又打错了包。实际是 PyInstaller 把 Python 模块 zlib 压进 PYZ 归档，
+   明文根本不在二进制里——用 `CArchiveReader` + `ZlibArchiveReader` 解开后，
+   四个特性字符串与版本 `2.5.1` 全在。
+   **grep 二进制会给出假阴性，这和第 7 条「搜版本串给出假阳性」是同一个错误的两个方向：
+   拿字节当真相。** 因此给 `xdr-agent/build_release.py` 加了前置校验：
+   打包前执行 exe `--version` 与源码 `AGENT_VERSION` 比对，不一致直接拒绝打包（exit 2）。
+
+   **同时修掉一个让"麒麟版本"实际不可交付的缺陷**：
+   `UpgradeService.agentFileName` 只认 `linux/win7/windows`，
+   `GET /upgrades/agent/kylin/ticket` 直接返回 `{"code":400,"message":"不支持的平台: kylin"}`。
+   下载页只暴露 `linux` 所以页面看不出问题，但升级包上传下拉框有 `kylin`/`uos`/`euler`，
+   按任务下发（`t.platform()`）必然踩到。
+   改为别名归一：`linux|kylin|uos|euler|openeuler|uniontech|deepin|neokylin|ky`
+   统一映射到 `xdr-agent-linux.zip`——Go 探针是零依赖静态 ELF，按架构分发，
+   与发行版无关，麒麟 V10 / 统信 UOS / openEuler 装的是同一个包。
+   已验证 8 个合法平台名全部 200，非法名 `bogus` 仍正确返回 400。
 
 **四、超时补齐（防级联雪崩）**
 asset / baseline / threat 三个服务的 `RestTemplateConfig` 都是裸 `new RestTemplate()`，
@@ -395,11 +419,9 @@ asset / baseline / threat 三个服务的 `RestTemplateConfig` 都是裸 `new Re
 
 **七、遗留**
 
-- **Windows 探针包仍是 12-16 的 2.5.0 构建**（源码已到 2.5.1，含本轮凭证与 TLS 改动）。
-  `dist/`、`dist-win7/` 的 exe 与线上两个 zip 均未重打，
-  `X-Enroll-Secret` / `verify_tls` / `ca_bundle` 在 exe 内搜不到。
-  需按 `xdr-agent/build_release.py` 重编 + 重打 + 上传。
-  **Linux 侧已修复**（Go 3.1.1 已重建并替换上线，见第六章第 7 条）。
+- **三端探针包均已重建并替换上线**（Linux Go 3.1.1 / Win10 Python 2.5.1 / Win7 Python 2.5.1），
+  此前全部停留在 12-16 的旧构建，导致本轮凭证与 TLS 加固在端侧等于没上线。
+  详见第六章第 7、8 条。
 - 存量探针（2.3.x/2.4.x）无 `enroll_secret`，服务端启用校验后**会注册失败**。
   这是有意为之的 fail-closed，但也意味着**必须先分发新探针包再启用校验**，
   顺序反了会让所有存量终端掉线。部署步骤里按此顺序编排。
