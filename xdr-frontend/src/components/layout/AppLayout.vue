@@ -159,6 +159,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { isSessionValid, clearSession } from '@/router'
 import { 
   Menu as IconMenu, Platform, Warning, User, Monitor, SetUp, Search,
   Stamp, Upload, Memo, Checked, Bell, ArrowDown, Download, ChatDotRound
@@ -183,6 +184,12 @@ onMounted(() => {
   try {
     collapsed.value = localStorage.getItem(COLLAPSE_KEY) === '1'
   } catch { /* ignore */ }
+  // 守门兜底：路由守卫只在导航时触发一次，页面长时间停留时 token 可能已经过期。
+  // 这里在挂载后复核一次，过期就直接回登录页，避免"看起来已登录、点什么都报错"。
+  if (!isSessionValid()) {
+    clearSession()
+    router.replace({ path: '/login', query: { redirect: route.fullPath } })
+  }
 })
 
 const activeMenu = computed(() => route.path)

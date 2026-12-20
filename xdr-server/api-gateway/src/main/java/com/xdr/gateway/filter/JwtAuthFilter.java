@@ -20,6 +20,8 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import javax.crypto.SecretKey;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 
@@ -32,6 +34,10 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
     private static final String TOKEN_TYPE_AGENT = "AGENT";
     private static final String TOKEN_TYPE_REFRESH = "REFRESH";
     private static final String HEADER_AGENT_ID = "X-Agent-Id";
+
+    /** 组织层级头，网关注入前必须先清空，防止客户端伪造越权 */
+    private static final List<String> UNIT_HEADERS = List.of(
+            "X-User-Unit1", "X-User-Unit2", "X-User-Unit3", "X-User-Unit4", "X-User-Dept");
 
     /**
      * 黑名单查询的硬超时。
@@ -133,6 +139,11 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
                                     headers.remove("X-User-Name");
                                     headers.remove("X-User-Role");
                                     headers.remove(HEADER_AGENT_ID);
+                                    // 组织头同样必须先清，否则客户端可以直接自带
+                                    // X-User-Unit1 把可见范围放大到全集团
+                                    for (String h : UNIT_HEADERS) {
+                                        headers.remove(h);
+                                    }
 
                                     if (agentToken) {
                                         headers.set(HEADER_AGENT_ID, subject);
@@ -140,6 +151,18 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
                                         setIfPresent(headers, "X-User-Id", claims.get("userId", String.class));
                                         setIfPresent(headers, "X-User-Name", subject);
                                         setIfPresent(headers, "X-User-Role", claims.get("role", String.class));
+                                        // 组织层级：下游据此裁剪数据范围。
+                                        // 必须百分号编码：单位名是中文，而请求头只允许可见 ASCII，
+                                        // 原样写入 UTF-8 字节会被 Tomcat 按 ISO-8859-1 解成乱码，
+                                        // 下游比对必然失败 → 所有非管理员用户被裁成空。
+                                        // 编码表达式与 common 的 DataScopeHeaders.encode 完全一致；
+                                        // 网关是 WebFlux 应用，不能依赖 common（其带 spring-boot-starter-web，
+                                        // 会让网关因 MVC 在类路径上而启动失败），故此处复制这一行。
+                                        setIfPresent(headers, "X-User-Unit1", headSafe(claims.get("unit1", String.class)));
+                                        setIfPresent(headers, "X-User-Unit2", headSafe(claims.get("unit2", String.class)));
+                                        setIfPresent(headers, "X-User-Unit3", headSafe(claims.get("unit3", String.class)));
+                                        setIfPresent(headers, "X-User-Unit4", headSafe(claims.get("unit4", String.class)));
+                                        setIfPresent(headers, "X-User-Dept", headSafe(claims.get("dept", String.class)));
                                     }
                                 })
                                 .build();
@@ -225,6 +248,30 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
         if (value != null && !value.isBlank()) {
             headers.set(name, value);
         }
+    }
+
+    /**
+     * 把可能含非 ASCII 的值转成可安全写入请求头的形式。
+     *
+     * <p>纯 ASCII 原样返回，其余做 UTF-8 百分号编码。解码在下游
+     * {@code com.xdr.common.datascope.DataScopeHeaders.decode}。
+     * 两个实现必须保持一致，改动时同步修改——这是唯一一处刻意的重复，
+     * 原因见调用处的注释（网关不能依赖 common）。
+     */
+    private static String headSafe(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return raw;
+        }
+        boolean plain = true;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c < 0x20 || c > 0x7E || c == '%') {
+                plain = false;
+                break;
+            }
+        }
+        return plain ? raw
+                : URLEncoder.encode(raw, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     private Mono<Void> unauthorized(ServerWebExchange exchange) {

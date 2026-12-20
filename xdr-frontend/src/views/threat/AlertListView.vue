@@ -85,14 +85,25 @@
             </template>
           </el-table-column>
 
-          <el-table-column prop="agentId" label="受影响端点" width="180">
+          <el-table-column label="受影响终端" min-width="200">
             <template #default="{ row }">
-              <span class="text-primary-bold-sm">{{ row.hostname || row.agentId?.substring(0, 12) }}</span>
+              <div class="endpoint-cell">
+                <span class="endpoint-ip">{{ row.ipAddress || '—' }}</span>
+                <span class="endpoint-host">{{ row.hostname || shortAgentId(row.agentId) }}</span>
+              </div>
             </template>
           </el-table-column>
 
-          <el-table-column prop="unit" label="所属单位" width="140" show-overflow-tooltip />
-          <el-table-column prop="responsiblePerson" label="责任人" width="100" />
+          <el-table-column label="所属单位" min-width="160" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span>{{ unitPath(row) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="责任人" width="100">
+            <template #default="{ row }">
+              <span>{{ row.responsiblePerson || '未登记' }}</span>
+            </template>
+          </el-table-column>
 
           <el-table-column prop="createdAt" label="发现时间" width="180" />
 
@@ -442,9 +453,48 @@ function statusLabel(status: string) {
   const map: Record<string, string> = { NEW: '待处理', ACKNOWLEDGED: '分析中', RESOLVED: '已闭环', IGNORED: '已忽略' }
   return map[status] || status
 }
+
+/** 端点列只留短 ID，完整 agentId 放 tooltip */
+function shortAgentId(agentId?: string) {
+  if (!agentId) return '—'
+  return agentId.length > 16 ? agentId.slice(0, 16) + '…' : agentId
+}
+
+/**
+ * 组织全路径：一级 / 二级 / 三级 / 四级，去掉空段。
+ * 后端四列独立存储，任一级都可能为空（小单位只登记到一级），
+ * 直接拼会出现 "集团 /  / 财务部" 这种空档，必须过滤。
+ */
+function unitPath(row: any) {
+  const parts = [row.unitLevel1, row.unitLevel2, row.unitLevel3, row.unitLevel4]
+    .map((v: string) => (v || '').trim())
+    .filter(Boolean)
+  return parts.length ? parts.join(' / ') : '未登记'
+}
 </script>
 
 <style scoped>
+/* 受影响终端：IP 为主，主机名/短 ID 为辅 */
+.endpoint-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.3;
+}
+.endpoint-ip {
+  font-family: 'JetBrains Mono', 'Consolas', monospace;
+  font-size: 13px;
+  font-weight: 600;
+  color: #0F172A;
+}
+.endpoint-host {
+  font-size: 11px;
+  color: #94A3B8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .page-header-elite {
   padding: 32px;
 }

@@ -16,7 +16,8 @@ import requests
 
 from agent.core.config import (
     get_server_url, get_agent_id, get_agent_token, set_agent_token, set_agent_id,
-    get_int, get_bool, get_value, get_base_path,
+    get_int, get_bool, get_value, get_base_path, get_enroll_secret,
+    get_verify_tls, get_ca_bundle,
 )
 
 logger = logging.getLogger('xdr-agent')
@@ -24,7 +25,7 @@ logger = logging.getLogger('xdr-agent')
 # 补传缓存会随进程退出一起消失。
 DB_PATH = os.path.join(get_base_path(), 'cache.db')
 
-AGENT_VERSION = '2.5.0'
+AGENT_VERSION = '2.5.1'
 AUTH_RETRY_INTERVAL = 60  # 401 重注册最小间隔（秒）
 FLUSH_BATCH_SIZE = 100    # 单轮补传上限，避免长时间占用网络
 
@@ -76,16 +77,48 @@ class CommManager:
         self._auth_lock = threading.Lock()
         self._flush_lock = threading.Lock()
         self._last_register_attempt = 0.0
+
+        # 注册凭证与 TLS 校验策略。这两项决定"能不能注册成功"与"上报是否可被窃听"，
+        # 在启动时就解析一次，避免每条请求都读配置。
+        self._enroll_secret = get_enroll_secret()
+        self._verify_tls = get_verify_tls()
+        self._ca_bundle = get_ca_bundle()
+
         # 先创建主线程的 Session，早失败早暴露
         _ = self.session
         self._init_cache_db()
+        self._warn_transport()
 
+    def _warn_transport(self):
+        """启动时把传输层与注册凭证的状态一次性说清楚。
+
+        这两条是现场排障最容易卡住的地方：
+        - 明文 HTTP：凭证与全部上报内容（进程命令行、外联 IP）在网络上可读；
+        - 缺注册凭证：注册会被服务端拒绝，且日志只显示 HTTP 401，
+          现场很容易误判成"地址配错了"。
+        """
         if self.base_url.startswith('http://'):
-            logger.warning("当前使用明文 HTTP 传输 Agent 凭证，生产环境请配置 HTTPS")
+            logger.warning(
+                "当前使用明文 HTTP 传输 Agent 凭证与上报数据，攻击者可在链路上直接读取。"
+                "生产环境请将 agent.server_url 改为 https://")
+        elif not self._verify_tls:
+            logger.warning(
+                "已关闭 TLS 证书校验（agent.verify_tls=false）：链路可被中间人解密与篡改。"
+                "自签证书场景请改用 agent.ca_bundle 指向 CA 证书")
+        elif self._ca_bundle and not os.path.exists(self._ca_bundle):
+            logger.error(
+                f"配置的 CA 证书不存在: {self._ca_bundle}，将回落到系统信任库；"
+                f"若服务端为自签证书，注册与上报都会因证书校验失败而被拒绝")
+
+        if not self._enroll_secret:
+            logger.warning(
+                "本机未配置注册凭证（agent.enroll_secret / XDR_ENROLL_SECRET）。"
+                "服务端启用校验时注册会被拒绝（HTTP 401）——请先向运维确认服务端"
+                "XDR_ENROLL_SECRET 的取值，再写入配置或设置环境变量")
 
     @property
     def session(self) -> requests.Session:
-        """每个线程独立 Session（含各自连接池），headers/代理配置一致"""
+        """每个线程独立 Session（含各自连接池），headers/代理/TLS 配置一致"""
         sess = getattr(self._local, 'session', None)
         if sess is None:
             sess = requests.Session()
@@ -93,6 +126,11 @@ class CommManager:
             sess.trust_env = self._trust_env
             if self._proxies:
                 sess.proxies = dict(self._proxies)
+            # verify 是 requests 的会话级开关，落在 Session 上而不是逐次请求里：
+            # 项目里所有上报、轮询、下载都复用这些 Session，任何一处漏传 verify
+            # 都会变成"偶尔能校验、偶尔不校验"，比统一不校验更危险。
+            sess.verify = self._ca_bundle if (self._ca_bundle and os.path.exists(self._ca_bundle)) \
+                else self._verify_tls
             self._local.session = sess
         return sess
 
@@ -180,11 +218,27 @@ class CommManager:
             'agentVersion': AGENT_VERSION,
         }
         try:
+            headers = {}
+            if self._enroll_secret:
+                headers['X-Enroll-Secret'] = self._enroll_secret
             resp = self.session.post(
                 f"{self.base_url}/api/v1/auth/agent/register",
                 json=payload,
+                headers=headers,
                 timeout=self.timeout
             )
+            # 401/403 需要给出可操作的提示，而不是笼统的"注册失败"：
+            # 这是部署阶段最常见的阻塞点，日志含糊会直接导致现场反复试错。
+            if resp.status_code in (401, 403):
+                logger.error(
+                    f"注册被拒绝（HTTP {resp.status_code}）：注册凭证无效或缺失。"
+                    f"请核对 agent.enroll_secret 与服务端 XDR_ENROLL_SECRET 是否一致")
+                return None
+            if resp.status_code == 503:
+                logger.error(
+                    f"注册被拒绝（HTTP 503）：服务端未配置注册密钥。"
+                    f"请让运维在服务端设置环境变量 XDR_ENROLL_SECRET 后重启 auth-service")
+                return None
             resp.raise_for_status()
             body = resp.json()
             data = body.get('data') or {}

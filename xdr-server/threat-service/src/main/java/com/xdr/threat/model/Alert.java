@@ -30,4 +30,12 @@ public class Alert extends BaseEntity {
     private String unitLevel3;
     private String unitLevel4;
     private String responsiblePerson;
+
+    /**
+     * 受影响终端的 IP。
+     *
+     * 此前列表把 agent_id 当"受影响端点"展示，运维拿不到可定位的地址；
+     * 告警表本身没有 IP 字段，只能在生成告警时从资产快照回填。
+     */
+    private String ipAddress;
 }

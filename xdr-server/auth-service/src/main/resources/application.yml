@@ -25,6 +25,17 @@ mybatis-plus:
 jwt:
   secret: ${JWT_SECRET:Y3lYZHJQbGF0Zm9ybVNlY3JldEtleUZvckpXVFRva2VuR2VuZXJhdGlvbjIwMjY=}
 
+xdr:
+  agent:
+    # 探针注册凭证：注册接口必须免鉴权（探针首次运行没有令牌），
+    # 若不校验凭证，任何人提交一个 agentId 即可获得 30 天合法身份并向事件接口投毒。
+    # 生产部署必须设置环境变量 XDR_ENROLL_SECRET（建议 openssl rand -hex 24），
+    # 并与探针 config.yaml 的 agent.enroll_secret 保持一致。
+    # 留空且未显式放行时，注册会被一律拒绝（fail-closed），日志会提示如何修复。
+    enroll-secret: ${XDR_ENROLL_SECRET:}
+    # 仅在完全隔离的自测环境临时打开：允许无凭证注册，启动会打 WARN。
+    allow-unauthenticated-register: ${XDR_ALLOW_UNAUTH_REGISTER:false}
+
 logging:
   level:
     com.xdr: debug

@@ -45,7 +45,7 @@
 
       <div class="login-footer">
         <p>系统访问受限，仅限经授权的专业人员使用。</p>
-        <p class="account-hint">演示账号: admin / admin</p>
+        <p class="account-hint">账号由管理员在「用户管理」中分配</p>
       </div>
     </div>
   </div>
@@ -53,12 +53,13 @@
 
 <script setup lang="ts">
 import { ref, reactive } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { ElMessage, type FormInstance } from 'element-plus'
 import { User, Lock, Checked } from '@element-plus/icons-vue'
 
 const router = useRouter()
+const route = useRoute()
 const authStore = useAuthStore()
 const formRef = ref<FormInstance>()
 const loading = ref(false)
@@ -81,9 +82,14 @@ async function handleLogin() {
       type: 'success',
       duration: 2000
     })
-    router.push('/dashboard')
-  } catch {
-    ElMessage.error('身份验证失败：请检查凭据准确性')
+    // 被守卫拦下来的访问带上 redirect，登录后回原页，避免每次都掉到概览页
+    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+    router.push(redirect && redirect.startsWith('/') ? redirect : '/dashboard')
+  } catch (e: any) {
+    // 后端把"用户名或密码错误"和"账号被禁用"都走 401，
+    // 具体文案在响应体 message 里，优先透出真实原因，不要一律盖成"凭据不准确"
+    const msg = e?.response?.data?.message || e?.message || '身份验证失败，请检查凭据'
+    ElMessage.error(msg)
   } finally {
     loading.value = false
   }

@@ -74,12 +74,42 @@ public class JwtUtil {
         return parseToken(token).getSubject();
     }
 
+    /**
+     * 校验令牌可用。
+     *
+     * 注意：过期抛的是 ExpiredJwtException，它是 JwtException 的子类，所以捕获 JwtException
+     * 能覆盖；但历史实现只用它判断"是否过期"，没有区分"过期"与"伪造"，
+     * 导致 refresh 接口对任何解析失败的令牌都回同一条"RefreshToken已过期"，
+     * 前端拿到 401 后无法判断该重新登录还是重试。这里补一个显式的过期判定。
+     */
     public boolean isTokenValid(String token) {
         try {
             parseToken(token);
             return true;
-        } catch (JwtException e) {
+        } catch (JwtException | IllegalArgumentException e) {
             return false;
+        }
+    }
+
+    /** 令牌是否仅因过期而失效（用于给前端明确提示） */
+    public boolean isExpired(String token) {
+        try {
+            parseToken(token);
+            return false;
+        } catch (ExpiredJwtException e) {
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 读取 tokenType，找不到返回 null */
+    public String getTokenType(String token) {
+        try {
+            Object t = parseToken(token).get(CLAIM_TOKEN_TYPE);
+            return t == null ? null : String.valueOf(t);
+        } catch (Exception e) {
+            return null;
         }
     }
 }

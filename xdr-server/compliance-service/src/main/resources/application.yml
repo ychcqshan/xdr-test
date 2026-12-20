@@ -14,6 +14,11 @@ mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
 
+# 归属校验：本服务库内没有单位列，需回查 asset-service 获取终端归属
+xdr:
+  services:
+    asset-url: ${XDR_ASSET_URL:http://localhost:8002}
+
 logging:
   level:
     com.xdr.compliance: debug

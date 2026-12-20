@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +14,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +38,33 @@ func newComm(cfg Config, logger *log.Logger) *Comm {
 		MaxIdleConns:        16,
 		MaxIdleConnsPerHost: 8,
 		IdleConnTimeout:     60 * time.Second,
+	}
+	// TLS 配置必须落在 Transport 上，而不是逐次请求传：
+	// 上报、轮询、升级包下载、401 重注册走的是同一个 Transport，
+	// 只在某几处设置会出现"部分链路校验、部分不校验"，比统一不校验更难审计。
+	if cfg.CABundle != "" {
+		if pem, err := os.ReadFile(cfg.CABundle); err == nil {
+			pool := x509.NewCertPool()
+			if pool.AppendCertsFromPEM(pem) {
+				transport.TLSClientConfig = &tls.Config{
+					RootCAs:    pool,
+					MinVersion: tls.VersionTLS12,
+				}
+				logger.Printf("已加载自定义 CA 证书: %s", cfg.CABundle)
+			} else {
+				logger.Printf("CA 证书解析失败（内容不是 PEM 格式）: %s，回落到系统信任库", cfg.CABundle)
+			}
+		} else {
+			// 这是部署事故级问题：证书读不到，若服务端是自签证书，所有上报都会失败。
+			logger.Printf("CA 证书读取失败: %v（路径 %s），回落到系统信任库", err, cfg.CABundle)
+		}
+	}
+	if !cfg.VerifyTLS {
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{}
+		}
+		transport.TLSClientConfig.InsecureSkipVerify = true
+		logger.Printf("已关闭 TLS 证书校验（agent.verify_tls=false）：链路可被中间人解密与篡改")
 	}
 	timeout := time.Duration(cfg.Timeout) * time.Second
 	if timeout <= 0 {
@@ -74,7 +104,13 @@ type apiEnvelope struct {
 	Data    json.RawMessage `json:"data"`
 }
 
+// doJSON 统一请求入口。withAuth=false 用于注册这类不需要令牌的请求。
+// enrollHeader 为 true 时附带注册凭证（仅注册请求需要）。
 func (c *Comm) doJSON(ctx context.Context, method, endpoint string, query url.Values, body []byte, timeout time.Duration, withAuth bool) (int, []byte, error) {
+	return c.doJSONWith(ctx, method, endpoint, query, body, timeout, withAuth, false)
+}
+
+func (c *Comm) doJSONWith(ctx context.Context, method, endpoint string, query url.Values, body []byte, timeout time.Duration, withAuth, enrollHeader bool) (int, []byte, error) {
 	u := c.cfg.ServerURL + endpoint
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -89,6 +125,9 @@ func (c *Comm) doJSON(ctx context.Context, method, endpoint string, query url.Va
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if enrollHeader && c.cfg.EnrollSecret != "" {
+		req.Header.Set("X-Enroll-Secret", c.cfg.EnrollSecret)
 	}
 	if withAuth {
 		c.mu.RLock()
@@ -149,9 +188,17 @@ func (c *Comm) Register(ctx context.Context) (string, error) {
 		"cpuArch":      info.Arch,
 		"agentVersion": AgentVersion,
 	})
-	status, data, err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/agent/register", nil, payload, 0, false)
+	status, data, err := c.doJSONWith(ctx, http.MethodPost, "/api/v1/auth/agent/register", nil, payload, 0, false, true)
 	if err != nil {
 		return "", err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return "", fmt.Errorf("注册被拒绝（HTTP %d）：注册凭证无效或缺失，"+
+			"请核对 agent.enroll_secret 与服务端 XDR_ENROLL_SECRET 是否一致", status)
+	}
+	if status == http.StatusServiceUnavailable {
+		return "", fmt.Errorf("注册被拒绝（HTTP 503）：服务端未配置注册密钥，" +
+			"请让运维设置 XDR_ENROLL_SECRET 后重启 auth-service")
 	}
 	if status >= 400 {
 		return "", fmt.Errorf("注册返回 HTTP %d: %s", status, truncate(string(data), 300))

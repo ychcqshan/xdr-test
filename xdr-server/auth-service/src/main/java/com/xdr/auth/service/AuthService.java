@@ -61,6 +61,9 @@ public class AuthService {
         Map<String, Object> claims = new HashMap<>();
         claims.put("role", user.getRole());
         claims.put("userId", user.getId());
+        // 组织归属写进令牌：下游服务只凭网关注入的头就能做数据范围过滤，
+        // 不必每层再回查 auth-service（否则每个列表请求都要多一次跨服务调用）
+        putOrgClaims(claims, user);
 
         String accessToken = getJwtUtil().generateToken(user.getLoginName(), claims);
         String refreshToken = getJwtUtil().generateRefreshToken(user.getLoginName());
@@ -84,10 +87,22 @@ public class AuthService {
 
     /**
      * Token刷新 - S-AUTH-003
+     *
+     * 必须校验 tokenType=REFRESH。此前只判 isTokenValid，导致：
+     *   - 用户拿 accessToken 也能调刷新接口，续出新的 accessToken（令牌越权延长）；
+     *   - Agent 令牌（30 天）同样能换成用户令牌。
+     * 网关虽然拦了 REFRESH 访问业务接口，但没有拦"业务 token 反向换刷新"。
      */
     public LoginResponse refreshToken(String refreshToken) {
         if (!getJwtUtil().isTokenValid(refreshToken)) {
-            throw new UnauthorizedException("RefreshToken已过期");
+            throw new UnauthorizedException(getJwtUtil().isExpired(refreshToken)
+                    ? "刷新令牌已过期，请重新登录"
+                    : "刷新令牌无效，请重新登录");
+        }
+
+        String tokenType = getJwtUtil().getTokenType(refreshToken);
+        if (!com.xdr.common.util.JwtUtil.TOKEN_TYPE_REFRESH.equals(tokenType)) {
+            throw new UnauthorizedException("令牌类型不匹配，请重新登录");
         }
 
         String username = getJwtUtil().getSubject(refreshToken);
@@ -103,6 +118,7 @@ public class AuthService {
         Map<String, Object> claims = new HashMap<>();
         claims.put("role", user.getRole());
         claims.put("userId", user.getId());
+        putOrgClaims(claims, user);
 
         String newAccessToken = getJwtUtil().generateToken(user.getLoginName(), claims);
         String newRefreshToken = getJwtUtil().generateRefreshToken(user.getLoginName());
@@ -113,6 +129,27 @@ public class AuthService {
                 user.getLoginName(),
                 user.getRole(),
                 7200);
+    }
+
+    /**
+     * 把组织层级写进令牌。
+     *
+     * 约定：unit1=一级单位（集团），unit2=二级单位，unit3=三级单位，unit4=四级单位，
+     * dept=部门。层级越深可见范围越小——一级看全部，二级看本级及下级，
+     * 三级看本级及部门。空值不写入，下游据此判断"该级未设置"。
+     */
+    private void putOrgClaims(Map<String, Object> claims, UserInfo user) {
+        putIfText(claims, "unit1", user.getUnitLevel1());
+        putIfText(claims, "unit2", user.getUnitLevel2());
+        putIfText(claims, "unit3", user.getUnitLevel3());
+        putIfText(claims, "unit4", user.getUnitLevel4());
+        putIfText(claims, "dept", user.getDepartment());
+    }
+
+    private void putIfText(Map<String, Object> claims, String key, String value) {
+        if (value != null && !value.isBlank()) {
+            claims.put(key, value);
+        }
     }
 
     /**

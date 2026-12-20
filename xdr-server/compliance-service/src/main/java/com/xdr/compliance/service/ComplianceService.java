@@ -1,6 +1,7 @@
 package com.xdr.compliance.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.xdr.common.exception.BusinessException;
 import com.xdr.compliance.mapper.ComplianceResultMapper;
 import com.xdr.compliance.mapper.ComplianceStandardMapper;
 import com.xdr.compliance.model.ComplianceResult;
@@ -16,6 +17,7 @@ public class ComplianceService {
 
     private final ComplianceStandardMapper standardMapper;
     private final ComplianceResultMapper resultMapper;
+    private final com.xdr.common.datascope.AssetOwnershipGuard ownership;
 
     public List<ComplianceStandard> listStandards() {
         return standardMapper.selectList(null);
@@ -56,6 +58,9 @@ public class ComplianceService {
     }
 
     public List<ComplianceResult> getResultsByAgent(String agentId) {
+        // 合规结果里是这台机器的检查项明细（密码策略、审计开关、补丁状态等），
+        // 泄露粒度等同资产基线，必须校验归属。入参是 agentId，不校验就能按 id 直取。
+        ownership.assertVisible(agentId, "合规结果");
         return resultMapper.selectList(new LambdaQueryWrapper<ComplianceResult>()
                 .eq(ComplianceResult::getAgentId, agentId));
     }

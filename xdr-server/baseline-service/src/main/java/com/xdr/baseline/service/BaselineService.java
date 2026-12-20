@@ -16,6 +16,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.*;
@@ -33,6 +34,7 @@ public class BaselineService {
     private final ObjectMapper objectMapper;
     private final com.xdr.baseline.client.AssetServiceClient assetServiceClient;
     private final ThreatServiceClient threatServiceClient;
+    private final com.xdr.common.datascope.AssetOwnershipGuard ownership;
 
     private static final double FREQUENCY_THRESHOLD = 0.5; // 50% occurrence threshold
 
@@ -52,6 +54,9 @@ public class BaselineService {
      * 复用原记录、清空上次样本、重置轮次，版本号留到成稿时再 +1。
      */
     public Baseline startLearning(String agentId, String type, int durationHours) {
+        // 写操作更要挡：基线学习会给目标终端落一套"标准形态"，
+        // 越权发起等于替别的单位决定了什么算异常，后续所有偏差与告警都建立在它上面。
+        ownership.assertVisible(agentId, "基线");
         int hours = durationHours <= 0 ? DEFAULT_LEARNING_HOURS : durationHours;
 
         Baseline existing = baselineMapper.selectOne(
@@ -256,6 +261,7 @@ public class BaselineService {
      */
     @Transactional
     public Baseline importBaseline(String agentId, String type, List<Map<String, Object>> items) {
+        ownership.assertVisible(agentId, "基线");
         Baseline baseline = getOrCreateBaseline(agentId, type);
         baseline.setStatus("PENDING_REVIEW");
         baselineMapper.updateById(baseline);
@@ -268,10 +274,7 @@ public class BaselineService {
      * S-BL-010: 获取基线列表(分页演示，Phase 2 暂做全量)
      */
     public List<Baseline> listBaselines(String type, String unitLevel1, String unitLevel2, String unitLevel3, String unitLevel4, String responsiblePerson) {
-        LambdaQueryWrapper<Baseline> query = buildBaselineQuery(type, unitLevel1, unitLevel2, unitLevel3,
-                unitLevel4, responsiblePerson);
-        query.orderByDesc(Baseline::getLearningEnd);
-        List<Baseline> list = baselineMapper.selectList(query);
+        List<Baseline> list = loadScoped(type, unitLevel1, unitLevel2, unitLevel3, unitLevel4, responsiblePerson);
         list.forEach(this::fillScope);
         return list;
     }
@@ -280,41 +283,100 @@ public class BaselineService {
     public com.xdr.common.dto.PageResponse<Baseline> listBaselinesPage(String type, String unitLevel1,
             String unitLevel2, String unitLevel3, String unitLevel4, String responsiblePerson,
             int page, int size) {
-        LambdaQueryWrapper<Baseline> query = buildBaselineQuery(type, unitLevel1, unitLevel2, unitLevel3,
-                unitLevel4, responsiblePerson);
-        query.orderByDesc(Baseline::getLearningEnd);
-        com.baomidou.mybatisplus.extension.plugins.pagination.Page<Baseline> p =
-                baselineMapper.selectPage(
-                        new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(page, Math.min(size, 200)),
-                        query);
-        com.xdr.common.dto.PageResponse<Baseline> resp = com.xdr.common.dto.PageResponse.of(p.getRecords(), p.getTotal(), p.getCurrent(), p.getSize());
-        p.getRecords().forEach(this::fillScope);
-        return resp;
+        List<Baseline> all = loadScoped(type, unitLevel1, unitLevel2, unitLevel3, unitLevel4, responsiblePerson);
+        int pageSize = Math.min(size, 200);
+        int pageNo = Math.max(page, 1);
+        int from = Math.min((pageNo - 1) * pageSize, all.size());
+        int to = Math.min(from + pageSize, all.size());
+        List<Baseline> records = new ArrayList<>(all.subList(from, to));
+        records.forEach(this::fillScope);
+        return com.xdr.common.dto.PageResponse.of(records, all.size(), pageNo, pageSize);
     }
 
-    /** 筛选条件单点维护 */
-    private LambdaQueryWrapper<Baseline> buildBaselineQuery(String type, String unitLevel1,
-            String unitLevel2, String unitLevel3, String unitLevel4, String responsiblePerson) {
+    /**
+     * 列表取数 + 组织裁剪。
+     *
+     * <h3>为什么裁剪放在内存里，而不是拼 SQL</h3>
+     * 其他服务的裁剪能下推成 {@code unit_level1 = ?}，是因为它们的表上真有单位列。
+     * 本服务的 {@code baseline} 表虽然有 unit_level1..4 四列，但**全项目没有一处写入**，
+     * 恒为 NULL——这正是原来"按所属单位筛选"永远返回空的原因。
+     * 既然 SQL 里没有可比的列，就只能先取候选集、再按终端归属逐条判定。
+     *
+     * <h3>为什么可以接受全量取回</h3>
+     * 基线是"终端 × 类型"粒度：一台终端最多 5 条（进程/端口/登录/外设/软件），
+     * 千台终端也只有几千行，且每行不含大字段（明细在 baseline_item）。
+     * 相比把归属冗余到 baseline 表并要求迁移历史数据，这里选择了不改表结构的做法。
+     *
+     * 单位与责任人筛选同样改成对**已解析的归属**生效，因此顺手修好了原先恒空的筛选项。
+     */
+    private List<Baseline> loadScoped(String type, String unitLevel1, String unitLevel2,
+            String unitLevel3, String unitLevel4, String responsiblePerson) {
         LambdaQueryWrapper<Baseline> query = new LambdaQueryWrapper<>();
         if (type != null && !type.isEmpty() && !"ALL".equals(type)) {
             query.eq(Baseline::getType, type);
         }
-        if (unitLevel1 != null && !unitLevel1.isEmpty()) {
-            query.eq(Baseline::getUnitLevel1, unitLevel1);
+        query.orderByDesc(Baseline::getLearningEnd);
+        List<Baseline> candidates = baselineMapper.selectList(query);
+
+        boolean needOwner = StringUtils.hasText(unitLevel1) || StringUtils.hasText(unitLevel2)
+                || StringUtils.hasText(unitLevel3) || StringUtils.hasText(unitLevel4)
+                || StringUtils.hasText(responsiblePerson);
+        com.xdr.common.datascope.DataScope scope = com.xdr.common.datascope.DataScope.current();
+
+        // 归属必须**始终**解析，不能因为"当前用户不受限"就跳过：
+        // 它的作用不只是裁剪，还要回填「所属单位/责任人」两列——
+        // 表里这两列恒为 NULL，跳过解析就等于让管理员看到空列，
+        // 那正是本次要修的问题。代价是每页 N 次跨服务查询，由 5 分钟缓存摊薄。
+        // （单终端接口 active/{agentId} 不受影响：它在 guard 里走的是不受限即返回的快速路径。）
+        List<Baseline> result = new ArrayList<>(candidates.size());
+        for (Baseline b : candidates) {
+            com.xdr.common.datascope.AssetOwnershipGuard.Owner owner = ownership.ownerOf(b.getAgentId());
+            if (!ownership.visible(b.getAgentId(), scope, owner)) {
+                continue;
+            }
+            if (needOwner && !matchesOwner(owner, unitLevel1, unitLevel2, unitLevel3, unitLevel4,
+                    responsiblePerson)) {
+                continue;
+            }
+            // 把归属回填到返回值上：表里这几列恒为 NULL，不回填前端就看不到所属单位与责任人
+            if (owner != null) {
+                b.setUnitLevel1(owner.unit1());
+                b.setUnitLevel2(owner.unit2());
+                b.setUnitLevel3(owner.unit3());
+                b.setUnitLevel4(owner.unit4());
+                if (!StringUtils.hasText(b.getResponsiblePerson())) {
+                    b.setResponsiblePerson(owner.responsiblePerson());
+                }
+            }
+            result.add(b);
         }
-        if (unitLevel2 != null && !unitLevel2.isEmpty()) {
-            query.eq(Baseline::getUnitLevel2, unitLevel2);
+        return result;
+    }
+
+    /** 单位/责任人筛选：只对传了值的层级生效，未登记归属的条目在筛选时视为不匹配 */
+    private boolean matchesOwner(com.xdr.common.datascope.AssetOwnershipGuard.Owner owner,
+            String unitLevel1, String unitLevel2, String unitLevel3, String unitLevel4,
+            String responsiblePerson) {
+        if (owner == null) {
+            return false;
         }
-        if (unitLevel3 != null && !unitLevel3.isEmpty()) {
-            query.eq(Baseline::getUnitLevel3, unitLevel3);
+        if (StringUtils.hasText(unitLevel1) && !unitLevel1.equals(owner.unit1())) {
+            return false;
         }
-        if (unitLevel4 != null && !unitLevel4.isEmpty()) {
-            query.eq(Baseline::getUnitLevel4, unitLevel4);
+        if (StringUtils.hasText(unitLevel2) && !unitLevel2.equals(owner.unit2())) {
+            return false;
         }
-        if (responsiblePerson != null && !responsiblePerson.isEmpty()) {
-            query.eq(Baseline::getResponsiblePerson, responsiblePerson);
+        if (StringUtils.hasText(unitLevel3) && !unitLevel3.equals(owner.unit3())) {
+            return false;
         }
-        return query;
+        if (StringUtils.hasText(unitLevel4) && !unitLevel4.equals(owner.unit4())) {
+            return false;
+        }
+        if (StringUtils.hasText(responsiblePerson)
+                && !responsiblePerson.equals(owner.responsiblePerson())) {
+            return false;
+        }
+        return true;
     }
 
     private void saveItems(String baselineId, String type, List<Map<String, Object>> items) {
@@ -356,6 +418,7 @@ public class BaselineService {
      */
     @Transactional
     public Map<String, Object> compare(String agentId, String type, List<Map<String, Object>> currentData) {
+        ownership.assertVisible(agentId, "基线");
         Baseline baseline = requireActiveBaseline(agentId, type);
         DiffResult result = doCompare(baseline, type, currentData);
         recordDiff(baseline, type, result, !result.added.isEmpty());
@@ -414,6 +477,7 @@ public class BaselineService {
 
     /** 学习进度：页面显示「已采样 N 轮 / 还有多久到期」，避免学习中状态是个黑盒 */
     public Map<String, Object> getLearningProgress(String agentId, String type) {
+        ownership.assertVisible(agentId, "基线");
         Baseline baseline = baselineMapper.selectOne(
                 new LambdaQueryWrapper<Baseline>()
                         .eq(Baseline::getAgentId, agentId)
@@ -448,6 +512,10 @@ public class BaselineService {
      * 只返回 ACTIVE 的话，新发起的基线永远收不到样本，学到最后还是 0 条。
      */
     public Map<String, Object> getActiveTypes(String agentId) {
+        // 该接口由探针以自己的 AGENT 令牌调用，网关注入的是 X-Agent-Id 而非 X-User-*，
+        // 因此 DataScope 为 unrestricted、这里恒为放行——加这一句是防御性的一致收口，
+        // 避免将来被前端复用而成为越权入口。
+        ownership.assertVisible(agentId, "基线");
         List<Baseline> baselines = baselineMapper.selectList(
                 new LambdaQueryWrapper<Baseline>()
                         .eq(Baseline::getAgentId, agentId)
@@ -498,6 +566,7 @@ public class BaselineService {
 
     /** 最近的比对记录（供偏差趋势 / Visual Diff 使用） */
     public List<BaselineDiff> listDiffs(String agentId, String type, int limit) {
+        ownership.assertVisible(agentId, "基线");
         int safeLimit = Math.max(1, Math.min(limit, 200));
         LambdaQueryWrapper<BaselineDiff> query = new LambdaQueryWrapper<BaselineDiff>()
                 .eq(BaselineDiff::getAgentId, agentId)
@@ -594,6 +663,10 @@ public class BaselineService {
         if (src == null) {
             throw new BusinessException("基线不存在");
         }
+        // 提升为模板会影响网内所有终端：别的单位的标准一旦被设成模板，
+        // 全网没建本地基线的机器都会按它比对，偏差与告警随之按别人的口径产生。
+        // 这是本模块影响面最大的写操作，必须在写入前挡掉跨单位调用。
+        ownership.assertVisible(src.getAgentId(), "基线");
         if (!"ACTIVE".equals(src.getStatus())) {
             throw new BusinessException("只有 ACTIVE 状态的基线可以设为模板，当前为 " + src.getStatus());
         }
@@ -805,6 +878,7 @@ public class BaselineService {
      */
     @Transactional
     public Baseline approveBaseline(String agentId, String type) {
+        ownership.assertVisible(agentId, "基线");
         Baseline baseline = baselineMapper.selectOne(
                 new LambdaQueryWrapper<Baseline>()
                         .eq(Baseline::getAgentId, agentId)
@@ -819,6 +893,7 @@ public class BaselineService {
 
     /** 查询基线 */
     public Baseline getBaseline(String agentId, String type) {
+        ownership.assertVisible(agentId, "基线");
         return baselineMapper.selectOne(
                 new LambdaQueryWrapper<Baseline>()
                         .eq(Baseline::getAgentId, agentId)
@@ -829,6 +904,14 @@ public class BaselineService {
 
     /** 查询基线项列表 */
     public List<BaselineItem> getBaselineItems(String baselineId) {
+        // 入参是 baselineId 而不是 agentId，但一样能越权：基线项里是整台机器的
+        // 进程、端口、外设、登录与软件清单，泄露粒度与资产详情等同。
+        // 先取基线拿到 agentId 再判归属，两步之间不存在可绕过路径。
+        Baseline baseline = baselineMapper.selectById(baselineId);
+        if (baseline == null) {
+            throw new BusinessException("基线不存在");
+        }
+        ownership.assertVisible(baseline.getAgentId(), "基线");
         return baselineItemMapper.selectList(
                 new LambdaQueryWrapper<BaselineItem>().eq(BaselineItem::getBaselineId, baselineId));
     }
@@ -838,6 +921,7 @@ public class BaselineService {
      * 汇总 ACTIVE 基线数量、最近 7 天偏差总量、各类型最近一次偏差。
      */
     public Map<String, Object> getBaselineStats(String agentId) {
+        ownership.assertVisible(agentId, "基线");
         List<Baseline> baselines = baselineMapper.selectList(
                 new LambdaQueryWrapper<Baseline>()
                         .eq(Baseline::getAgentId, agentId)
@@ -908,6 +992,10 @@ public class BaselineService {
      */
     @Transactional
     public Baseline copyBaseline(String sourceAgentId, String targetAgentId, String type) {
+        // 两端都要校验：读源端是"看一眼别人的机器"，写目标端是"用别人的标准覆盖本机"，
+        // 两者都是越权。只校验一端等于把另一半洞留着。
+        ownership.assertVisible(sourceAgentId, "基线");
+        ownership.assertVisible(targetAgentId, "基线");
         Baseline source = baselineMapper.selectOne(
                 new LambdaQueryWrapper<Baseline>()
                         .eq(Baseline::getAgentId, sourceAgentId)
@@ -941,6 +1029,7 @@ public class BaselineService {
      */
     @Transactional
     public void addManualItem(String agentId, String type, Map<String, Object> itemData) {
+        ownership.assertVisible(agentId, "基线");
         Baseline baseline = getOrCreateBaseline(agentId, type);
 
         BaselineItem bi = new BaselineItem();

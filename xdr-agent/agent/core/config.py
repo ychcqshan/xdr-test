@@ -135,6 +135,46 @@ def get_agent_id() -> str:
     return get_config()['agent'].get('agent_id', '')
 
 
+def get_enroll_secret() -> str:
+    """探针注册凭证，与服务端 xdr.agent.enroll-secret 一致。
+
+    优先读环境变量 XDR_ENROLL_SECRET，便于批量部署时由安装脚本注入而不落到配置包里
+    （配置包常在多台机器间复制，密钥写进去等于人手一份）。
+    """
+    return (os.environ.get('XDR_ENROLL_SECRET') or
+            get_config().get('agent', {}).get('enroll_secret') or '').strip()
+
+
+def get_verify_tls() -> bool:
+    """是否校验服务端证书。
+
+    默认 True（校验）。只有在用自签证书且未分发 CA 的过渡环境才可临时关闭，
+    关闭后中间人可解密全部上报内容——必须在部署文档里写明这是应急手段。
+    """
+    raw = os.environ.get('XDR_VERIFY_TLS')
+    if raw is not None:
+        return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+    val = get_config().get('agent', {}).get('verify_tls', True)
+    if isinstance(val, str):
+        return val.strip().lower() not in ('0', 'false', 'no', 'off')
+    return bool(val)
+
+
+def get_ca_bundle() -> str:
+    """自定义 CA 证书路径（自签场景）。
+
+    留空则用系统信任库。政企内网常用自建 CA 签发服务端证书，
+    此时把 CA 证书随安装包一起发下去、在这里指向它，比关闭校验安全得多。
+    """
+    path = (os.environ.get('XDR_CA_BUNDLE') or
+            get_config().get('agent', {}).get('ca_bundle') or '').strip()
+    if path and not os.path.isabs(path):
+        # 相对路径按探针安装目录解析：配置文件里的相对路径永远是相对安装目录，
+        # 用进程工作目录会因为"从哪个目录启动"而不稳定（计划任务是 C:\Windows\System32）
+        path = os.path.join(get_base_path(), path)
+    return path
+
+
 def set_agent_id(agent_id: str):
     get_config()['agent']['agent_id'] = agent_id
     save_config()

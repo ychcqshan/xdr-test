@@ -59,6 +59,18 @@ public class AlertController {
         return ApiResponse.ok(alertService.getStats());
     }
 
+    /**
+     * 按组织机构聚合的威胁排名（监管视角）。
+     *
+     * 替代原"全球威胁情报态势"：那张图没有真实数据源，属于装饰性占位。
+     * 监管视角关心的是"哪些单位风险最集中、谁积压未处置"，
+     * 这组数据直接从告警表按一级单位聚合即可得到。
+     */
+    @GetMapping("/stats/by-unit")
+    public ApiResponse<java.util.List<Map<String, Object>>> rankByUnit() {
+        return ApiResponse.ok(alertService.rankByUnit());
+    }
+
     /** 执行针对性响应动作 (Phase 2) */
     @PostMapping("/{id}/respond")
     public ApiResponse<Void> executeResponse(

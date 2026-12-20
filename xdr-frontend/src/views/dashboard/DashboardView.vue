@@ -32,12 +32,12 @@
 
     <!-- Main Bento Grid -->
     <div class="bento-grid elite-grid">
-      <!-- 1. Real-time Threat Analysis (Large Card) -->
+      <!-- 1. 单位风险排名（监管视角） -->
       <div class="bento-card span-3 row-2 threat-map-card entrance-stagger" style="--delay: 0.4s">
         <div class="card-header-elite">
           <div class="title-with-dot">
             <span class="pulse-dot"></span>
-            <h3>全球威胁情报态势</h3>
+            <h3>单位风险排名</h3>
           </div>
           <div class="header-actions">
             <el-radio-group v-model="trendDuration" size="small" class="elite-radio">
@@ -47,6 +47,11 @@
           </div>
         </div>
         <div ref="trendChartRef" class="chart-viewport"></div>
+        <!-- 有数据才画图；否则给出明确空态，不留一张空坐标系 -->
+        <div v-if="!unitRank.length && !loadingUnit" class="chart-empty-hint">
+          暂无单位维度的告警数据。终端登记所属单位后，此处自动按单位聚合。
+        </div>
+        <div v-if="loadingUnit" class="chart-empty-hint">正在汇总各单位风险…</div>
       </div>
 
       <!-- 2. Risk Level Distribution -->
@@ -63,20 +68,26 @@
           <h3>合规健康度中心</h3>
         </div>
         <div class="circular-progress-group">
+          <!-- 数据来自管理视图同一份合规统计；无覆盖时显示占位而不是编造一个 94% -->
           <el-progress 
+            v-if="complianceRate !== null"
             type="dashboard" 
-            :percentage="94" 
-            :color="'#4F46E5'"
+            :percentage="complianceRate" 
+            :color="complianceColor"
             :width="120"
             :stroke-width="10"
           >
             <template #default="{ percentage }">
               <div class="progress-label">
                 <span class="percentage">{{ percentage }}%</span>
-                <span class="label">健康运行</span>
+                <span class="label">{{ complianceLabel }}</span>
               </div>
             </template>
           </el-progress>
+          <div v-else class="compliance-empty">
+            <span class="compliance-empty-value">—</span>
+            <span class="compliance-empty-label">{{ complianceGap || '暂无合规检查数据' }}</span>
+          </div>
         </div>
       </div>
 
@@ -106,19 +117,52 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, markRaw, onUnmounted } from 'vue'
+import { ref, computed, onMounted, markRaw, onUnmounted } from 'vue'
 import * as echarts from 'echarts'
 import { 
   Monitor, Warning, Platform, CircleCheck, 
   CaretTop, CaretBottom, ArrowRight
 } from '@element-plus/icons-vue'
 import { getAssetStats } from '@/api/asset'
-import { getAlertStats, getAlerts } from '@/api/alert'
+import { getAlertStats, getAlerts, getAlertRankByUnit } from '@/api/alert'
+import { getManageBoard } from '@/api/board'
 
 const trendChartRef = ref<HTMLElement>()
 const levelChartRef = ref<HTMLElement>()
 const recentAlerts = ref<any[]>([])
 const trendDuration = ref('7d')
+/** 单位维度风险排名，替代原来的"全球威胁情报态势"装饰图 */
+const unitRank = ref<any[]>([])
+const loadingUnit = ref(false)
+
+/**
+ * 合规健康度。null 表示"没有数据"，与"0%"必须区分开：
+ * 0% 是"检查了但全不合格"，需要立刻处置；null 是"还没跑检查"，
+ * 两者混同会让值班人员误判。所以这里用 null 而不是 0 做空态。
+ */
+const complianceRate = ref<number | null>(null)
+const complianceGap = ref('')
+
+/**
+ * 达标率配色按处置语义分档，不用渐变色：
+ * 90 以上是"可接受"，70-89 是"要盯"，70 以下是"必须上报"。
+ * 阈值与合规页的风险口径保持一致，避免同一份数据在两处呈现不同结论。
+ */
+const complianceColor = computed(() => {
+  const r = complianceRate.value
+  if (r === null) return '#94A3B8'
+  if (r >= 90) return '#10B981'
+  if (r >= 70) return '#F59E0B'
+  return '#EF4444'
+})
+
+const complianceLabel = computed(() => {
+  const r = complianceRate.value
+  if (r === null) return '暂无数据'
+  if (r >= 90) return '健康'
+  if (r >= 70) return '预警'
+  return '风险'
+})
 
 let charts: echarts.ECharts[] = []
 // 单独持有两个图表的实例，fetchData 拿到数据后原地更新
@@ -174,6 +218,31 @@ async function fetchData() {
     const alertListRes: any = await getAlerts({ page: 1, size: 5 })
     recentAlerts.value = alertListRes.data?.records ?? []
   } catch { /* empty */ }
+
+  // 单位风险排名：监管视角的核心图，来自告警表按一级单位聚合
+  loadingUnit.value = true
+  try {
+    const rankRes: any = await getAlertRankByUnit()
+    unitRank.value = rankRes.data ?? []
+    updateTrendChart(unitRank.value)
+  } catch {
+    unitRank.value = []
+  } finally {
+    loadingUnit.value = false
+  }
+
+  // 合规健康度取自管理视图同一份统计，避免概览与看板各算一套导致数字对不上。
+  // 该接口要遍历资产逐机问合规结果，比其他接口慢，放在最后不阻塞首屏。
+  try {
+    const boardRes: any = await getManageBoard()
+    const c = boardRes.data?.compliance
+    // rate 为 null 有两种成因（无检查结果 / 全部为 WARNING），都交由 gapReason 说明
+    complianceRate.value = typeof c?.rate === 'number' ? Math.round(c.rate) : null
+    complianceGap.value = c?.gapReason || c?.rateNote || ''
+  } catch {
+    complianceRate.value = null
+    complianceGap.value = '合规数据获取失败，请稍后刷新'
+  }
 }
 
 function initTrendChart() {
@@ -181,46 +250,64 @@ function initTrendChart() {
   const chart = echarts.init(trendChartRef.value)
   charts.push(chart)
   trendChart = chart
-  
+
+  // 横向条形：单位名较长，横排比竖排更易读，也便于按风险从高到低排序
   chart.setOption({
     tooltip: {
       trigger: 'axis',
-      backgroundColor: 'rgba(255, 255, 255, 0.9)',
+      axisPointer: { type: 'shadow' },
+      backgroundColor: 'rgba(255, 255, 255, 0.95)',
       borderWidth: 0,
-      boxShadow: '0 10px 30px rgba(0,0,0,0.1)',
-      textStyle: { color: '#0F172A', fontWeight: 600 }
+      textStyle: { color: '#0F172A', fontWeight: 600 },
+      extraCssText: 'box-shadow: 0 10px 30px rgba(0,0,0,0.1); border-radius: 8px;'
     },
-    grid: { left: '20', right: '20', bottom: '0', top: '40', containLabel: true },
+    legend: {
+      top: 0,
+      right: 0,
+      icon: 'circle',
+      itemWidth: 8,
+      itemHeight: 8,
+      textStyle: { color: '#64748B', fontSize: 12, fontWeight: 500 }
+    },
+    grid: { left: 8, right: 24, bottom: 8, top: 40, containLabel: true },
     xAxis: {
-      type: 'category',
-      boundaryGap: false,
-      data: recentDays(7).map(d => d.slice(5).replace('-', '/')),
-      axisLine: { show: false },
-      axisTick: { show: false },
-      axisLabel: { color: '#64748B', fontSize: 12, fontWeight: 500 }
-    },
-    yAxis: {
       type: 'value',
       axisLine: { show: false },
       axisTick: { show: false },
       splitLine: { lineStyle: { color: '#F1F5F9', type: 'dashed' } },
-      axisLabel: { color: '#64748B' }
+      axisLabel: { color: '#64748B', fontSize: 12 }
     },
-    series: [{
-      name: '告警数量',
-      type: 'line',
-      smooth: true,
-      symbol: 'none',
-      itemStyle: { color: '#4F46E5' },
-      lineStyle: { width: 4 },
+    yAxis: {
+      type: 'category',
       data: [],
-      areaStyle: {
-        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-          { offset: 0, color: 'rgba(79, 70, 229, 0.2)' },
-          { offset: 1, color: 'rgba(79, 70, 229, 0)' }
-        ])
+      axisLine: { show: false },
+      axisTick: { show: false },
+      axisLabel: {
+        color: '#475569',
+        fontSize: 12,
+        fontWeight: 500,
+        width: 120,
+        overflow: 'truncate'
       }
-    }]
+    },
+    series: [
+      {
+        name: '高危及以上',
+        type: 'bar',
+        stack: 'risk',
+        barWidth: 14,
+        itemStyle: { color: '#EF4444', borderRadius: [0, 0, 0, 0] },
+        data: []
+      },
+      {
+        name: '其他告警',
+        type: 'bar',
+        stack: 'risk',
+        barWidth: 14,
+        itemStyle: { color: '#C7D2FE', borderRadius: [0, 4, 4, 0] },
+        data: []
+      }
+    ]
   })
 }
 
@@ -245,27 +332,24 @@ function initLevelChart() {
   })
 }
 
-/** 最近 n 天的 ISO 日期，用于补齐后端没有数据的日子 */
-function recentDays(n: number) {
-  const out: string[] = []
-  for (let i = n - 1; i >= 0; i--) {
-    const d = new Date()
-    d.setDate(d.getDate() - i)
-    const m = String(d.getMonth() + 1).padStart(2, '0')
-    const day = String(d.getDate()).padStart(2, '0')
-    out.push(`${d.getFullYear()}-${m}-${day}`)
-  }
-  return out
-}
-
-function updateTrendChart(trend: any[]) {
+/**
+ * 更新单位风险排名。
+ *
+ * 后端返回 {unitName,total,pending,severe}，已按 severe 降序。
+ * 这里把 total 拆成"高危及以上"与"其他"两段堆叠：
+ * 只看总数会把"10 条低危"和"10 条紧急"混为一谈，监管视角必须突出严重程度。
+ */
+function updateTrendChart(rank: any[]) {
   if (!trendChart) return
-  const days = recentDays(7)
-  const countByDate = new Map<string, number>()
-  ;(trend || []).forEach(t => countByDate.set(String(t.date), Number(t.count) || 0))
+  const rows = (rank || []).slice(0, 10)
+  // ECharts 的 category 轴从下往上画，反转让第一名落在最上方
+  const units = rows.map(r => String(r.unitName || '未登记')).reverse()
+  const severe = rows.map(r => Number(r.severe) || 0).reverse()
+  const other = rows.map(r => Math.max(0, (Number(r.total) || 0) - (Number(r.severe) || 0))).reverse()
+
   trendChart.setOption({
-    xAxis: { data: days.map(d => d.slice(5).replace('-', '/')) },
-    series: [{ data: days.map(d => countByDate.get(d) || 0) }]
+    yAxis: { data: units },
+    series: [{ data: severe }, { data: other }]
   })
 }
 
@@ -466,6 +550,16 @@ function updateLevelChart(byLevel: any[]) {
   width: 100%;
 }
 
+/* 无数据时的说明：不能只留一张空坐标系，使用者会以为是加载失败。
+   不用绝对定位——父卡片的高度由图表撑开，绝对定位元素容易叠到图表上或溢出卡片 */
+.chart-empty-hint {
+  margin: -180px 0 24px;
+  text-align: center;
+  color: #94A3B8;
+  font-size: 13px;
+  pointer-events: none;
+}
+
 .chart-viewport-small {
   height: 280px;
   width: 100%;
@@ -522,6 +616,35 @@ function updateLevelChart(byLevel: any[]) {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-light);
+}
+
+/* 无合规数据时的占位。不用 0% 圆环，避免被读成"检查了但全不合格" */
+.compliance-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 120px;
+  min-height: 120px;
+  text-align: center;
+}
+
+.compliance-empty-value {
+  font-size: 24px;
+  font-weight: 800;
+  color: var(--text-light);
+  line-height: 1;
+}
+
+.compliance-empty-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-light);
+  line-height: 1.4;
+  /* 后端 gapReason 较长，限宽并允许折行，否则会撑破单列卡片 */
+  max-width: 100%;
+  word-break: break-word;
 }
 
 .elite-radio :deep(.el-radio-button__inner) {

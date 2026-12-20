@@ -1,6 +1,6 @@
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
-import router from '@/router'
+import router, { clearSession } from '@/router'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 
@@ -51,7 +51,8 @@ function refreshAccessToken(): Promise<string> {
 }
 
 function forceLogout() {
-    localStorage.clear()
+    // 只清登录相关键，不 localStorage.clear()：清全量会连带清掉用户的界面偏好
+    clearSession()
     if (router.currentRoute.value.path !== '/login') {
         router.push('/login')
     }

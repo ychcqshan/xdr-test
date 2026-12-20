@@ -3,6 +3,7 @@ package com.xdr.threat.service;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xdr.common.datascope.DataScope;
 import com.xdr.common.dto.PageResponse;
 import com.xdr.common.exception.BusinessException;
 import com.xdr.threat.mapper.AlertMapper;
@@ -34,6 +35,117 @@ public class AlertService {
 
     @org.springframework.beans.factory.annotation.Value("${xdr.services.asset-url:http://localhost:8002}")
     private String assetServiceUrl;
+
+    /**
+     * 资产归属缓存：agentId -> 组织快照。
+     *
+     * 告警是高频写入的（实时检测每分钟都可能落一条），如果每次都同步调 asset-service，
+     * 会把两个服务的线程互相拖住——所以缓存 5 分钟。组织的变动频率远低于告警，
+     * 这个滞后窗口可以接受；探针首次上报后就基本稳定。
+     * 用 ConcurrentHashMap 而非 Caffeine，是刻意的：这里只需要防打爆下游，
+     * 不需要精细淘汰策略，少一个依赖更稳。
+     */
+    private final Map<String, AssetOwner> ownerCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Long> ownerCacheAt = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long OWNER_CACHE_TTL_MS = 5 * 60 * 1000L;
+
+    /**
+     * 查询成功但资产侧尚无归属（终端刚上线、使用人还没登记）时的缓存时长。
+     *
+     * 不能与正常结果一样缓 5 分钟：归属是后补的，运维登记完希望下一条告警立刻带上单位，
+     * 而不是等 5 分钟。但也不能完全不缓存——高频告警会对 asset-service 形成放大调用。
+     * 30 秒是两者之间的折中。
+     */
+    private static final long OWNER_EMPTY_TTL_MS = 30 * 1000L;
+
+    /** 归属缓存条目上限，超过即整体清空。按十万级终端规模取上限，正常远到不了 */
+    private static final int OWNER_CACHE_MAX = 50000;
+
+    /** 资产的归属信息快照，用于回填告警 */
+    private record AssetOwner(String ipAddress, String unitLevel1, String unitLevel2,
+            String unitLevel3, String unitLevel4, String responsiblePerson) {
+        static final AssetOwner EMPTY = new AssetOwner(null, null, null, null, null, null);
+
+        boolean isEmpty() {
+            return ipAddress == null && unitLevel1 == null && unitLevel2 == null
+                    && unitLevel3 == null && unitLevel4 == null && responsiblePerson == null;
+        }
+    }
+
+    /**
+     * 按 agentId 取资产归属。失败一律返回 EMPTY，绝不因为查不到归属就丢告警——
+     * 告警的价值高于归属信息的完整度。
+     */
+    @SuppressWarnings("unchecked")
+    private AssetOwner resolveOwner(String agentId) {
+        if (!StringUtils.hasText(agentId)) {
+            return AssetOwner.EMPTY;
+        }
+        long now = System.currentTimeMillis();
+        Long at = ownerCacheAt.get(agentId);
+        AssetOwner cached = ownerCache.get(agentId);
+        if (cached != null && at != null) {
+            // 空归属用更短的 TTL，让后补的组织信息能较快生效
+            long ttl = cached.isEmpty() ? OWNER_EMPTY_TTL_MS : OWNER_CACHE_TTL_MS;
+            if (now - at < ttl) {
+                return cached;
+            }
+        }
+
+        AssetOwner owner = AssetOwner.EMPTY;
+        try {
+            String url = assetServiceUrl + "/api/v1/assets/internal/owner/" + agentId;
+            Map<String, Object> resp = restTemplate.getForObject(url, Map.class);
+            if (resp != null && Integer.valueOf(200).equals(asInt(resp.get("code")))) {
+                Object body = resp.get("data");
+                if (body instanceof Map) {
+                    Map<String, Object> d = (Map<String, Object>) body;
+                    owner = new AssetOwner(
+                            text(d.get("ipAddress"), null),
+                            text(d.get("unitLevel1"), null),
+                            text(d.get("unitLevel2"), null),
+                            text(d.get("unitLevel3"), null),
+                            text(d.get("unitLevel4"), null),
+                            text(d.get("responsiblePerson"), null));
+                }
+            }
+        } catch (Exception e) {
+            // 资产服务不可用时不写缓存，下次告警继续尝试
+            log.warn("查询资产归属失败 agentId={}: {}", agentId, e.toString());
+            return AssetOwner.EMPTY;
+        }
+
+        ownerCache.put(agentId, owner);
+        ownerCacheAt.put(agentId, now);
+        // 缓存只增不减：终端数量虽有限，但 agentId 可能因重装而变更，
+        // 长期运行会积累无效条目。超过阈值时整体清空，代价只是下一轮冷查询。
+        if (ownerCache.size() > OWNER_CACHE_MAX) {
+            ownerCache.clear();
+            ownerCacheAt.clear();
+        }
+        return owner;
+    }
+
+    private Integer asInt(Object v) {
+        if (v instanceof Number n) {
+            return n.intValue();
+        }
+        return null;
+    }
+
+    /** 把资产归属写进告警；查不到就留空，不用占位符污染数据 */
+    private void applyOwner(Alert alert, String agentId) {
+        AssetOwner owner = resolveOwner(agentId);
+        if (owner.isEmpty()) {
+            return;
+        }
+        alert.setIpAddress(owner.ipAddress());
+        alert.setUnitLevel1(owner.unitLevel1());
+        alert.setUnitLevel2(owner.unitLevel2());
+        alert.setUnitLevel3(owner.unitLevel3());
+        alert.setUnitLevel4(owner.unitLevel4());
+        alert.setResponsiblePerson(owner.responsiblePerson());
+    }
 
     /**
      * S-THR-001: 接收Agent上报事件并存储
@@ -90,6 +202,7 @@ public class AlertService {
         Alert alert = alertMapper.selectById(alertId);
         if (alert == null)
             throw new BusinessException("告警不存在");
+        assertVisible(alert);
 
         alert.setStatus(status);
         if ("RESOLVED".equals(status) || "IGNORED".equals(status)) {
@@ -103,9 +216,12 @@ public class AlertService {
 
     /**
      * S-THR-012: 告警列表(分页+筛选)
+     *
+     * 组织过滤是**叠加**的，不是覆盖的：用户手选的单位条件与登录人可见范围取交集。
+     * 这样即使前端传了超出权限的 unitLevel1，也不会查到自己看不到的数据。
      */
     public PageResponse<Alert> listAlerts(int page, int size, String level,
-            String status, String agentId, String threatType, String unitLevel1, String unitLevel2, 
+            String status, String agentId, String threatType, String unitLevel1, String unitLevel2,
             String unitLevel3, String unitLevel4, String responsiblePerson) {
         QueryWrapper<Alert> query = new QueryWrapper<>();
 
@@ -128,10 +244,55 @@ public class AlertService {
         if (StringUtils.hasText(responsiblePerson))
             query.eq("responsible_person", responsiblePerson);
 
+        applyDataScope(query);
+
         query.orderByDesc("created_at");
 
         Page<Alert> p = alertMapper.selectPage(new Page<>(page, size), query);
         return PageResponse.of(p.getRecords(), p.getTotal(), p.getCurrent(), p.getSize());
+    }
+
+    /**
+     * 按登录人组织层级裁剪可见告警。
+     *
+     * 一级单位看全部；二级限本单位及下级；三级再限到部门。
+     * 规则集中在 DataScope 里，告警/资产/看板共用同一份判定，避免各处漂移。
+     *
+     * <h3>为什么不用 apply(sqlCondition(), sqlArgs())</h3>
+     * MyBatis-Plus 的 {@code apply(String, Object...)} **不认 JDBC 的 {@code ?} 占位符**：
+     * 它按 {@code {0}}、{@code {1}} 做文本替换，传入非空参数却在 SQL 里找不到 {@code {0}} 时
+     * 直接抛 {@code MybatisPlusException: Please check the syntax correctness! sql not contains: "{0}"}。
+     * 表现为非管理员访问告警统计/列表时 500，而管理员（不受限、不传参数）一切正常——
+     * 这个不对称让问题在开发自测时很难暴露出来。
+     * <p>
+     * 改为逐级 {@code eq}：与 {@code AssetService.applyDataScope} 同一写法，
+     * 完全不依赖占位符语义，也就不存在"换个 MP 版本就变"的风险。
+     */
+    private void applyDataScope(QueryWrapper<Alert> query) {
+        DataScope scope = DataScope.current();
+        if (scope.isUnrestricted()) {
+            return;
+        }
+        if (scope.getLevel() >= 1) {
+            query.eq("unit_level1", scope.getUnit1());
+        }
+        if (scope.getLevel() >= 2) {
+            query.eq("unit_level2", scope.getUnit2());
+        }
+        if (scope.getLevel() >= 3) {
+            // 三/四级容忍未登记：终端上线时可能还没登记使用人，此时为 NULL/空串/占位符 '-'。
+            // 严格等值会让三级用户看不到自己名下已采集数据的机器——不是更安全，而是不可用。
+            query.and(w -> w.eq("unit_level3", scope.getUnit3())
+                    .or().isNull("unit_level3")
+                    .or().eq("unit_level3", "")
+                    .or().eq("unit_level3", "-"));
+        }
+        if (scope.getLevel() >= 4) {
+            query.and(w -> w.eq("unit_level4", scope.getUnit4())
+                    .or().isNull("unit_level4")
+                    .or().eq("unit_level4", "")
+                    .or().eq("unit_level4", "-"));
+        }
     }
 
     /** 告警详情 */
@@ -139,16 +300,49 @@ public class AlertService {
         Alert alert = alertMapper.selectById(id);
         if (alert == null)
             throw new BusinessException("告警不存在");
+        // 详情必须单独校验：列表已裁剪，但告警 id 会出现在日志、通知、共享截图中，
+        // 只凭 id 就能读到别单位的完整证据链（命令行、外联 IP、文件哈希）。
+        assertVisible(alert);
         return alert;
     }
 
-    /** 告警统计(仪表盘用) */
+    /**
+     * 单条告警的组织归属校验，越权时统一按"不存在"处理。
+     *
+     * 返回"不存在"而不是 403 是为了不暴露 id 是否有效 —— 403 等于告诉调用者
+     * 该 id 存在、只是无权访问，可用于枚举探测。
+     */
+    private void assertVisible(Alert alert) {
+        DataScope scope = DataScope.current();
+        // 三/四级容错（NULL / 空串 / '-'）由 DataScope.allows 统一处理，
+        // 与列表 SQL 的裁剪口径同源——否则会出现"列表里有、点进去说告警不存在"。
+        if (!scope.allows(alert.getUnitLevel1(), alert.getUnitLevel2(),
+                alert.getUnitLevel3(), alert.getUnitLevel4())) {
+            throw new BusinessException("告警不存在");
+        }
+    }
+
+    /**
+     * 告警统计(仪表盘用)
+     *
+     * 必须与列表同源裁剪：否则二级单位看到的列表是本单位，
+     * 顶上的"待处理威胁"数字却是全集团，一眼就看出数据不一致，也是越权泄露。
+     */
     public Map<String, Object> getStats() {
-        long total = alertMapper.selectCount(null);
-        long newCount = alertMapper.selectCount(
-                new QueryWrapper<Alert>().eq("status", "NEW"));
-        List<Map<String, Object>> byLevel = alertMapper.countByLevel();
-        List<Map<String, Object>> trend = alertMapper.countByDay(7);
+        DataScope scope = DataScope.current();
+        // 三条统计改为按 level 逐级 <if> 拼接（见 AlertMapper 注释）：
+        // 条件分支由 int level 决定，值全部走 #{uN} 绑定，不再有 ${} 文本替换。
+        int level = scope.isUnrestricted() ? 0 : scope.getLevel();
+        String u1 = scope.getUnit1();
+        String u2 = scope.getLevel() >= 2 ? scope.getUnit2() : null;
+        String u3 = scope.getLevel() >= 3 ? scope.getUnit3() : null;
+        String u4 = scope.getLevel() >= 4 ? scope.getUnit4() : null;
+
+        long total = alertMapper.selectCount(scopeWrapper(scope));
+        long newCount = alertMapper.selectCount(scopeWrapper(scope).eq("status", "NEW"));
+
+        List<Map<String, Object>> byLevel = alertMapper.countByLevelScoped(level, u1, u2, u3, u4);
+        List<Map<String, Object>> trend = alertMapper.countByDayScoped(7, level, u1, u2, u3, u4);
 
         Map<String, Object> stats = new HashMap<>();
         stats.put("total", total);
@@ -156,6 +350,64 @@ public class AlertService {
         stats.put("byLevel", byLevel);
         stats.put("trend7d", trend);
         return stats;
+    }
+
+    /**
+     * 按组织机构聚合的威胁排名，供安全概览的监管视角使用。
+     *
+     * 这是替代"全球威胁情报态势"的核心数据：原来那张图没有任何真实数据源，
+     * 纯粹是装饰；监管视角要回答的是"哪些单位风险最高、谁还没处置"，
+     * 完全可以从告警表按 unit_level1 聚合出来。
+     */
+    public List<Map<String, Object>> rankByUnit() {
+        DataScope scope = DataScope.current();
+        return alertMapper.rankByUnit(
+                scope.isUnrestricted() ? 0 : scope.getLevel(),
+                scope.getUnit1(),
+                scope.getLevel() >= 2 ? scope.getUnit2() : null,
+                scope.getLevel() >= 3 ? scope.getUnit3() : null,
+                scope.getLevel() >= 4 ? scope.getUnit4() : null);
+    }
+
+    /**
+     * 构造带组织范围的空条件。
+     *
+     * 用 sqlCondition()（? 版本）配合 apply(cond, args)：MyBatis-Plus 会把 args 按顺序
+     * 绑定到 ? 上，这是框架支持的用法。注意 Mapper 注解里已改为 level + #{uN} 的写法，
+     * 与这里的 ? 占位符是两条独立路径，不要互相套用。
+     */
+    /**
+     * 统计用的裁剪条件。与 {@link #applyDataScope(QueryWrapper)} 同一口径，
+     * 只是这里每次新建 wrapper（统计各条查询互不影响）。
+     *
+     * <h3>为什么不复用 sqlCondition() + apply(cond, args)</h3>
+     * 同 {@link #applyDataScope}：MyBatis-Plus 的 {@code apply(sql, args)} 按 {@code {0}} 替换，
+     * 不认 {@code ?}，非管理员访问统计接口会直接 500。
+     */
+    private QueryWrapper<Alert> scopeWrapper(DataScope scope) {
+        QueryWrapper<Alert> q = new QueryWrapper<>();
+        if (scope.isUnrestricted()) {
+            return q;
+        }
+        if (scope.getLevel() >= 1) {
+            q.eq("unit_level1", scope.getUnit1());
+        }
+        if (scope.getLevel() >= 2) {
+            q.eq("unit_level2", scope.getUnit2());
+        }
+        if (scope.getLevel() >= 3) {
+            q.and(w -> w.eq("unit_level3", scope.getUnit3())
+                    .or().isNull("unit_level3")
+                    .or().eq("unit_level3", "")
+                    .or().eq("unit_level3", "-"));
+        }
+        if (scope.getLevel() >= 4) {
+            q.and(w -> w.eq("unit_level4", scope.getUnit4())
+                    .or().isNull("unit_level4")
+                    .or().eq("unit_level4", "")
+                    .or().eq("unit_level4", "-"));
+        }
+        return q;
     }
 
     /**
@@ -197,6 +449,7 @@ public class AlertService {
         alert.setDescription("检测到" + totalDiff + "项基线偏差");
         alert.setRawEvent(event.getEventData());
         alert.setPriority(totalDiff > 10 ? 80 : 50);
+        applyOwner(alert, event.getAgentId());
         alertMapper.insert(alert);
     }
 
@@ -218,6 +471,7 @@ public class AlertService {
         alert.setDescription("深度取证扫描发现可疑持久化、进程伪装或反弹Shell行为，请立即排查报告详情。");
         alert.setRawEvent(event.getEventData());
         alert.setPriority(foundAnomalies > 5 ? 100 : 85);
+        applyOwner(alert, event.getAgentId());
         alertMapper.insert(alert);
     }
 
@@ -258,6 +512,7 @@ public class AlertService {
         alert.setDescription(buildAlertDescription(alertType, data));
         alert.setRawEvent(event.getEventData());
         alert.setPriority(priorityOf(level));
+        applyOwner(alert, event.getAgentId());
         alertMapper.insert(alert);
     }
 
@@ -339,6 +594,8 @@ public class AlertService {
         Alert alert = alertMapper.selectById(alertId);
         if (alert == null)
             throw new BusinessException("告警不存在");
+        // 处置动作会在终端上杀进程/删文件，越权执行是"跨单位破坏"，比越权读取严重得多
+        assertVisible(alert);
         if (!StringUtils.hasText(alert.getResponseAction()))
             throw new BusinessException("该告警无建议响应动作");
 

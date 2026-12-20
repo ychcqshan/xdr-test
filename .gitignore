@@ -94,3 +94,8 @@ docs/ppt/**/.cache/
 
 # 探针运行期状态（增量采集位点等），不入库
 xdr-agent/cache/
+
+# TLS 证书与私钥（本地生成，绝不入库）
+deploy/frontend/certs/
+*.key
+!**/test/**/*.key

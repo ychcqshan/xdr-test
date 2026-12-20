@@ -59,6 +59,18 @@ services:
       - XDR_DB_HOST=xdr-mysql
       - XDR_DB_PORT=3306
       - SPRING_DATA_REDIS_HOST=xdr-redis
+      # 探针注册凭证。
+      #
+      # 用 `:-` 而不是 `:?`：`:?` 在变量「未定义」和「值为空字符串」两种情况下都会报错，
+      # 而方案 A（先不动存量探针）恰恰要求留空——用 `:?` 会让 up 直接失败，
+      # 反倒逼着部署时随便填一个值，把 fail-closed 变成"填什么都能过"。
+      #
+      # 留空时服务端行为由 XDR_ALLOW_UNAUTH_REGISTER 决定：
+      #   true  → 放行并打 WARN（方案 A，与升级前行为一致）
+      #   false → 拒绝注册（fail-closed）
+      # 启用校验时改成 XDR_ENROLL_SECRET=<openssl rand -hex 24> 且把下面那行设为 false。
+      - XDR_ENROLL_SECRET=${XDR_ENROLL_SECRET:-}
+      - XDR_ALLOW_UNAUTH_REGISTER=${XDR_ALLOW_UNAUTH_REGISTER:-false}
     volumes:
       - ../../xdr-server/auth-service/target/auth-service-1.0.0-SNAPSHOT.jar:/app/app.jar
     depends_on:
@@ -146,6 +158,8 @@ services:
     environment:
       - XDR_DB_HOST=xdr-mysql
       - XDR_DB_PORT=3306
+      # 归属校验需要回查终端属于哪个单位（本服务库内没有单位列）
+      - XDR_ASSET_URL=http://asset-service:8002
     volumes:
       - ../../xdr-server/compliance-service/target/compliance-service-1.0.0-SNAPSHOT.jar:/app/app.jar
     depends_on:

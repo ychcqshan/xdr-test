@@ -19,3 +19,8 @@ export function respondToAlert(id: string, operator: string) {
 export function getAlertStats() {
     return request.get('/alerts/stats')
 }
+
+/** 按组织机构聚合的威胁排名，用于安全概览的监管视角 */
+export function getAlertRankByUnit() {
+    return request.get('/alerts/stats/by-unit')
+}

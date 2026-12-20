@@ -38,11 +38,28 @@ public class AssetService {
     @org.springframework.beans.factory.annotation.Value("${xdr.services.policy-url:http://localhost:8005}")
     private String policyServiceUrl;
 
+    /** 按 agentId 取资产主记录；供 threat-service 回填归属用 */
+    public Asset findByAgentId(String agentId) {
+        if (!StringUtils.hasText(agentId)) {
+            return null;
+        }
+        return assetMapper.selectOne(
+                new LambdaQueryWrapper<Asset>().eq(Asset::getAgentId, agentId).last("LIMIT 1"));
+    }
+
+    /** 按 agentId 取资产使用人登记信息（含三四级单位）；供 threat-service 回填归属用 */
+    public AssetUser findUserByAgentId(String agentId) {
+        if (!StringUtils.hasText(agentId)) {
+            return null;
+        }
+        return assetUserMapper.selectOne(
+                new LambdaQueryWrapper<AssetUser>().eq(AssetUser::getAgentId, agentId).last("LIMIT 1"));
+    }
+
     /**
      * S-ASSET-001: 资产自动注册/更新 (心跳时调用)
      */
-    public Asset registerOrUpdate(String agentId, Map<String, Object> assetData) {
-        Asset asset = assetMapper.selectOne(
+    public Asset registerOrUpdate(String agentId, Map<String, Object> assetData) {        Asset asset = assetMapper.selectOne(
                 new LambdaQueryWrapper<Asset>().eq(Asset::getAgentId, agentId));
 
         if (asset == null) {
@@ -152,9 +169,14 @@ public class AssetService {
             String unitLevel1, String unitLevel2, String responsiblePerson,
             List<String> ids, int limit) {
         if (ids != null && !ids.isEmpty()) {
-            return assetMapper.selectList(new LambdaQueryWrapper<Asset>()
+            // 按 id 导出同样要过组织裁剪：ids 来自前端传入，可以被手工改写。
+            // 之前这里直接 in(id, ids) 而不套 applyDataScope，等于给了一条"知道 id 就能导出
+            // 任意单位资产台账"的旁路——导出的表格比页面上能看到的更多，是最难察觉的泄露。
+            LambdaQueryWrapper<Asset> q = new LambdaQueryWrapper<Asset>()
                     .in(Asset::getId, ids)
-                    .orderByDesc(Asset::getLastHeartbeat));
+                    .orderByDesc(Asset::getLastHeartbeat);
+            applyDataScope(q);
+            return assetMapper.selectList(q);
         }
         LambdaQueryWrapper<Asset> query = buildAssetQuery(keyword, osType, status, groupId,
                 unitLevel1, unitLevel2, responsiblePerson);
@@ -192,7 +214,60 @@ public class AssetService {
         if (StringUtils.hasText(responsiblePerson)) {
             query.eq(Asset::getResponsiblePerson, responsiblePerson);
         }
+
+        applyDataScope(query);
         return query;
+    }
+
+    /**
+     * 按登录人组织层级裁剪资产可见范围。
+     *
+     * 与告警侧共用 DataScope，规则单点定义：一级看全部，二级看本级及下级，三级看本级及部门。
+     * 注意 asset 表只有 unit_level1/unit_level2 两列（三四级在 asset_user 表），
+     * 所以三级用户在这里只能裁到二级——更细的部门维度需要关联 asset_user，
+     * 当前先保证"不越界看到其他单位"，不做过度过滤（宁可多看到本二级单位内的数据）。
+     */
+    private void applyDataScope(LambdaQueryWrapper<Asset> query) {
+        com.xdr.common.datascope.DataScope scope = com.xdr.common.datascope.DataScope.current();
+        if (scope.isUnrestricted()) {
+            return;
+        }
+        if (scope.getLevel() >= 1 && StringUtils.hasText(scope.getUnit1())) {
+            query.eq(Asset::getUnitLevel1, scope.getUnit1());
+        }
+        if (scope.getLevel() >= 2 && StringUtils.hasText(scope.getUnit2())) {
+            query.eq(Asset::getUnitLevel2, scope.getUnit2());
+        }
+    }
+
+    /**
+     * 按 agentId 取数前的归属校验（所有以 agentId 为入口的接口都必须先过这一关）。
+     *
+     * <h3>为什么列表裁剪不够</h3>
+     * 列表接口做了范围裁剪，但 {@code /assets/{agentId}/summary}、{@code /events}、
+     * {@code /traffic-peers}、{@code /details} 等接口的入参是 agentId——
+     * agentId 是终端自己在注册时生成的标识，会以明文出现在告警详情、日志、共享截图里。
+     * 只要不校验归属，把这些 id 换个前缀拼进 URL 就能读到其他单位的进程、外联、取证报告。
+     * 这是"列表已裁剪"造成的假安全感：真正的越权入口在详情类接口上。
+     *
+     * <h3>为什么按"不存在"返回而不是"无权限"</h3>
+     * 与 {@link #assertVisible} 保持一致：403 会告诉攻击者该 id 有效、只是无权访问，
+     * 相当于提供了可枚举的探测面。统一报"资产不存在"，让有效与无效 id 无法区分。
+     */
+    private void assertAgentVisible(String agentId) {
+        if (!StringUtils.hasText(agentId)) {
+            throw new BusinessException("资产不存在");
+        }
+        com.xdr.common.datascope.DataScope scope = com.xdr.common.datascope.DataScope.current();
+        if (scope.isUnrestricted()) {
+            return;
+        }
+        Asset asset = assetMapper.selectOne(
+                new LambdaQueryWrapper<Asset>().eq(Asset::getAgentId, agentId));
+        if (asset == null) {
+            throw new BusinessException("资产不存在");
+        }
+        assertVisible(asset);
     }
 
     /**
@@ -202,7 +277,20 @@ public class AssetService {
         Asset asset = assetMapper.selectById(id);
         if (asset == null)
             throw new BusinessException("资产不存在");
+        // 详情页同样要挡越权：否则把列表里的 id 记下来就能直接看别单位的机器
+        assertVisible(asset);
         return asset;
+    }
+
+    /** 越权访问时按"不存在"处理，避免暴露 id 是否有效 */
+    private void assertVisible(Asset asset) {
+        // 资产表只有 unit_level1/2 两级（三/四级只存在于 asset_user），
+        // 因此后两级传 null：判定口径由 DataScope 统一维护，这里不再各自实现，
+        // 避免资产、告警、基线、合规四处的容错规则逐渐漂移。
+        com.xdr.common.datascope.DataScope scope = com.xdr.common.datascope.DataScope.current();
+        if (!scope.allows(asset.getUnitLevel1(), asset.getUnitLevel2(), null, null)) {
+            throw new BusinessException("资产不存在");
+        }
     }
 
     /**
@@ -246,11 +334,23 @@ public class AssetService {
         }
     }
 
-    /** 统计数据 (仪表盘用) */
+    /** 统计数据 (仪表盘用)，必须与列表同源裁剪 */
     public Map<String, Object> getStats() {
-        long total = assetMapper.selectCount(null);
-        long online = assetMapper.selectCount(
-                new LambdaQueryWrapper<Asset>().eq(Asset::getStatus, "ONLINE"));
+        com.xdr.common.datascope.DataScope scope = com.xdr.common.datascope.DataScope.current();
+        if (scope.isUnrestricted()) {
+            long total = assetMapper.selectCount(null);
+            long online = assetMapper.selectCount(
+                    new LambdaQueryWrapper<Asset>().eq(Asset::getStatus, "ONLINE"));
+            return Map.of("total", total, "online", online, "offline", total - online);
+        }
+        // 二级/三级单位只能看到本单位口径：顶上"终端总数"若仍是全网数字，
+        // 与下面的列表一眼就对不上，既是越权泄露也是明显的产品缺陷。
+        LambdaQueryWrapper<Asset> totalQ = new LambdaQueryWrapper<>();
+        applyDataScope(totalQ);
+        long total = assetMapper.selectCount(totalQ);
+        LambdaQueryWrapper<Asset> onlineQ = new LambdaQueryWrapper<Asset>().eq(Asset::getStatus, "ONLINE");
+        applyDataScope(onlineQ);
+        long online = assetMapper.selectCount(onlineQ);
         long offline = total - online;
         return Map.of("total", total, "online", online, "offline", offline);
     }
@@ -263,6 +363,7 @@ public class AssetService {
      * 且它要的只是"这台机器长什么样、有哪些面"，不需要 16 万字符的全量明细。
      */
     public Map<String, Object> getSummary(String agentId) {
+        assertAgentVisible(agentId);
         Asset asset = assetMapper.selectOne(new LambdaQueryWrapper<Asset>().eq(Asset::getAgentId, agentId));
         if (asset == null) {
             throw new BusinessException("资产不存在");
@@ -311,6 +412,7 @@ public class AssetService {
      * 这里只查一类、只取最近 limit 条，配合 (agent_id, asset_type, last_updated) 索引在 20ms 量级。
      */
     public List<Map<String, Object>> getRecentEvents(String agentId, String type, int limit) {
+        assertAgentVisible(agentId);
         int capped = Math.min(Math.max(limit, 1), 300);
         List<Map<String, Object>> out = new java.util.ArrayList<>();
         for (com.xdr.asset.model.HostAssetRecord record : hostAssetRecordService.getRecentEvents(agentId, type, capped)) {
@@ -333,6 +435,7 @@ public class AssetService {
      */
     public java.util.Map<String, Object> aggregateTrafficPeers(String agentId, int hours, int minBatches,
             int limit) {
+        assertAgentVisible(agentId);
         int h = Math.min(Math.max(hours, 1), 168);
         int total = hostAssetRecordService.countTrafficBatches(agentId, h);
         List<Map<String, Object>> peers = hostAssetRecordService.aggregateTrafficPeers(agentId, h, minBatches, limit);
@@ -348,6 +451,7 @@ public class AssetService {
      */
     public AssetDetailDTO getAggregatedAssetDetail(String agentId, java.time.LocalDateTime startTime,
             java.time.LocalDateTime endTime) {
+        assertAgentVisible(agentId);
         Asset asset = assetMapper.selectOne(new LambdaQueryWrapper<Asset>().eq(Asset::getAgentId, agentId));
         if (asset == null)
             throw new BusinessException("资产不存在");
@@ -442,6 +546,7 @@ public class AssetService {
     }
 
     public List<com.xdr.asset.model.HostAssetRecord> getTimelineSnapshot(String agentId, LocalDateTime timestamp) {
+        assertAgentVisible(agentId);
         if (timestamp == null) {
             return hostAssetRecordService.getCurrentSnapshot(agentId);
         }
@@ -450,11 +555,13 @@ public class AssetService {
 
     public List<com.xdr.asset.model.HostAssetRecord> getHistoryRecords(String agentId, String assetType,
             LocalDateTime startTime, LocalDateTime endTime) {
+        assertAgentVisible(agentId);
         return hostAssetRecordService.findHistoryByQuery(agentId, assetType, startTime, endTime);
     }
 
     /** 获取入侵排查报告历史 */
     public List<Map<String, Object>> getIntrusionReports(String agentId) {
+        assertAgentVisible(agentId);
         List<com.xdr.asset.model.HostAssetRecord> records = hostAssetRecordService.getRecentEvents(agentId, "INTRUSION_REPORT", 10);
         List<Map<String, Object>> reports = new ArrayList<>();
         for (com.xdr.asset.model.HostAssetRecord record : records) {
@@ -468,6 +575,8 @@ public class AssetService {
 
     /** 触发深度取证扫描指令 */
     public void triggerForensics(String agentId) {
+        // 取证会下发可执行指令到终端，越权触发等于让别人单位的机器被扫一遍
+        assertAgentVisible(agentId);
         Map<String, Object> command = new java.util.HashMap<>();
         command.put("agentId", agentId);
         command.put("commandType", "INTRUSION_SCAN");

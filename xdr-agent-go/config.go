@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const AgentVersion = "3.1.0"
+const AgentVersion = "3.1.1"
 
 // Config 是 Go 探针的配置，字段与 Python 探针的 config.yaml 保持同名同义，
 // 便于运维沿用同一份配置模板。解析器只实现标量与两级缩进（无列表），
@@ -19,6 +19,12 @@ type Config struct {
 	BaseDir         string
 	ServerURL       string
 	AgentID         string
+	// 注册凭证：与服务端 XDR_ENROLL_SECRET 一致，缺失时注册会被拒绝（HTTP 401）
+	EnrollSecret    string
+	// 是否校验服务端证书，默认 true；仅自签过渡环境可临时关闭
+	VerifyTLS       bool
+	// 自定义 CA 证书路径，相对路径按程序目录解析
+	CABundle        string
 	CommandInterval int
 	AssetInterval   int
 	ExtraInterval   int
@@ -69,6 +75,7 @@ func defaultConfig(base string) Config {
 		CacheMaxMB:         50,
 		CacheMaxRows:       200000,
 		Compress:           true,
+		VerifyTLS:          true,
 	}
 }
 
@@ -163,6 +170,26 @@ func loadConfig(path string) (Config, error) {
 
 	cfg.ServerURL = get("agent.server_url")
 	cfg.AgentID = get("agent.agent_id")
+	// 环境变量优先：批量部署时由安装脚本注入，避免密钥随配置包在多台机器间复制
+	if v := strings.TrimSpace(os.Getenv("XDR_ENROLL_SECRET")); v != "" {
+		cfg.EnrollSecret = v
+	} else {
+		cfg.EnrollSecret = get("agent.enroll_secret")
+	}
+	cfg.VerifyTLS = getBool("agent.verify_tls", cfg.VerifyTLS)
+	if v := strings.TrimSpace(os.Getenv("XDR_VERIFY_TLS")); v != "" {
+		cfg.VerifyTLS = !(strings.EqualFold(v, "0") || strings.EqualFold(v, "false") ||
+			strings.EqualFold(v, "no") || strings.EqualFold(v, "off"))
+	}
+	cfg.CABundle = get("agent.ca_bundle")
+	if v := strings.TrimSpace(os.Getenv("XDR_CA_BUNDLE")); v != "" {
+		cfg.CABundle = v
+	}
+	if cfg.CABundle != "" && !filepath.IsAbs(cfg.CABundle) {
+		// 相对路径按程序目录解析：计划任务启动时工作目录是 / 或 C:\Windows\System32，
+		// 用工作目录会导致"手工跑能通、装成服务就不通"。
+		cfg.CABundle = filepath.Join(base, cfg.CABundle)
+	}
 	cfg.CommandInterval = getInt("agent.command_interval", cfg.CommandInterval)
 	cfg.AssetInterval = getInt("collector.asset_interval", cfg.AssetInterval)
 	cfg.ExtraInterval = getInt("collector.extra_interval", cfg.ExtraInterval)
