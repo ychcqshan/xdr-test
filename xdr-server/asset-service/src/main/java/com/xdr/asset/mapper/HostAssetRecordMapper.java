@@ -52,8 +52,18 @@ public interface HostAssetRecordMapper extends BaseMapper<HostAssetRecord> {
 
         /**
          * 追加型事件的保留期清理：一次最多删 limit 行，由调用方循环，避免长事务锁表。
+         *
+         * 只清 TRAFFIC，不清 DNS：
+         *   DNS 单机每天只有几十到几百条（域名去重后），即使保留全量也远小于流量会话，
+         *   而 DNS 恰恰是"某台机器长期解析过哪些域名"这类回溯分析的唯一来源——
+         *   按天滚掉就再也查不回来了。TRAFFIC 则是单机每分钟几百条、
+         *   只在"最近是否外联、外联到谁"这个时间尺度上有价值，必须滚动清理。
+         *   两者的数据量与用途正好相反，所以保留策略也不同，不要把 DNS 合并进来。
+         *
+         * 判据用 last_updated 而不是 first_seen：会话是被反复刷新同一行的，
+         * 用 first_seen 会把"上周建立、今天仍在通信"的长连接当成过期数据删掉。
          */
-        @Delete("DELETE FROM host_asset_record WHERE asset_type IN ('TRAFFIC', 'DNS') " +
+        @Delete("DELETE FROM host_asset_record WHERE asset_type = 'TRAFFIC' " +
                         "AND last_updated < #{threshold} LIMIT #{limit}")
         int purgeExpiredEvents(@Param("threshold") LocalDateTime threshold, @Param("limit") int limit);
 

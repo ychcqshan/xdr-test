@@ -183,6 +183,19 @@
 
             <el-tab-pane label="实时进程" name="processes">
               <div class="table-container-elite">
+                <div class="tab-search-bar">
+                  <el-input
+                    v-model="keyword.processes"
+                    placeholder="搜索 PID / 进程名 / 用户 / 路径"
+                    clearable
+                    size="small"
+                    class="tab-search-input"
+                    @input="onKeywordChange('processes')"
+                  >
+                    <template #prefix><el-icon><Search /></el-icon></template>
+                  </el-input>
+                  <span class="tsb-hint">共 {{ filteredTotals.processes }} 条</span>
+                </div>
                 <el-table :data="paginatedProcesses" class="elite-table no-border-table">
                   <el-table-column prop="pid" label="PID" width="100" />
                   <el-table-column prop="name" label="进程名" width="200">
@@ -211,7 +224,7 @@
                   <el-pagination
                     v-model:current-page="processPage"
                     v-model:page-size="pageSize"
-                    :total="details?.processes?.length || 0"
+                    :total="filteredTotals.processes"
                     layout="total, prev, pager, next"
                     class="elite-pagination sm"
                   />
@@ -221,6 +234,19 @@
 
             <el-tab-pane label="网络连接" name="network">
               <div class="table-container-elite">
+                <div class="tab-search-bar">
+                  <el-input
+                    v-model="keyword.network"
+                    placeholder="搜索本地/对端地址、协议、状态、PID"
+                    clearable
+                    size="small"
+                    class="tab-search-input"
+                    @input="onKeywordChange('network')"
+                  >
+                    <template #prefix><el-icon><Search /></el-icon></template>
+                  </el-input>
+                  <span class="tsb-hint">共 {{ filteredTotals.network }} 条</span>
+                </div>
                 <el-table :data="paginatedNetwork" class="elite-table no-border-table">
                   <el-table-column prop="localAddr" label="本地地址" width="180" />
                   <el-table-column prop="remoteAddr" label="对端地址" width="180" />
@@ -232,7 +258,7 @@
                   <el-pagination
                     v-model:current-page="networkPage"
                     v-model:page-size="pageSize"
-                    :total="details?.ports?.length || 0"
+                    :total="filteredTotals.network"
                     layout="total, prev, pager, next"
                     class="elite-pagination sm"
                   />
@@ -242,6 +268,19 @@
 
             <el-tab-pane label="软件资产" name="software">
               <div class="table-container-elite">
+                <div class="tab-search-bar">
+                  <el-input
+                    v-model="keyword.software"
+                    placeholder="搜索软件名称 / 版本 / 发布者"
+                    clearable
+                    size="small"
+                    class="tab-search-input"
+                    @input="onKeywordChange('software')"
+                  >
+                    <template #prefix><el-icon><Search /></el-icon></template>
+                  </el-input>
+                  <span class="tsb-hint">共 {{ filteredTotals.software }} 条</span>
+                </div>
                 <el-table :data="paginatedSoftware" class="elite-table no-border-table">
                   <el-table-column prop="name" label="软件名称" />
                   <el-table-column prop="version" label="版本" width="180" />
@@ -252,7 +291,7 @@
                   <el-pagination
                     v-model:current-page="softwarePage"
                     v-model:page-size="pageSize"
-                    :total="details?.softwares?.length || 0"
+                    :total="filteredTotals.software"
                     layout="total, prev, pager, next"
                     class="elite-pagination sm"
                   />
@@ -263,7 +302,9 @@
             <el-tab-pane label="外设记录" name="usb">
               <div class="table-container-elite">
                 <div class="tab-header-actions mb-4 flex justify-between items-center">
-                  <span class="text-muted-sm">外设插入审计历史 (按需筛选范围)</span>
+                  <span class="text-muted-sm">
+                    外设接入审计（按设备归并：一行一台设备，插拔次数见「使用次数」）
+                  </span>
                   <el-date-picker
                     v-model="auditTimeRange"
                     type="datetimerange"
@@ -275,12 +316,34 @@
                     :disabled="isTimeMachineActive"
                   />
                 </div>
+                <div class="tab-search-bar">
+                  <el-input
+                    v-model="keyword.usb"
+                    placeholder="搜索设备名称 / 硬件 ID / 状态"
+                    clearable
+                    size="small"
+                    class="tab-search-input"
+                    @input="onKeywordChange('usb')"
+                  >
+                    <template #prefix><el-icon><Search /></el-icon></template>
+                  </el-input>
+                  <span class="tsb-hint">共 {{ filteredTotals.usb }} 台设备</span>
+                </div>
                 <el-table :data="paginatedUsb" class="elite-table no-border-table">
-                  <el-table-column prop="name" label="设备名称" min-width="150" />
-                  <el-table-column prop="deviceId" label="硬件 ID" min-width="220" show-overflow-tooltip />
-                  <el-table-column prop="lastSeen" label="最后发现" width="200">
+                  <el-table-column prop="name" label="设备名称" min-width="200" show-overflow-tooltip />
+                  <el-table-column label="首次插入" width="180">
                     <template #default="{ row }">
-                      {{ row.lastSeen ? formatDateTime(row.lastSeen) : '-' }}
+                      {{ formatDateTime(row.firstSeen || row.lastSeen) }}
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="最后插入" width="180">
+                    <template #default="{ row }">
+                      {{ formatDateTime(row.lastSeen) }}
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="使用次数" width="110" align="center">
+                    <template #default="{ row }">
+                      <span class="usb-insert-count">{{ row.insertCount || 1 }}</span>
                     </template>
                   </el-table-column>
                   <el-table-column prop="status" label="当前状态" width="120">
@@ -290,12 +353,19 @@
                       </el-tag>
                     </template>
                   </el-table-column>
+                  <el-table-column label="操作" width="100" fixed="right">
+                    <template #default="{ row }">
+                      <el-button link type="primary" size="small" @click="showUsbDetail(row)">
+                        详情
+                      </el-button>
+                    </template>
+                  </el-table-column>
                 </el-table>
                 <div class="pagination-sub">
                   <el-pagination
                     v-model:current-page="usbPage"
                     v-model:page-size="pageSize"
-                    :total="details?.usbDevices?.length || 0"
+                    :total="filteredTotals.usb"
                     layout="total, prev, pager, next"
                     class="elite-pagination sm"
                   />
@@ -317,6 +387,19 @@
                     @change="fetchData"
                     :disabled="isTimeMachineActive"
                   />
+                </div>
+                <div class="tab-search-bar">
+                  <el-input
+                    v-model="keyword.logins"
+                    placeholder="搜索登录账户 / 源 IP / 会话方式"
+                    clearable
+                    size="small"
+                    class="tab-search-input"
+                    @input="onKeywordChange('logins')"
+                  >
+                    <template #prefix><el-icon><Search /></el-icon></template>
+                  </el-input>
+                  <span class="tsb-hint">共 {{ filteredTotals.logins }} 条</span>
                 </div>
                 <el-table :data="paginatedLogins" class="elite-table no-border-table">
                   <el-table-column prop="userName" label="登录账户" width="180">
@@ -350,7 +433,7 @@
                   <el-pagination
                     v-model:current-page="loginPage"
                     v-model:page-size="pageSize"
-                    :total="details?.logins?.length || 0"
+                    :total="filteredTotals.logins"
                     layout="total, prev, pager, next"
                     class="elite-pagination sm"
                   />
@@ -375,6 +458,20 @@
                     @change="fetchData"
                     :disabled="isTimeMachineActive"
                   />
+                </div>
+
+                <div class="tab-search-bar">
+                  <el-input
+                    v-model="keyword.traffic"
+                    placeholder="搜索源/目的 IP、端口、协议"
+                    clearable
+                    size="small"
+                    class="tab-search-input"
+                    @input="onKeywordChange('traffic')"
+                  >
+                    <template #prefix><el-icon><Search /></el-icon></template>
+                  </el-input>
+                  <span class="tsb-hint">筛选后 {{ filteredTotals.traffic }} 条</span>
                 </div>
 
                 <div v-if="trafficRows.length" class="audit-strip">
@@ -453,7 +550,7 @@
                   <el-pagination
                     v-model:current-page="trafficPage"
                     v-model:page-size="pageSize"
-                    :total="trafficRows.length"
+                    :total="filteredTotals.traffic"
                     layout="total, prev, pager, next"
                     class="elite-pagination sm"
                   />
@@ -481,6 +578,20 @@
                     @change="fetchData"
                     :disabled="isTimeMachineActive"
                   />
+                </div>
+
+                <div class="tab-search-bar">
+                  <el-input
+                    v-model="keyword.dns"
+                    placeholder="搜索域名"
+                    clearable
+                    size="small"
+                    class="tab-search-input"
+                    @input="onKeywordChange('dns')"
+                  >
+                    <template #prefix><el-icon><Search /></el-icon></template>
+                  </el-input>
+                  <span class="tsb-hint">筛选后 {{ filteredTotals.dns }} 条</span>
                 </div>
 
                 <div class="dns-layout" v-if="dnsRows.length">
@@ -511,7 +622,7 @@
                       <el-pagination
                         v-model:current-page="dnsPage"
                         v-model:page-size="pageSize"
-                        :total="dnsRows.length"
+                        :total="filteredTotals.dns"
                         layout="total, prev, pager, next"
                         class="elite-pagination sm"
                       />
@@ -604,6 +715,53 @@
         </div>
       </el-col>
     </el-row>
+
+    <!-- 外设详情抽屉：表格只保留"设备名称/首次插入/最后插入/使用次数/状态"，
+         硬件 ID、盘符等排查才用到的字段收进这里，避免主表被长字符串挤爆。 -->
+    <el-drawer v-model="usbDrawerVisible" title="外设接入详情" size="440px">
+      <div v-if="usbDetailRow" class="usb-detail-panel">
+        <div class="udp-row">
+          <span class="udp-k">设备名称</span>
+          <span class="udp-v">{{ usbDetailRow.name || '—' }}</span>
+        </div>
+        <div class="udp-row">
+          <span class="udp-k">设备类型</span>
+          <span class="udp-v">{{ usbClassText(usbDetailRow.class) }}</span>
+        </div>
+        <div class="udp-row">
+          <span class="udp-k">当前状态</span>
+          <span class="udp-v">
+            <el-tag :type="usbDetailRow.status === 'CONNECTED' ? 'success' : 'info'" size="small">
+              {{ usbDetailRow.status === 'CONNECTED' ? '已连接' : '历史记录' }}
+            </el-tag>
+          </span>
+        </div>
+        <div class="udp-row">
+          <span class="udp-k">首次插入</span>
+          <span class="udp-v">{{ formatDateTime(usbDetailRow.firstSeen || usbDetailRow.lastSeen) }}</span>
+        </div>
+        <div class="udp-row">
+          <span class="udp-k">最后插入</span>
+          <span class="udp-v">{{ formatDateTime(usbDetailRow.lastSeen) }}</span>
+        </div>
+        <div class="udp-row">
+          <span class="udp-k">使用次数</span>
+          <span class="udp-v">{{ usbDetailRow.insertCount || 1 }} 次</span>
+        </div>
+        <div class="udp-row udp-block">
+          <span class="udp-k">硬件 ID</span>
+          <code class="udp-code">{{ usbDetailRow.deviceId || '—' }}</code>
+        </div>
+        <div v-if="usbDetailRow.driveLetters?.length" class="udp-row">
+          <span class="udp-k">当前盘符</span>
+          <span class="udp-v">{{ usbDetailRow.driveLetters.join(' / ') }}</span>
+        </div>
+        <div class="udp-row udp-block">
+          <span class="udp-k">原始快照</span>
+          <pre class="udp-code">{{ JSON.stringify(usbDetailRow, null, 2) }}</pre>
+        </div>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -647,44 +805,122 @@ const auditTimeRange = ref<any>([])
 const trafficRows = computed<any[]>(() => details.value?.traffic || [])
 const dnsRows = computed<any[]>(() => details.value?.dnsQueries || [])
 
+/* ---------------- 七表统一查询 ----------------
+ * 为什么在前端过滤而不是加后端接口：
+ *   详情接口一次已把数据（USB 归并后几十行、进程/软件千级、流量最多 2000 行）
+ *   全量下发，再翻页只需在本地切片。加后端查询接口等于把同一份数据再取一遍，
+ *   还引入"筛选后分页该由谁算"的一致性问题。
+ *   真正需要服务端发力的是时间范围（已由 auditTimeRange → fetchData 承担）。
+ */
+
+/** 各表关键词。分表存储，切标签互不影响，也不会因切页丢失。 */
+const keyword = ref<Record<string, string>>({
+  processes: '', network: '', software: '', usb: '',
+  logins: '', traffic: '', dns: ''
+})
+
+function onKeywordChange(tab: string) {
+  // 搜索条件一变就回第一页，否则停在第 8 页看到空表会以为没数据
+  const pageMap: Record<string, any> = {
+    processes: processPage, network: networkPage, software: softwarePage,
+    usb: usbPage, logins: loginPage, traffic: trafficPage, dns: dnsPage
+  }
+  if (pageMap[tab]) pageMap[tab].value = 1
+}
+
+/** 大小写不敏感的多字段包含匹配。值缺失当作空串，不会因 null 抛错。 */
+function matchRow(row: any, fields: string[], kw: string) {
+  if (!kw) return true
+  const q = kw.trim().toLowerCase()
+  if (!q) return true
+  return fields.some((f) => String(row?.[f] ?? '').toLowerCase().includes(q))
+}
+
+/** 过滤 + 分页的通用实现：先筛后排页，total 用筛选后的长度 */
+function pageOf(rows: any[], pageRef: any, kw: string, fields: string[]) {
+  const filtered = kw.trim() ? rows.filter((r) => matchRow(r, fields, kw)) : rows
+  const start = (pageRef.value - 1) * pageSize.value
+  return { rows: filtered.slice(start, start + pageSize.value), total: filtered.length }
+}
+
+/** 各表的可搜索字段（对运维排查最常用的那几列） */
+const SEARCH_FIELDS: Record<string, string[]> = {
+  processes: ['pid', 'name', 'username', 'path'],
+  network: ['localAddr', 'remoteAddr', 'protocol', 'status', 'pid'],
+  software: ['name', 'version', 'publisher', 'installDate'],
+  usb: ['name', 'deviceId', 'status'],
+  logins: ['userName', 'terminal', 'loginTime', 'sourceIp', 'status'],
+  traffic: ['srcIp', 'srcPort', 'dstIp', 'dstPort', 'protocol'],
+  dns: ['querydnsname']
+}
+
+/** 当前标签页的筛选结果（供分页组件显示 total） */
+const filteredTotals = computed<Record<string, number>>(() => {
+  const g = (tab: string, rows: any[]) =>
+    keyword.value[tab]?.trim()
+      ? rows.filter((r) => matchRow(r, SEARCH_FIELDS[tab], keyword.value[tab])).length
+      : rows.length
+  return {
+    processes: g('processes', details.value?.processes || []),
+    network: g('network', details.value?.ports || []),
+    software: g('software', details.value?.softwares || []),
+    usb: g('usb', details.value?.usbDevices || []),
+    logins: g('logins', details.value?.logins || []),
+    traffic: g('traffic', trafficRows.value),
+    dns: g('dns', dnsRows.value)
+  }
+})
+
 const paginatedDns = computed(() => {
-  const start = (dnsPage.value - 1) * pageSize.value
-  return dnsRows.value.slice(start, start + pageSize.value)
+  const { rows } = pageOf(dnsRows.value, dnsPage, keyword.value.dns, SEARCH_FIELDS.dns)
+  return rows
 })
 
 const paginatedProcesses = computed(() => {
-  if (!details.value?.processes) return []
-  const start = (processPage.value - 1) * pageSize.value
-  return details.value.processes.slice(start, start + pageSize.value)
+  const { rows } = pageOf(details.value?.processes || [], processPage, keyword.value.processes, SEARCH_FIELDS.processes)
+  return rows
 })
 
 const paginatedNetwork = computed(() => {
-  if (!details.value?.ports) return []
-  const start = (networkPage.value - 1) * pageSize.value
-  return details.value.ports.slice(start, start + pageSize.value)
+  const { rows } = pageOf(details.value?.ports || [], networkPage, keyword.value.network, SEARCH_FIELDS.network)
+  return rows
 })
 
 const paginatedSoftware = computed(() => {
-  if (!details.value?.softwares) return []
-  const start = (softwarePage.value - 1) * pageSize.value
-  return details.value.softwares.slice(start, start + pageSize.value)
+  const { rows } = pageOf(details.value?.softwares || [], softwarePage, keyword.value.software, SEARCH_FIELDS.software)
+  return rows
 })
 
 const paginatedUsb = computed(() => {
-  if (!details.value?.usbDevices) return []
-  const start = (usbPage.value - 1) * pageSize.value
-  return details.value.usbDevices.slice(start, start + pageSize.value)
+  const { rows } = pageOf(details.value?.usbDevices || [], usbPage, keyword.value.usb, SEARCH_FIELDS.usb)
+  return rows
 })
 
+/* 外设详情抽屉 */
+const usbDrawerVisible = ref(false)
+const usbDetailRow = ref<any>(null)
+
+function showUsbDetail(row: any) {
+  usbDetailRow.value = row
+  usbDrawerVisible.value = true
+}
+
+function usbClassText(cls?: string) {
+  if (!cls) return '—'
+  const c = String(cls).toUpperCase()
+  if (c === 'CDROM') return '外置光驱 / 刻录设备'
+  if (c === 'DISKDRIVE') return '移动存储（U 盘 / 移动硬盘）'
+  return cls
+}
+
 const paginatedLogins = computed(() => {
-  if (!details.value?.logins) return []
-  const start = (loginPage.value - 1) * pageSize.value
-  return details.value.logins.slice(start, start + pageSize.value)
+  const { rows } = pageOf(details.value?.logins || [], loginPage, keyword.value.logins, SEARCH_FIELDS.logins)
+  return rows
 })
 
 const paginatedTraffic = computed(() => {
-  const start = (trafficPage.value - 1) * pageSize.value
-  return trafficRows.value.slice(start, start + pageSize.value)
+  const { rows } = pageOf(trafficRows.value, trafficPage, keyword.value.traffic, SEARCH_FIELDS.traffic)
+  return rows
 })
 
 /* ---------------- 流量 / DNS 汇总 ---------------- */
@@ -1929,5 +2165,86 @@ function shortId(id?: string) {
   .dns-side {
     display: none;
   }
+}
+
+/* ---------------- 七表统一查询栏 ---------------- */
+
+.tab-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.tab-search-input {
+  max-width: 340px;
+}
+
+.tsb-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---------------- 外设详情抽屉 ---------------- */
+.usb-insert-count {
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.usb-detail-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.udp-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px dashed #EEF1F6;
+}
+
+.udp-row:last-child {
+  border-bottom: none;
+}
+
+.udp-block {
+  flex-direction: column;
+  gap: 6px;
+}
+
+.udp-k {
+  flex: 0 0 76px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.udp-v {
+  flex: 1;
+  font-size: 13px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+/* 硬件 ID 与原始快照：等宽字体 + 可换行，长 PNP 路径不被截断 */
+.udp-code {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  background: #F6F8FB;
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-secondary, #475569);
+  word-break: break-all;
+  white-space: pre-wrap;
+  max-height: 260px;
+  overflow: auto;
 }
 </style>

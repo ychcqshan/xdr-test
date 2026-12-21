@@ -57,15 +57,29 @@ def _scapy_ready() -> bool:
 
 
 def _npcap_ready() -> bool:
-    """Npcap / WinPcap 是否安装（只看驱动文件是否存在，不实际打开网卡）"""
+    """Npcap / WinPcap 是否安装（只看驱动文件是否存在，不实际打开网卡）
+
+    必须同时查 System32 与 SysWOW64：
+        64 位系统上 Npcap 会按安装包位数分别落盘。如果探针是 32 位产物跑在
+        64 位系统上（Win7 产线就是这种组合），Windows 的文件系统重定向会让
+        进程"看到"的 System32 实际是 SysWOW64，而 Npcap 安装器可能只往真正的
+        System32 写了 wpcap.dll —— 只查一条路径就会得出"Npcap 未安装"的
+        错误结论，进而把流量能力整体关掉（页面表现：流量永远为空，
+        而系统里 Npcap 明明装着）。
+    """
     if not is_windows():
         return True
     system_root = os.environ.get('SystemRoot', r'C:\Windows')
     candidates = [
         os.path.join(system_root, 'System32', 'Npcap', 'wpcap.dll'),
         os.path.join(system_root, 'System32', 'wpcap.dll'),
+        os.path.join(system_root, 'SysWOW64', 'Npcap', 'wpcap.dll'),
+        os.path.join(system_root, 'SysWOW64', 'wpcap.dll'),
     ]
-    return any(os.path.exists(p) for p in candidates)
+    if any(os.path.exists(p) for p in candidates):
+        return True
+    logger.warning("未在 System32/SysWOW64 找到 wpcap.dll，Npcap 可能未安装")
+    return False
 
 
 def _read_os_release() -> dict:

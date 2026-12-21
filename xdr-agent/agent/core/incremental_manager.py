@@ -43,6 +43,11 @@ class IncrementalManager:
         except Exception as e:
             logger.error(f"保存增量状态失败: {e}")
 
+    # 这些字段每轮采集都会变，但变化不代表"资产状态发生变化"。
+    # 不排除的话，带采集时间戳的类别（USB 的 lastSeen、进程的 cpuPercent）
+    # 每轮都会被判成 UPDATE 而无条件上报，形成"同一台设备反复上报"。
+    _VOLATILE_FIELDS = {'cpuPercent', 'memoryPercent', 'lastSeen', 'timestamp'}
+
     def get_diff(self, category: str, current_data: List[Dict[str, Any]], key_fields: List[str]) -> Tuple[str, List[Dict[str, Any]]]:
         """
         计算差异
@@ -89,7 +94,7 @@ class IncrementalManager:
                 h_item = history_map[key]
                 significant_change = False
                 for k, v in item.items():
-                    if k in ['cpuPercent', 'memoryPercent']: continue
+                    if k in self._VOLATILE_FIELDS: continue
                     if v != h_item.get(k):
                         significant_change = True
                         break

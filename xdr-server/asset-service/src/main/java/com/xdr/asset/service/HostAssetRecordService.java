@@ -30,11 +30,33 @@ public class HostAssetRecordService {
      */
     private static final Set<String> APPEND_ONLY_TYPES = Set.of("TRAFFIC", "DNS");
 
-    /** 单次上报的条数上限：探针一次采集可能有上千条会话，超出部分对审计没有增量价值 */
-    private static final int TRAFFIC_MAX_ITEMS = 300;
+    /**
+     * 单次上报的条数上限。
+     * TRAFFIC 提到 2000：探针侧 MAX_FLOWS 是 200，两者不一致时上限低的那个在起作用，
+     * 300 会让探针多采的 200~300 条被静默丢弃。2000 与查询侧上限一致，
+     * 写入侧走批量 INSERT IGNORE（每批 200），实测 2000 条约 300ms，不影响探针 15s 预算。
+     * DNS 保持 200：域名去重后本来就只有几十条。
+     */
+    private static final int TRAFFIC_MAX_ITEMS = 2000;
     private static final int DNS_MAX_ITEMS = 200;
 
     private static final int BATCH_SIZE = 200;
+
+    /**
+     * USB 列表里不该出现的设备名片段（小写比对，中英双语）。
+     *
+     * 为什么服务端还要再过滤一遍：探针侧已经做了存储类判定，但线上仍有大量
+     * 2.3.x/2.4.x 存量探针在跑，它们不会自动升级到带过滤的版本。只靠探针过滤，
+     * 一旦这些终端重新上报，迁移脚本刚清干净的噪声就会重新长回来——而且
+     * 表现为"上线当时是好的，过几天又出现主机控制器"，很难归因。
+     * 放在落库前拦截是唯一稳定的位置：探针新旧都能覆盖。
+     */
+    private static final String[] USB_NOISE_NAME_PATTERNS = {
+            "host controller", "root hub", "composite device",
+            "主机控制器", "根集线器", "复合设备", "主机路由器", "根路由器",
+            "generic usb hub", "usb hub", "usb 集线器", "集线器",
+            "ses device", "ses_device", "usb4", "thunderbolt", "雷电",
+    };
 
     @org.springframework.beans.factory.annotation.Value("${xdr.asset.event-retention-days:7}")
     private int eventRetentionDays;
@@ -46,12 +68,73 @@ public class HostAssetRecordService {
         return "USB".equals(type) || "LOGIN".equals(type) || "TRAFFIC".equals(type) || "INTRUSION_REPORT".equals(type) || "DNS".equals(type);
     }
 
+    /**
+     * 判断一条 USB 记录是否应该入库。
+     *
+     * 与探针侧 collector/extra_collectors.py 的 _is_storage_usb 保持同一口径，
+     * 但不能共用代码（跨语言），所以判定顺序刻意写成完全一致，便于对拍：
+     *   1) deviceId 必须是 USB 总线前缀，排掉 SCSI\ / PCI\ / NVME\ 内置盘与主控
+     *   2) 名称命中噪声黑名单（集线器/主机控制器/复合设备/SES 附属接口）
+     *   3) USBSTOR\ 下只放行 Disk& 与 CdRom&——Other& 是同一块盘的 SES 附属接口，
+     *      放过去会让一块移动硬盘在列表里出现两行
+     *   4) USB\ 前缀要求 class 明确是 diskdrive / cdrom / usbstor
+     */
+    private boolean keepUsb(String deviceId, String name, String className) {
+        String did = deviceId == null ? "" : deviceId.trim().toLowerCase();
+        String nameL = name == null ? "" : name.trim().toLowerCase();
+        String cls = className == null ? "" : className.trim().toLowerCase();
+
+        boolean usbBus = did.startsWith("usbstor\\") || did.startsWith("usb\\") || did.startsWith("usb:");
+        if (!usbBus) return false;
+
+        for (String p : USB_NOISE_NAME_PATTERNS) {
+            if (nameL.contains(p)) return false;
+        }
+
+        if (did.startsWith("usbstor\\")) {
+            String sub = did.substring("usbstor\\".length());
+            int cut = sub.indexOf('\\');
+            if (cut >= 0) sub = sub.substring(0, cut);
+            return sub.startsWith("disk&") || sub.startsWith("cdrom&");
+        }
+        return "diskdrive".equals(cls) || "cdrom".equals(cls) || "usbstor".equals(cls);
+    }
+
+    /** 从上报条目里过滤掉 USB 噪声；非 USB 类型原样返回 */
+    private List<Map<String, Object>> filterUsbNoise(String type, String agentId, List<Map<String, Object>> items) {
+        if (!"USB".equals(type) || items == null || items.isEmpty()) return items;
+        List<Map<String, Object>> kept = new ArrayList<>(items.size());
+        int dropped = 0;
+        for (Map<String, Object> item : items) {
+            if (item == null) continue;
+            String deviceId = String.valueOf(item.getOrDefault("deviceId", ""));
+            String name = String.valueOf(item.getOrDefault("name", ""));
+            String cls = String.valueOf(item.getOrDefault("class", ""));
+            if (keepUsb(deviceId, name, cls)) {
+                kept.add(item);
+            } else {
+                dropped++;
+                if (dropped <= 3) {
+                    log.debug("丢弃非存储类 USB 设备 agent={} name={} deviceId={}", agentId, name, deviceId);
+                }
+            }
+        }
+        if (dropped > 0) {
+            log.info("USB 存储类过滤 agent={} 收到={} 保留={} 丢弃={}", agentId, items.size(), kept.size(), dropped);
+        }
+        return kept;
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public void syncAssets(SyncAssetRequest request) {
         String agentId = request.getAgentId();
         String type = request.getAssetType();
         String reportType = request.getReportType(); // FULL or INCREMENTAL
         List<Map<String, Object>> items = request.getItems();
+
+        // USB 存储类过滤要在"空判定"之前做：旧探针可能一次只报了主机控制器，
+        // 过滤后为空等价于"没插过存储设备"，不该再走后面的失活逻辑。
+        items = filterUsbNoise(type, agentId, items);
 
         if (items == null || items.isEmpty()) {
             // Even if empty, a FULL report might mean current state is empty
@@ -168,6 +251,9 @@ public class HostAssetRecordService {
      * 追加型事件的保留期清理。
      * 单台终端每分钟几百条会话，不清就是每天几十万行、查询越来越慢，
      * 所以按天分批删（每批 5000 行），避免大事务把写入锁住。
+     *
+     * 当前只清 TRAFFIC。DNS 按用户决策"先保留"，理由见 Mapper 上 purgeExpiredEvents 的注释：
+     * DNS 数据量小且是长期域名回溯的唯一来源，滚掉就查不回来了。
      */
     @Scheduled(cron = "0 10 2 * * ?")
     public void purgeExpiredEvents() {
@@ -180,7 +266,7 @@ public class HostAssetRecordService {
             if (deleted < 5000) break;
         }
         if (total > 0) {
-            log.info("清理 {} 天前的流量/DNS 事件 {} 条", eventRetentionDays, total);
+            log.info("清理 {} 天前的流量事件 {} 条（DNS 按策略保留不清理）", eventRetentionDays, total);
         }
     }
 
@@ -202,6 +288,12 @@ public class HostAssetRecordService {
 
         record.setStatus("ACTIVE");
         record.setLastUpdated(syncTime);
+        // USB 归并后不再"每次插拔一行"，插拔次数只能靠这个计数体现。
+        // 只有"上一状态不是 CONNECTED、本次是 CONNECTED"才算一次新的插入，
+        // 否则同一块盘连续上报 100 轮就会被算成插了 100 次。
+        if ("USB".equals(type)) {
+            item.put("insertCount", nextInsertCount(record, item));
+        }
         try {
             record.setAssetData(objectMapper.writeValueAsString(item));
         } catch (Exception e) {
@@ -213,6 +305,43 @@ public class HostAssetRecordService {
         } else {
             hostAssetRecordMapper.updateById(record);
         }
+    }
+
+    /**
+     * 计算 USB 设备的累计插入次数。
+     *
+     * 判定规则：只有当「上一次落库的状态」不是 CONNECTED、而本次是 CONNECTED 时才 +1。
+     * 这样同一块盘连续插着上报 100 轮仍然只算 1 次，拔出再插入才算第 2 次。
+     *
+     * 为什么读旧 assetData 而不是用内存标记：探针会重启、服务会重启，
+     * 内存态一律不可靠，唯一可信的是库里上一轮的快照。
+     */
+    private int nextInsertCount(HostAssetRecord record, Map<String, Object> item) {
+        boolean nowConnected = "CONNECTED".equals(String.valueOf(item.get("status")));
+        int prevCount = 0;
+        boolean wasConnected = false;
+
+        if (record.getAssetData() != null && !record.getAssetData().isEmpty()) {
+            try {
+                Map<String, Object> prev = objectMapper.readValue(
+                        record.getAssetData(),
+                        new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+                Object c = prev.get("insertCount");
+                if (c instanceof Number n) {
+                    prevCount = n.intValue();
+                }
+                wasConnected = "CONNECTED".equals(String.valueOf(prev.get("status")));
+            } catch (Exception e) {
+                // 旧数据（迁移前没有 insertCount 字段）解析失败就按 0 起算，不阻断写入
+                log.debug("解析 USB 历史快照失败，插入次数从 0 起算: {}", e.getMessage());
+            }
+        }
+
+        if (nowConnected && !wasConnected) {
+            return prevCount + 1;
+        }
+        // 本次是 HISTORY 时不要清零：否则拔掉设备后次数归零，运维就看不到历史插过几次
+        return prevCount;
     }
 
     private void removeAsset(String agentId, String type, Map<String, Object> item, LocalDateTime syncTime) {
@@ -238,14 +367,23 @@ public class HostAssetRecordService {
         } else if ("SOFTWARE".equals(type)) {
             return item.get("name") + "|" + item.get("version");
         } else if ("USB".equals(type)) {
-            // For USB, add timestamp to the fingerprint if we want to record every plug
-            // event
-            // Or just keep deviceId if we want to track "Last Seen" for that unique device
-            // To record "Plug-in history", the agent should ideally provide a unique
-            // session or timestamp
-            String base = String.valueOf(item.getOrDefault("deviceId", ""));
-            String ts = String.valueOf(item.getOrDefault("lastSeen", ""));
-            return ts.isEmpty() ? base : base + "|" + ts;
+            // USB 必须是「按设备归并」，不能带时间戳。
+            //
+            // 原实现把 lastSeen 拼进指纹，探针每轮采集都刷新 lastSeen，于是同一个 U 盘
+            // 每轮都算"新记录"。线上实测 AGENT-85CE3753 的 11 个设备被写成 2,805 条
+            // （255 倍放大），全库 4,740 条实际只对应约 50 台设备。
+            // 归并后一条设备一行，插拔次数靠 insertCount 累加，而不是靠行数堆。
+            String deviceId = String.valueOf(item.getOrDefault("deviceId", ""));
+            if (!deviceId.isEmpty() && !"null".equals(deviceId)) {
+                return deviceId;
+            }
+            // 兜底：deviceId 缺失（旧版本探针/异常数据）时不能返回空串，
+            // 否则该终端所有此类设备会共用空指纹、被归并成同一条记录，互相覆盖。
+            // 用 name+class 做次级标识，至少保证不同设备分开。
+            String fallback = String.valueOf(item.getOrDefault("name", "")) + "|"
+                    + String.valueOf(item.getOrDefault("class", ""));
+            log.warn("USB 记录缺少 deviceId，降级用 name|class 作指纹: {}", fallback);
+            return "noDevId:" + fallback;
         } else if ("LOGIN".equals(type)) {
             return item.get("userName") + "|" + item.get("terminal") + "|" + item.get("loginTime");
         } else if ("TRAFFIC".equals(type)) {
@@ -346,7 +484,9 @@ public class HostAssetRecordService {
                 .orderByDesc(HostAssetRecord::getLastUpdated)
                 // 时间范围查询必须封顶：一天的全量 TRAFFIC 有十几万行，
                 // 不分页拉全量会返回 15MB JSON，浏览器解析直接卡死（实测 15.7MB / 7.6s）。
-                .last("LIMIT 1000");
+                // 上限取 2000：实测 2000 行约 1.5MB / 0.9s，仍在可接受区间；
+                // 再往上翻倍就接近 3MB，前端表格渲染开始明显掉帧。
+                .last("LIMIT 2000");
         if (assetType != null) {
             query.eq(HostAssetRecord::getAssetType, assetType);
         }

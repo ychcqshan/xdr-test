@@ -493,11 +493,13 @@ public class AssetService {
                 /* ignore */ }
         }
 
-        // 2. 获取事件类资产的历史记录 (USB, LOGIN, TRAFFIC) - 如果有时间范围则全量取，否则取最近 50 条
-        populateEventAssets(agentId, "USB", detail.getUsbDevices(), startTime, endTime);
-        populateEventAssets(agentId, "LOGIN", detail.getLogins(), startTime, endTime);
-        populateEventAssets(agentId, "TRAFFIC", detail.getTraffic(), startTime, endTime);
-        populateEventAssets(agentId, "DNS", detail.getDnsQueries(), startTime, endTime);
+        // 2. 获取事件类资产的历史记录 (USB, LOGIN, TRAFFIC) - 如果有时间范围则全量取，否则取最近 N 条
+        //    USB 自 v2.17 起按设备归并（一设备一行），50 条对多盘位工作站偏紧，
+        //    这里单独放宽到 500 —— 归并后正常终端只有几十行，不会撑大响应。
+        populateEventAssets(agentId, "USB", detail.getUsbDevices(), startTime, endTime, 500);
+        populateEventAssets(agentId, "LOGIN", detail.getLogins(), startTime, endTime, 50);
+        populateEventAssets(agentId, "TRAFFIC", detail.getTraffic(), startTime, endTime, 50);
+        populateEventAssets(agentId, "DNS", detail.getDnsQueries(), startTime, endTime, 50);
         
         // 3. 风险聚合数据 (侧边栏动态化)
         try {
@@ -527,18 +529,24 @@ public class AssetService {
     }
 
     private void populateEventAssets(String agentId, String type, List<Map<String, Object>> targetList,
-            java.time.LocalDateTime startTime, java.time.LocalDateTime endTime) {
+            java.time.LocalDateTime startTime, java.time.LocalDateTime endTime, int recentLimit) {
         List<com.xdr.asset.model.HostAssetRecord> eventRecords;
         if (startTime != null && endTime != null) {
             // DB-side filtering by type
             eventRecords = hostAssetRecordService.findHistoryByQuery(agentId, type, startTime, endTime);
         } else {
-            eventRecords = hostAssetRecordService.getRecentEvents(agentId, type, 50);
+            eventRecords = hostAssetRecordService.getRecentEvents(agentId, type, recentLimit);
         }
 
         for (com.xdr.asset.model.HostAssetRecord record : eventRecords) {
             try {
                 Map<String, Object> data = objectMapper.readValue(record.getAssetData(), new TypeReference<Map<String, Object>>() {});
+                // 归并后的记录：firstSeen 以库内首见时间为准（探针不维护）。
+                // 注意不能用 putIfAbsent —— 旧数据里 firstSeen 键存在但值为 null，
+                // putIfAbsent 只在键缺失时才写，会让页面上"首次插入"永远空白。
+                if (record.getFirstSeen() != null) {
+                    data.put("firstSeen", record.getFirstSeen().toString());
+                }
                 targetList.add(data);
             } catch (Exception e) {
                 /* ignore */ }

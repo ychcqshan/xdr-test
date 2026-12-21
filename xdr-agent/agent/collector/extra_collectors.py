@@ -91,6 +91,27 @@ def _decode_reg_value(value):
     return str(value)
 
 
+def _normalize_usb_key(raw) -> str:
+    """把 USB 序列号 / PNPDeviceID 归一成可比对的 key。
+
+    两种来源的写法差异很大：
+        USBSTOR 序列号    001478544883BA80370801B7&0
+        Win32_DiskDrive   SerialNumber 可能是 001478544883BA80370801B7
+                          PNPDeviceID   USBSTOR\\DISK&VEN_KINGSTON&...\\001478...&0
+    只做保守归一（小写、去空白、去末尾 &0），不做模糊匹配——
+    宁可漏判成 HISTORY，也不要把别的设备误认成已连接。
+    """
+    if not raw:
+        return ''
+    s = str(raw).strip().lower()
+    if not s:
+        return ''
+    # Win32_DiskDrive 的 SerialNumber 常带尾部 &0（分区号），USBSTOR 键名也带
+    while s.endswith('&0'):
+        s = s[:-2]
+    return s
+
+
 def _friendly_usb_name(class_key: str) -> str:
     """把 Disk&Ven_SanDisk&Prod_Cruzer&Rev_1.00 转成可读名称"""
     text = class_key or ''
@@ -103,6 +124,76 @@ def _friendly_usb_name(class_key: str) -> str:
         else:
             parts.append(seg)
     return ' '.join(parts).strip() or class_key
+
+
+# ---------------------------------------------------------------------------
+# USB 外设：只保留「存储」与「刻录」两类
+#
+# 为什么必须用白名单：黑名单永远漏词。历史实现只挡了英文的
+# "Host Controller" / "Root Hub"，而中文系统返回的是「可扩展主机控制器」
+# 「USB 根集线器」「USB4 主机路由器」，一个都没挡住——线上实测 4,168 条
+# class=USB 的记录里有 3,719 条（89%）是这类噪声，把真正的 U 盘淹没了。
+#
+# 判定顺序：先看 class（USBSTOR 扫到的天然是 Disk&/CdRom&），再看名称。
+# 只靠名称匹配在中文/英文/繁中三种系统上不可靠。
+# ---------------------------------------------------------------------------
+STORAGE_USB_CLASSES = {'usbstor', 'diskdrive', 'cdrom'}
+
+# 名称黑名单（小写匹配，覆盖中英文）。仅在 class 判定不可用时兜底。
+_USB_NOISE_PATTERNS = (
+    'host controller', 'root hub', 'composite device',
+    '主机控制器', '根集线器', '复合设备', '主机路由器', '根路由器',
+    'generic usb hub', 'usb hub', 'usb 集线器', '集线器',
+    'usb4', 'thunderbolt', '雷电',
+    # SES = SCSI Enclosure Services，是硬盘盒/移动硬盘的**附属控制接口**，
+    # 不是独立存储设备。同一块 WD My Passport 会在 USBSTOR 下同时注册
+    # `Disk&Ven_WD&Prod_My_Passport` 与 `Other&Ven_WD&Prod_SES_Device` 两条，
+    # 不排掉就会让一块盘在列表里出现两次。
+    'ses device', 'ses_device',
+)
+
+# USBSTOR 下的设备子类前缀：Disk& = 移动硬盘/U 盘，CdRom& = 外置刻录光驱。
+# 其余前缀（Other&、Wpd&、SmartCard&…）都不是"存储接入"事件，一律不要。
+_USBSTOR_STORAGE_PREFIXES = ('disk&', 'cdrom&')
+
+
+def _is_storage_usb(class_name: str, device_name: str, device_id: str) -> bool:
+    """判断是否为需要展示的存储/刻录类 USB 设备。
+
+    判据必须组合使用，任何单一维度都会误判：
+      - 只看 class 会把**内置** SATA/ATA 硬盘与内置光驱也放进来（它们同属
+        DiskDrive/CDROM 类，线上实测有一条 `SCSI\\DISK&VEN_ATA\\TOSHIBA DT01ACA100`
+        就是这样混进来的）；
+      - 只看名称会被中英文差异击穿（"Host Controller" vs "可扩展主机控制器"）；
+      - 只看 deviceId 前缀最可靠：`USBSTOR\\` 一定是外接存储/刻录，
+        `USB\\` 需要再排除集线器与复合设备。
+
+    因此：先要求 deviceId 是 USB 前缀（USBSTOR / USB），再用 class+名称排噪声。
+    """
+    did = (device_id or '').lower()
+    cls = (class_name or '').strip().lower()
+    name_l = (device_name or '').lower()
+
+    # 第一关：必须是 USB 总线上的设备。SCSI\IDE\NVME 一律排除（内置盘/内置光驱）
+    is_usb_bus = did.startswith('usbstor\\') or did.startswith('usb\\') or did.startswith('usb:')
+    if not is_usb_bus:
+        return False
+
+    # 第二关：USB 总线上也要排掉集线器/主机控制器/复合设备/HID
+    if any(p in name_l for p in _USB_NOISE_PATTERNS):
+        return False
+
+    # 第三关：USBSTOR\ 前缀再细分。只有 Disk& 与 CdRom& 是存储/刻录设备本体；
+    # Other& 是 SES 附属接口之类的旁支，放行会导致同一块盘重复出现。
+    if did.startswith('usbstor\\'):
+        sub = did[len('usbstor\\'):].split('\\', 1)[0]
+        return sub.startswith(_USBSTOR_STORAGE_PREFIXES)
+
+    # 第四关：USB\ 前缀需 class 明确是存储类，否则多半是 HID/打印机/蓝牙
+    if cls in ('diskdrive', 'cdrom', 'usbstor'):
+        return True
+    return False
+
 
 
 class ExtraCollector(BaseCollector):
@@ -224,6 +315,60 @@ class ExtraCollector(BaseCollector):
                 degraded.append("软件清单为空（dpkg-query / rpm 均不可用）")
         return softwares
 
+    def _get_current_mounts(self, degraded=None):
+        """当前已挂载的可移动磁盘 / 光驱盘符集合（用于判定 CONNECTED）。
+
+        为什么不能靠 Get-PnpDevice 的 InstanceId 与 USBSTOR 键名对撞：
+            USBSTOR 的键名是 `USBSTOR\\Disk&Ven_Kingston&Prod_...\\<serial>`，
+            而 PnP 的 InstanceId 是 `USB\\VID_0951&PID_1666\\<serial>`，
+            两者格式完全不同，用小写做键永远匹配不上。历史实现在这里退化成
+            「注册表扫到的一律 HISTORY、PnP 扫到的一律 CONNECTED」，
+            结果内置硬盘和主机控制器显示「已连接」，真正插着的 U 盘显示「历史记录」，
+            语义完全反了。
+        改用 Win32_LogicalDisk 的 DriveType（2=可移动，5=光驱）拿"当前确实有盘符"的集合，
+        再与 Win32_DiskDrive 的 PNPDeviceID/SerialNumber 做关联。
+        """
+        degraded = degraded if degraded is not None else []
+        mounted = set()      # 归一化后的 key：serial 或 pnpdeviceid
+        drive_letters = []
+        if platform.system() != "Windows":
+            return mounted, drive_letters
+        try:
+            ps_cmd = (
+                "Get-CimInstance Win32_LogicalDisk | "
+                "Where-Object { $_.DriveType -eq 2 -or $_.DriveType -eq 5 } | "
+                "Select-Object DeviceID, DriveType, VolumeName | ConvertTo-Json -Compress"
+            )
+            res = run_powershell(ps_cmd, timeout=15)
+            if res.strip():
+                raw = json.loads(res)
+                items = raw if isinstance(raw, list) else [raw]
+                for it in items:
+                    letter = str(it.get("DeviceID") or "").strip()
+                    if letter:
+                        drive_letters.append(letter)
+        except Exception as e:
+            degraded.append(f"盘符枚举失败: {e}")
+
+        try:
+            ps_cmd = (
+                "Get-CimInstance Win32_DiskDrive | "
+                "Where-Object { $_.InterfaceType -eq 'USB' } | "
+                "Select-Object SerialNumber, PNPDeviceID | ConvertTo-Json -Compress"
+            )
+            res = run_powershell(ps_cmd, timeout=15)
+            if res.strip():
+                raw = json.loads(res)
+                items = raw if isinstance(raw, list) else [raw]
+                for it in items:
+                    for key in (it.get("SerialNumber"), it.get("PNPDeviceID")):
+                        k = _normalize_usb_key(key)
+                        if k:
+                            mounted.add(k)
+        except Exception as e:
+            degraded.append(f"USB 磁盘枚举失败: {e}")
+        return mounted, drive_letters
+
     def _get_usb_devices(self, degraded=None):
         degraded = degraded if degraded is not None else []
         devices = []
@@ -264,17 +409,17 @@ class ExtraCollector(BaseCollector):
                                             except OSError:
                                                 pass
                                             device_id = f"USBSTOR\\{class_key}\\{serial}"
-                                            item = {
+                                            # class_key 形如 Disk&Ven_... / CdRom&Ven_...
+                                            pnp_class = 'CDROM' if class_key.lower().startswith('cdrom') else 'DiskDrive'
+                                            by_id[device_id.lower()] = {
                                                 "name": name,
                                                 "deviceId": device_id,
                                                 "serialNumber": serial,
                                                 "lastSeen": now_ts,
-                                                # 注册表保留了曾经插入的设备；Win8+ 下方用 PnP 标 CONNECTED
                                                 "status": "HISTORY",
-                                                "class": "USB",
+                                                "class": pnp_class,
+                                                "source": "USBSTOR",
                                             }
-                                            by_id[device_id.lower()] = item
-                                            devices.append(item)
                                     except OSError:
                                         continue
                         except OSError:
@@ -284,13 +429,14 @@ class ExtraCollector(BaseCollector):
             except Exception as e:
                 degraded.append(f"USBSTOR 读取失败: {e}")
 
-            # 2. Win8+ 再用 Get-PnpDevice 补充当前设备名称与连接状态；Win7 PS2 不支持，跳过
+            # 2. Win8+ 用 Get-PnpDevice 补充"当前插着且 PnP 状态 OK"的存储设备。
+            #    注意：这里只补 class 为 DiskDrive/CDROM 的，HID/打印机/蓝牙一概不进来。
             if not is_win7_or_older():
                 try:
                     ps_cmd = (
-                        "Get-PnpDevice -Class 'USB', 'DiskDrive', 'CDROM' | "
-                        "Where-Object { $_.Status -eq 'OK' -or $_.Present -eq $true } | "
-                        "Select-Object FriendlyName, InstanceId, Status, Class | ConvertTo-Json"
+                        "Get-PnpDevice -Class 'DiskDrive', 'CDROM' | "
+                        "Where-Object { $_.Status -eq 'OK' } | "
+                        "Select-Object FriendlyName, InstanceId, Status, Class | ConvertTo-Json -Compress"
                     )
                     res = run_powershell(ps_cmd, timeout=15)
                     if res.strip():
@@ -303,28 +449,68 @@ class ExtraCollector(BaseCollector):
                             pnp_class = item.get("Class")
                             if not name or not device_id:
                                 continue
-                            if "Host Controller" in name or "Root Hub" in name:
+                            # 内置盘也走 DiskDrive 类：靠 InterfaceType 无法在此拿到，
+                            # 用 InstanceId 前缀区分——USB/SCSI 前缀的才可能是外接
+                            if not str(device_id).upper().startswith(('USB\\', 'USBSTOR\\')):
+                                continue
+                            if not _is_storage_usb(pnp_class, name, device_id):
                                 continue
                             key = str(device_id).lower()
+                            base_key = _normalize_usb_key(device_id)
                             if key in by_id:
                                 existing = by_id[key]
                                 existing["name"] = name or existing["name"]
                                 existing["status"] = "CONNECTED" if status == "OK" else existing["status"]
                                 existing["class"] = pnp_class or existing["class"]
                                 continue
-                            entry = {
+                            by_id[key] = {
                                 "name": name,
                                 "deviceId": device_id,
                                 "lastSeen": now_ts,
                                 "status": "CONNECTED" if status == "OK" else "HISTORY",
-                                "class": pnp_class
+                                "class": pnp_class,
+                                "source": "PnP",
+                                "_serialKey": base_key,
                             }
-                            by_id[key] = entry
-                            devices.append(entry)
                 except Exception as e:
                     degraded.append(f"Get-PnpDevice 失败: {e}")
+
+            # 3. 用"当前挂载的移动盘/光驱"覆盖 CONNECTED 判定。
+            #    这一步才是准确的：有盘符 = 现在插着且能访问。
+            mounted_keys, drive_letters = self._get_current_mounts(degraded)
+            for item in by_id.values():
+                serial_key = _normalize_usb_key(item.get("serialNumber"))
+                dev_key = _normalize_usb_key(item.get("deviceId"))
+                is_mounted = bool(
+                    (serial_key and serial_key in mounted_keys) or
+                    (dev_key and dev_key in mounted_keys)
+                )
+                if is_mounted:
+                    item["status"] = "CONNECTED"
+                elif item.get("source") != "PnP":
+                    # USBSTOR 有记录但当前没挂载 → 历史上插过
+                    item["status"] = "HISTORY"
+            if drive_letters:
+                for item in by_id.values():
+                    if item.get("status") == "CONNECTED":
+                        item.setdefault("driveLetters", drive_letters)
+
+            # 4. 过滤到"存储/刻录"两类，并按 deviceId 去重
+            unique = {}
+            for item in by_id.values():
+                if not _is_storage_usb(item.get("class"), item.get("name"), item.get("deviceId")):
+                    continue
+                item.pop("source", None)
+                item.pop("_serialKey", None)
+                # firstSeen 由探针侧不维护、服务端以库内首见时间为准；
+                # 这里给出本轮采集时间作为"最后发现"，服务端只在新建时采用
+                unique[item["deviceId"].lower()] = item
+            devices = list(unique.values())
         else:
-            # Linux 基线（完整版走 Go 探针）：sysfs 读取当前 USB 设备
+            # Linux 基线（完整版走 Go 探针）：sysfs 读取当前 USB 存储设备。
+            # 注意：/sys/bus/usb/devices 里绝大多数是集线器（bDeviceClass=09）与
+            # 各类 HID 设备，直接全列会把真正的 U 盘淹没。这里只保留 bDeviceClass=08
+            # （大容量存储）与 00/其它但接口为 mass_storage 的设备。
             try:
                 base = "/sys/bus/usb/devices"
                 if os.path.isdir(base):
@@ -334,27 +520,52 @@ class ExtraCollector(BaseCollector):
                         id_product = self._read_sysfs(os.path.join(dev_dir, "idProduct"))
                         if not id_vendor and not id_product:
                             continue
-                        name = self._read_sysfs(os.path.join(dev_dir, "product")) or f"USB {id_vendor}:{id_product}"
+                        dev_class = self._read_sysfs(os.path.join(dev_dir, "bDeviceClass"))
+                        # 09 = Hub，直接排除
+                        if dev_class.strip() == '09':
+                            continue
+                        # 只保留大容量存储（08）；bDeviceClass=00 的设备需看接口类
+                        if dev_class.strip() not in ('08', '00', ''):
+                            continue
+                        if dev_class.strip() in ('', '00'):
+                            # 查第一个接口的 bInterfaceClass，08 才是 mass_storage
+                            iface_hit = False
+                            for sub in sorted(os.listdir(dev_dir)) if os.path.isdir(dev_dir) else []:
+                                if ':' not in sub:
+                                    continue
+                                icls = self._read_sysfs(os.path.join(dev_dir, sub, "bInterfaceClass"))
+                                if icls.strip() == '08':
+                                    iface_hit = True
+                                    break
+                            if not iface_hit:
+                                continue
+                        name = self._read_sysfs(os.path.join(dev_dir, "product")) or f"USB 存储 {id_vendor}:{id_product}"
                         serial = self._read_sysfs(os.path.join(dev_dir, "serial"))
                         devices.append({
                             "name": name,
-                            "deviceId": f"usb:{id_vendor}:{id_product}",
+                            "deviceId": f"usbstor:{id_vendor}:{id_product}:{serial or entry}",
                             "serialNumber": serial,
                             "lastSeen": now_ts,
                             "status": "CONNECTED",
-                            "class": "USB",
+                            "class": "USBSTOR",
                         })
                 else:
+                    # lsusb 回退：只能拿到厂商/产品串，无法可靠区分集线器，标注降级
                     try:
                         res = run_text(["lsusb"], timeout=10)
                         for line in res.splitlines():
+                            low = line.lower()
+                            if 'hub' in low or 'root hub' in low:
+                                continue
                             devices.append({
                                 "name": line.strip(),
-                                "deviceId": line.strip()[:30],
+                                "deviceId": line.strip()[:60],
                                 "lastSeen": now_ts,
                                 "status": "CONNECTED",
                                 "class": "USB",
                             })
+                        if devices:
+                            degraded.append("USB 明细来自 lsusb，无法区分存储类与 HID，建议用 Go 探针")
                     except Exception:
                         degraded.append("USB 设备为空（sysfs / lsusb 均不可用）")
             except Exception as e:

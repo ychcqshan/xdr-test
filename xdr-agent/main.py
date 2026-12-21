@@ -270,6 +270,26 @@ def _summarize_collector(name: str, data):
         count = len(data.get('items') or []) if 'items' in data else 1
     if degraded:
         return ('degraded', count, '; '.join(str(x) for x in degraded)[:300])
+
+    # TRAFFIC 要单独判：count==0 有两种完全不同的成因，不能都报 'empty'
+    #   ① 抓包线程死了/没绑上网卡 → 这是故障，必须显式报出来（否则页面上和
+    #      "终端确实没外联"长得一模一样，运维无从判断）；
+    #   ② 线程活着但这一周期真的没抓到包 → 才是正常的 empty。
+    # 老实现把两种情况都归成 ('empty', 0, '')，reason 还是空串，
+    # 导致 Watchdog 和页面都看不出抓包线程已经僵死。
+    if name == 'TRAFFIC':
+        if data.get('snifferAlive') is False:
+            err = str(data.get('snifferError') or '').strip() or '嗅探线程未运行'
+            return ('failed', count, f'抓包不可用: {err}'[:300])
+        if count == 0:
+            iface = data.get('snifferIface') or '默认网卡'
+            seen = data.get('packetsSeen')
+            hint = f'网卡 {iface} 本周期无会话'
+            if isinstance(seen, int):
+                hint += f'（累计收包 {seen}）'
+            return ('empty', 0, hint[:300])
+        return ('ok', count, '')
+
     if count == 0:
         return ('empty', 0, '')
     return ('ok', count, '')
