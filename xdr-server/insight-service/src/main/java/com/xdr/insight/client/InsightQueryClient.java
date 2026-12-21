@@ -764,6 +764,14 @@ public class InsightQueryClient {
             m.put("scheduledTasks", trimList(firstList(data, persistence, "scheduledTasks"), 20));
             m.put("registry", trimList(firstList(data, persistence, "registry"), 15));
             m.put("wmiSubscriptions", trimList(firstList(data, persistence, "wmiSubscriptions"), 10));
+            // Linux 专属提权面：Windows 侧没有这些维度，缺失时是空列表而不是错误。
+            // 只取"可疑项"给模型：正常的 SUID 有几十条、内核模块几十条，
+            // 全量灌进去既吃 token 又会淹没真正要研判的那几条。
+            m.put("kernelModules", suspiciousOnly(persistence.get("kernelModules"), 10));
+            m.put("suidFiles", suspiciousOnly(persistence.get("suidFiles"), 10));
+            m.put("sudoers", suspiciousOnly(persistence.get("sudoers"), 10));
+            m.put("sshConfig", suspiciousOnly(persistence.get("sshConfig"), 10));
+            m.put("loginFailures", trimList(castList(persistence.get("loginFailures")), 10));
             m.put("processes", trimList(castList(data.get("processes")), 15));
             m.put("network", trimList(castList(data.get("network")), 15));
             m.put("fileResidue", trimList(castList(data.get("fileResidue")), 15));
@@ -786,9 +794,43 @@ public class InsightQueryClient {
         if (out.isEmpty()) {
             summary = "该终端还没有取证报告（需在资产详情页触发深度取证扫描）";
         } else {
-            summary = "共 " + reports + " 份取证报告，以下为最新 " + out.size() + " 份的明细；"
-                    + "计划任务合计 " + taskCount + " 条"
-                    + (taskCount == 0 ? "（该终端所在系统不支持计划任务采集，或采集未成功，不代表没有可持久化项）" : "");
+            // 汇总口径按平台自适应：Linux 上没有"计划任务"这个概念（对应的是 cron），
+            // 也没有注册表。原实现只数 scheduledTasks 并在为 0 时提示"系统不支持"，
+            // 在 Linux 上会稳定输出误导性结论。
+            Map<String, Object> latestSummary = out.get(0).get("summary") instanceof Map<?, ?> sm
+                    ? castMap(sm) : Map.of();
+            String osType = String.valueOf(latestSummary.getOrDefault("osType", ""));
+            boolean linux = osType.toLowerCase().contains("linux");
+            int suidHits = 0, moduleHits = 0, bruteForce = 0;
+            for (Map<String, Object> one : out) {
+                suidHits += one.get("suidFiles") instanceof List<?> l1 ? l1.size() : 0;
+                moduleHits += one.get("kernelModules") instanceof List<?> l2 ? l2.size() : 0;
+                bruteForce += one.get("loginFailures") instanceof List<?> l3 ? l3.size() : 0;
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append("共 ").append(reports).append(" 份取证报告，以下为最新 ")
+                    .append(out.size()).append(" 份的明细；");
+            if (linux) {
+                sb.append("平台=").append(osType.isBlank() ? "Linux" : osType)
+                        .append("，cron/开机脚本合计 ").append(taskCount).append(" 条")
+                        .append("，可疑内核模块 ").append(moduleHits).append(" 个")
+                        .append("，可疑 SUID/SGID ").append(suidHits).append(" 个")
+                        .append("，高频爆破来源 ").append(bruteForce).append(" 个");
+            } else {
+                sb.append("计划任务合计 ").append(taskCount).append(" 条");
+            }
+            if (taskCount == 0) {
+                sb.append(linux
+                        ? "（未取到 cron/开机脚本，可能权限不足或该发行版不使用 cron，不代表没有持久化项）"
+                        : "（该终端所在系统不支持计划任务采集，或采集未成功，不代表没有可持久化项）");
+            }
+            // 采集缺口必须进入模型上下文：否则模型会把"没采到"读成"没有问题"，
+            // 给出"该主机安全"这种与事实相反的结论。
+            Object degraded = latestSummary.get("degraded");
+            if (degraded instanceof List<?> dl && !dl.isEmpty()) {
+                sb.append("；本次采集能力缺口（这些维度无数据不等于无异常）：").append(dl);
+            }
+            summary = sb.toString();
         }
         return QueryResult.ok("t.asset.forensics", "asset-service", out.size(), cost, summary, out);
     }
@@ -798,6 +840,32 @@ public class InsightQueryClient {
             Map<String, Object> nested, String key) {
         List<Map<String, Object>> a = castList(top.get(key));
         return a.isEmpty() ? castList(nested.get(key)) : a;
+    }
+
+    /**
+     * 只保留 isSuspicious=true 的条目并截断。
+     *
+     * 用于 Linux 提权面这类"总量大、可疑少"的维度：一台服务器正常有几十个内核模块、
+     * 几十个 SUID 二进制，全量喂给模型会让摘要变成"这里有 47 个 SUID 文件"这种
+     * 没有信息量的话，而真正异常的 1 条反而被稀释掉。
+     */
+    private static List<Map<String, Object>> suspiciousOnly(Object raw, int limit) {
+        List<Map<String, Object>> all = castList(raw);
+        if (all.isEmpty()) {
+            return all;
+        }
+        List<Map<String, Object>> hit = new ArrayList<>();
+        for (Map<String, Object> it : all) {
+            Object flag = it.get("isSuspicious");
+            boolean suspicious = flag instanceof Boolean b && b;
+            if (suspicious) {
+                hit.add(it);
+                if (hit.size() >= limit) {
+                    break;
+                }
+            }
+        }
+        return hit;
     }
 
     /** 告警检索：可按终端、等级、状态过滤 */

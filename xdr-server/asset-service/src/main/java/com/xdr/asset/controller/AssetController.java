@@ -63,10 +63,23 @@ public class AssetController {
         return ApiResponse.ok(topologyService.getNetworkTopology());
     }
 
-    /** S-ASSET-008: 资产用户信息上报 (Agent侧) */
+    /**
+     * S-ASSET-008: 资产用户信息上报（探针）与终端登记维护（运维页面）。
+     *
+     * 同一路径两种调用方，鉴权口径不同：
+     *   - 探针（携带 X-Agent-Id）：只能写自己，路径里的 agentId 已被网关校验过，
+     *     且写入的是自己在安装时配置的登记信息；
+     *   - 用户（携带 X-User-Id）：必须能做数据权限校验，
+     *     否则二级单位的账号可以直接改别的单位的归属，把终端"搬"到自己名下。
+     * 因此这里把当前用户身份透传给服务层判断，不在 Controller 里分叉逻辑。
+     */
     @PostMapping("/{agentId}/asset-user")
-    public ApiResponse<Void> saveAssetUser(@PathVariable String agentId, @RequestBody AssetUser info) {
-        assetService.saveAssetUser(agentId, info);
+    public ApiResponse<Void> saveAssetUser(
+            @PathVariable String agentId,
+            @RequestBody AssetUser info,
+            @RequestHeader(value = "X-User-Id", required = false) String userId,
+            @RequestHeader(value = "X-Agent-Id", required = false) String agentHeaderId) {
+        assetService.saveAssetUser(agentId, info, userId != null && !userId.isBlank(), agentHeaderId);
         return ApiResponse.ok();
     }
 

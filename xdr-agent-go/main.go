@@ -143,9 +143,9 @@ func newAgent(cfg Config, logger *log.Logger) *Agent {
 	a := &Agent{
 		cfg: cfg, logger: logger, comm: comm, health: health,
 		proc: proc, traffic: newTrafficCollector(), audit: audit, extra: extra,
-		forensic: newForensicCollector(proc, extra),
-		inc:      newIncrementalTracker(cfg.BaseDir),
-		startAt:  time.Now(),
+		forensic:    newForensicCollector(proc, extra),
+		inc:         newIncrementalTracker(cfg.BaseDir),
+		startAt:     time.Now(),
 		lastSuccess: map[string]time.Time{},
 		lastErrors:  map[string]string{},
 	}
@@ -214,8 +214,15 @@ func (a *Agent) Run(ctx context.Context) {
 			a.logger.Printf("首次注册失败（将自动重试）: %v", err)
 		}
 	}
-	ensureAuditRules(a.logger)
-	go a.audit.Run(ctx)
+	// 2. 探测 auditd 可用性（只读，不写系统审计配置），再决定命令审计走哪条路
+	auditSupport := detectAuditSupport()
+	a.audit.SetSupport(auditSupport)
+	if auditSupport.Available {
+		a.logger.Printf("命令审计数据源: auditd (%s)", auditSupport.LogPath)
+		go a.audit.Run(ctx)
+	} else {
+		a.logger.Printf("命令审计降级为 /proc 轮询: %s", auditSupport.Reason)
+	}
 	go a.traffic.Start(ctx)
 	defer a.traffic.Stop()
 
@@ -231,6 +238,14 @@ func (a *Agent) Run(ctx context.Context) {
 	a.startLoop(ctx, "EXTRA", time.Duration(a.cfg.ExtraInterval)*time.Second, 10*time.Second, a.runExtra)
 	a.startLoop(ctx, "FORENSIC", time.Duration(a.cfg.ForensicInterval)*time.Second, 30*time.Second, a.runForensicScheduled)
 	a.startLoop(ctx, "COMMANDS", time.Duration(a.cfg.CommandInterval)*time.Second, 3*time.Second, a.runCommands)
+	// 命令审计兜底：auditd 不可用时靠 /proc 轮询，与资产采集同频（60s）会漏大量短命进程，
+	// 所以单独用一个更密的周期（复用 command_interval，默认 10s），
+	// 且只在 auditd 不可用时启用——否则同一命令会被两条路径各报一次。
+	if !auditSupport.Available {
+		a.startLoop(ctx, "CMD_PROC_SCAN", time.Duration(a.cfg.CommandInterval)*time.Second, 6*time.Second, func(ctx context.Context) {
+			a.audit.ScanProcOnce(ctx, a.proc)
+		})
+	}
 	a.startLoop(ctx, "HEARTBEAT", time.Duration(a.cfg.HeartbeatInterval)*time.Second, 0, a.runHeartbeat)
 	a.startLoop(ctx, "FLUSH", time.Duration(a.cfg.FlushInterval)*time.Second, 15*time.Second, a.runFlush)
 	a.startLoop(ctx, "POLICY", time.Duration(a.cfg.PolicyInterval)*time.Second, 0, a.runPolicy)
@@ -256,6 +271,14 @@ func (a *Agent) runProcess(ctx context.Context) {
 		items = append(items, map[string]any{
 			"pid": p.PID, "name": p.Name, "createTime": p.CreateTime,
 			"username": p.Username, "cpuPercent": p.CPUPercent, "path": p.Path,
+			// cmdline 必须上报：Linux 没有 4688 进程创建审计，
+			// /proc/<pid>/cmdline 是唯一能拿到完整命令行的来源。
+			// 采集器一直有读（collect_basic.go），只是这里漏了没带上去，
+			// 导致进程资产只有名字和路径、看不到"拿什么参数在跑"，
+			// 入侵排查时无法区分 /usr/bin/python3 是业务脚本还是反弹 shell 载荷。
+			// 截断到 500：超长参数（如 java -cp 巨型 classpath）对大字段没意义，
+			// 且会把上报体积顶上去。
+			"cmdline": truncate(p.Cmdline, 500),
 		})
 	}
 	a.reportDiff(ctx, "PROCESS", items, []string{"pid", "name", "createTime"})
@@ -408,6 +431,9 @@ func (a *Agent) runHeartbeat(ctx context.Context) {
 			"goroutines": runtime.NumGoroutine(),
 		},
 		"policy": a.policy.Status(),
+		// 命令审计的数据源与降级原因必须每轮上报：没有 auditd 的机器上
+		// "看不到命令历史"是能力缺失而不是"系统干净"，不告诉前端就会误导研判。
+		"commandAudit": a.audit.Status(),
 	}
 	if a.comm.GetAgentID() == "" {
 		return
@@ -590,7 +616,7 @@ func runDoctor(configPath, base string) {
 			"serverURL": cfg.ServerURL, "agentId": cfg.AgentID,
 			"assetInterval": cfg.AssetInterval, "heartbeatInterval": cfg.HeartbeatInterval,
 			"extraInterval": cfg.ExtraInterval, "forensicInterval": cfg.ForensicInterval,
-			"auditRulesDeployed": auditRulesPresent(),
+			"auditSupport": detectAuditSupport(),
 		}
 	}
 	cache := map[string]any{}
@@ -609,9 +635,4 @@ func runDoctor(configPath, base string) {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(report)
-}
-
-func auditRulesPresent() bool {
-	_, err := os.Stat("/etc/audit/rules.d/60-xdr.rules")
-	return err == nil
 }

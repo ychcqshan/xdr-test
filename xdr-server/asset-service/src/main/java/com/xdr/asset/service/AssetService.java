@@ -310,28 +310,131 @@ public class AssetService {
     }
 
     /**
-     * S-ASSET-008: 保存/更新资产用户信息 (联动同步至资产表)
+     * S-ASSET-008: 保存/更新终端登记信息（联动同步至资产表）。
+     *
+     * <h3>两种调用方，写入语义必须不同</h3>
+     * 「安装时命令行填写」与「事后网页修改」都要支持，但只要两者都写同一行，
+     * 就会出现互相覆盖：运维在页面上把某台服务器从「待分配」改成「某局」，
+     * 探针下次重启又按 config.yaml 里的旧值写回去，页面上看起来像"改了没生效"。
+     *
+     * 因此按调用方分两套语义：
+     * <ul>
+     *   <li><b>探针（fromUser=false）</b>：只补齐空字段。已有的非空值视为"人工修正过"，
+     *       探针无权覆盖。这样重装/重启都不会抹掉运维的维护结果。</li>
+     *   <li><b>用户（fromUser=true）</b>：全量覆盖，允许清空。
+     *       同时做数据权限校验——否则二级单位账号可以把别单位的终端改成自己名下，
+     *       等于给自己扩权。</li>
+     * </ul>
+     *
+     * <h3>为什么"清空"要写空串而不是 null</h3>
+     * MyBatis-Plus 的 updateById 默认跳过 null 字段，传 null 等于"不修改"，
+     * 页面上点了清空却毫无反应。要真正清空必须落空串。
      */
     public void saveAssetUser(String agentId, AssetUser info) {
-        AssetUser existing = assetUserMapper.selectOne(
-                new LambdaQueryWrapper<AssetUser>().eq(AssetUser::getAgentId, agentId));
-        info.setAgentId(agentId);
-        if (existing == null) {
-            assetUserMapper.insert(info);
-        } else {
-            info.setId(existing.getId());
-            assetUserMapper.updateById(info);
+        saveAssetUser(agentId, info, false, null);
+    }
+
+    public void saveAssetUser(String agentId, AssetUser info, boolean fromUser, String agentHeaderId) {
+        if (!StringUtils.hasText(agentId)) {
+            throw new BusinessException("资产不存在");
+        }
+        if (info == null) {
+            throw new BusinessException("登记信息不能为空");
+        }
+        // 探针路径：网关已校验路径 agentId 与令牌 subject 一致，这里再兜一次，
+        // 防止绕过网关直连服务端口写入他人登记信息。
+        if (!fromUser && StringUtils.hasText(agentHeaderId) && !agentHeaderId.equals(agentId)) {
+            throw new BusinessException("资产不存在");
+        }
+        // 用户路径：必须先确认这台终端在自己可见范围内
+        if (fromUser) {
+            assertAgentVisible(agentId);
         }
 
-        // 联动同步至 Asset 表，确保列表页数据准确 (冗余存储以换取查询性能)
-        Asset asset = assetMapper.selectOne(new LambdaQueryWrapper<Asset>().eq(Asset::getAgentId, agentId));
-        if (asset != null) {
-            asset.setUnitLevel1(info.getUnitLevel1());
-            asset.setUnitLevel2(info.getUnitLevel2());
-            asset.setDepartment(info.getDepartment());
-            asset.setResponsiblePerson(info.getUsername());
-            assetMapper.updateById(asset);
+        AssetUser existing = assetUserMapper.selectOne(
+                new LambdaQueryWrapper<AssetUser>().eq(AssetUser::getAgentId, agentId));
+
+        if (existing == null) {
+            info.setAgentId(agentId);
+            // 空值统一落空串，避免 NOT NULL 列（username）插入失败
+            normalizeBlank(info);
+            assetUserMapper.insert(info);
+            syncAssetOwner(agentId, info);
+            return;
         }
+
+        AssetUser merged = fromUser ? info : mergeAgentReport(existing, info);
+        merged.setId(existing.getId());
+        merged.setAgentId(agentId);
+        normalizeBlank(merged);
+        // 用显式空串覆盖，让 updateById 真正写回"清空"意图
+        assetUserMapper.updateById(merged);
+        syncAssetOwner(agentId, merged);
+    }
+
+    /**
+     * 探针上报与人填信息合并：只补空位，不覆盖已有值。
+     *
+     * 逐字段判断而不是整行跳过——典型场景是页面上只填了单位和责任人，
+     * 手机号还是空的，此时探针带来的手机号应当补进去。
+     */
+    private AssetUser mergeAgentReport(AssetUser existing, AssetUser report) {
+        AssetUser out = new AssetUser();
+        out.setUsername(pickFirst(existing.getUsername(), report.getUsername()));
+        out.setUnitLevel1(pickFirst(existing.getUnitLevel1(), report.getUnitLevel1()));
+        out.setUnitLevel2(pickFirst(existing.getUnitLevel2(), report.getUnitLevel2()));
+        out.setUnitLevel3(pickFirst(existing.getUnitLevel3(), report.getUnitLevel3()));
+        out.setUnitLevel4(pickFirst(existing.getUnitLevel4(), report.getUnitLevel4()));
+        out.setDepartment(pickFirst(existing.getDepartment(), report.getDepartment()));
+        out.setPost(pickFirst(existing.getPost(), report.getPost()));
+        out.setPhone(pickFirst(existing.getPhone(), report.getPhone()));
+        out.setEmail(pickFirst(existing.getEmail(), report.getEmail()));
+        return out;
+    }
+
+    /** 取第一个非空（去空白后）的值；都空则返回空串而非 null，保证能被 updateById 写回 */
+    private String pickFirst(String... values) {
+        for (String v : values) {
+            if (v != null && !v.trim().isEmpty()) {
+                return v.trim();
+            }
+        }
+        return "";
+    }
+
+    /** null 与纯空白都归一成空串：null 会被 updateById 跳过，等于清空失败 */
+    private void normalizeBlank(AssetUser u) {
+        if (u.getUsername() == null || u.getUsername().trim().isEmpty()) {
+            // username 是 NOT NULL 列，未填时落占位值，前端按"未登记"展示
+            u.setUsername("未登记");
+        } else {
+            u.setUsername(u.getUsername().trim());
+        }
+        u.setUnitLevel1(blankToEmpty(u.getUnitLevel1()));
+        u.setUnitLevel2(blankToEmpty(u.getUnitLevel2()));
+        u.setUnitLevel3(blankToEmpty(u.getUnitLevel3()));
+        u.setUnitLevel4(blankToEmpty(u.getUnitLevel4()));
+        u.setDepartment(blankToEmpty(u.getDepartment()));
+        u.setPost(blankToEmpty(u.getPost()));
+        u.setPhone(blankToEmpty(u.getPhone()));
+        u.setEmail(blankToEmpty(u.getEmail()));
+    }
+
+    private String blankToEmpty(String v) {
+        return v == null ? "" : v.trim();
+    }
+
+    /** 联动同步至 Asset 表，确保列表页数据准确（冗余存储以换取查询性能） */
+    private void syncAssetOwner(String agentId, AssetUser info) {
+        Asset asset = assetMapper.selectOne(new LambdaQueryWrapper<Asset>().eq(Asset::getAgentId, agentId));
+        if (asset == null) {
+            return;
+        }
+        asset.setUnitLevel1(info.getUnitLevel1());
+        asset.setUnitLevel2(info.getUnitLevel2());
+        asset.setDepartment(info.getDepartment());
+        asset.setResponsiblePerson("未登记".equals(info.getUsername()) ? "" : info.getUsername());
+        assetMapper.updateById(asset);
     }
 
     /** 统计数据 (仪表盘用)，必须与列表同源裁剪 */

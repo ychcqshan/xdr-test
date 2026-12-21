@@ -51,3 +51,14 @@ export function getIntrusionReports(agentId: string) {
 export function triggerForensics(agentId: string) {
     return request.post(`/assets/${agentId}/trigger-forensics`)
 }
+
+/**
+ * 终端登记信息（单位 / 使用人 / 联系方式）
+ *
+ * 同一路径既是探针上报入口，也是运维页面维护入口：
+ * 服务端按是否带 X-User-Id 区分——用户修改走全量覆盖并做数据权限校验，
+ * 探针上报只补空字段，不会把人工修正过的值改回去。
+ */
+export function saveAssetUser(agentId: string, data: Record<string, any>) {
+    return request.post(`/assets/${agentId}/asset-user`, data)
+}

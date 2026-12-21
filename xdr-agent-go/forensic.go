@@ -47,6 +47,49 @@ func (f *ForensicCollector) Collect(ctx context.Context) map[string]any {
 	dnsCache := f.hostsCache()
 	history := f.commandHistory()
 
+	// Linux 专属维度。每一项都可能因权限/发行版差异采不到，所以统一收集 reason，
+	// 由 summary.degraded 如实上报：让前端能区分"没有异常"与"没采到"，
+	// 而不是两者都显示成一片空白。
+	degraded := []string{}
+	modules, modReason := collectKernelModules()
+	if modReason != "" {
+		degraded = append(degraded, "kernelModules: "+modReason)
+	}
+	suid, suidReason := collectSuidFiles()
+	if suidReason != "" {
+		degraded = append(degraded, "suidFiles: "+suidReason)
+	}
+	sudoers, sudoReason := collectSudoers()
+	if sudoReason != "" {
+		degraded = append(degraded, "sudoers: "+sudoReason)
+	}
+	sshCfg, sshReason := collectSSHConfig()
+	if sshReason != "" {
+		degraded = append(degraded, "sshConfig: "+sshReason)
+	}
+	failedLogins, loginReason := collectLoginFailures()
+	if loginReason != "" {
+		degraded = append(degraded, "loginFailures: "+loginReason)
+	}
+	// 命令审计的数据源也要进能力缺口清单。
+	// 只在心跳里报 commandAudit 是不够的：心跳字段目前没有落库、也没有页面展示，
+	// 运维在"入侵痕迹排查"页看到命令历史为空时，无从判断是"这台机器确实没执行过可疑命令"
+	// 还是"根本采不到命令"。放进 degraded（前端已经渲染成能力缺口卡片）
+	// 才能让这个事实出现在真正需要它的人眼前。
+	// 这里直接重新探测而不复用启动时的结果：取证每小时才跑一次，代价可忽略，
+	// 而中途装了 auditd 或被收回权限时，重探测能反映当前真实状态。
+	if support := detectAuditSupport(); !support.Available && support.Reason != "" {
+		degraded = append(degraded, "commandAudit: "+support.Reason)
+	}
+
+	// 新增维度并入 persistence：前端已按 persistence 字典渲染持久化卡片，
+	// 放在这里不需要改前端契约，且语义上也确实是"驻留面"。
+	persistence["kernelModules"] = modules
+	persistence["suidFiles"] = suid
+	persistence["sudoers"] = sudoers
+	persistence["sshConfig"] = sshCfg
+	persistence["loginFailures"] = failedLogins
+
 	anomalies := 0
 	countFlagged := func(items []map[string]any) {
 		for _, it := range items {
@@ -70,6 +113,10 @@ func (f *ForensicCollector) Collect(ctx context.Context) map[string]any {
 		"foundAnomalies": anomalies,
 		"osType":         "Linux",
 		"osVersion":      info.OsPrettyName,
+		"distroId":       info.DistroID,
+	}
+	if len(degraded) > 0 {
+		summary["degraded"] = degraded
 	}
 	return map[string]any{
 		"summary":     summary,

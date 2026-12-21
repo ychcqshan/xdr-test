@@ -6,8 +6,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -51,6 +49,7 @@ type AuditMonitor struct {
 	builtin       []*commandRule
 	policyRules   []commandRule
 	logPath       string
+	support       AuditSupport
 	mu            sync.Mutex
 	dedup         map[string]time.Time
 	lastPolicyVer any
@@ -73,6 +72,16 @@ func newAuditMonitor(comm *Comm, logger *log.Logger) *AuditMonitor {
 		m.builtin = append(m.builtin, &commandRule{ID: d.id, Name: d.name, Level: d.level, Mitre: d.mitre, Action: "ALERT", Pattern: re})
 	}
 	return m
+}
+
+// SetSupport 记录探测结果并切换到实际可读的日志路径。
+func (m *AuditMonitor) SetSupport(s AuditSupport) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.support = s
+	if s.LogPath != "" {
+		m.logPath = s.LogPath
+	}
 }
 
 func (m *AuditMonitor) applyPolicy(content map[string]any) {
@@ -262,34 +271,119 @@ func parseAuditExecve(line string) (string, int) {
 	return strings.Join(parts, " "), pid
 }
 
-// ensureAuditRules 部署 execve 审计规则（需 root）。规则缺失时只提示，不阻断启动。
-func ensureAuditRules(logger *log.Logger) {
-	if os.Geteuid() != 0 {
-		logger.Printf("非 root 运行，跳过 auditd execve 规则部署")
+// AuditSupport 描述 auditd 的可用性探测结果。
+//
+// 设计原则（用户决策）：**自适应，不强制、不修改系统配置**。
+// 因此这里只做探测，绝不写 /etc/audit/rules.d 下的任何文件、不调用 auditctl/augenrules、
+// 不重启 auditd。理由很实际：
+//   - 客户生产服务器上改审计配置属于变更，需要走审批；探针静默改 = 越权；
+//   - 已有审计规则的机器上再叠加一条 execve 规则会放大日志量，可能打满磁盘；
+//   - 部分加固过的系统 auditd 处于 immutable 模式（-e 2），写入必然失败并留下噪声日志。
+//
+// 探针的定位是"消费已有审计数据"，没有就退化为 /proc 轮询 + 事后取证，
+// 并把降级原因如实上报，让运维在页面上看到"为什么这里没有命令行"。
+type AuditSupport struct {
+	Available bool   `json:"available"`
+	LogPath   string `json:"logPath,omitempty"`
+	Mode      string `json:"mode"` // auditd / rsyslog / none
+	Reason    string `json:"reason,omitempty"`
+}
+
+// auditLogCandidates 覆盖两种常见落盘位置：
+//   - auditd 默认 /var/log/audit/audit.log
+//   - 部分发行版把审计事件并入 syslog（/var/log/secure、/var/log/messages）
+var auditLogCandidates = []string{
+	"/var/log/audit/audit.log",
+	"/var/log/audit/audit.log.1",
+}
+
+// detectAuditSupport 探测能否拿到 execve 审计流，不修改任何系统状态。
+func detectAuditSupport() AuditSupport {
+	for _, p := range auditLogCandidates {
+		st, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		// 可读才算可用：文件存在但 0600 且探针非 root 时，尾随会一直失败，
+		// 那种情况应当明确告知"权限不足"，而不是显示"已启用审计"却一条都读不到。
+		f, err := os.Open(p)
+		if err != nil {
+			return AuditSupport{Available: false, LogPath: p, Mode: "none",
+				Reason: p + " 存在但不可读（探针非 root 或权限受限），无法获取命令行审计"}
+		}
+		f.Close()
+		if st.Size() == 0 {
+			// 空文件常见于：auditd 刚启动、规则尚未命中、或规则被 immutable 锁死。
+			// 仍算可用（后续会追加），但要提示"当前无数据"这一事实。
+			return AuditSupport{Available: true, LogPath: p, Mode: "auditd",
+				Reason: "audit.log 当前为空，可能尚未配置 execve 审计规则"}
+		}
+		return AuditSupport{Available: true, LogPath: p, Mode: "auditd"}
+	}
+	if findAuditd() > 0 {
+		return AuditSupport{Available: false, Mode: "auditd",
+			Reason: "auditd 进程在运行但未找到可读的 audit.log"}
+	}
+	return AuditSupport{Available: false, Mode: "none",
+		Reason: "系统未启用 auditd；命令行审计退化为 /proc 轮询（仅能看到存活进程的 cmdline，看不到已退出进程）"}
+}
+
+// ---------- /proc 轮询兜底 ----------
+
+// procScanSeen 记录已判定过的 (pid, cmdline) 组合，避免同一进程每轮重复告警。
+// 键里带 pid 是必要的：同一套命令被不同进程执行是两次独立行为。
+type procScanState struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+var procScan = &procScanState{seen: map[string]bool{}}
+
+// ScanProcOnce 用 /proc 轮询做一次命令审计，用于 auditd 不可用时的降级路径。
+//
+// 这是**唯一**能在没有 auditd 的机器上看到"进程带了什么参数"的办法：
+// ps/netstat 只给进程名，而绝大多数恶意行为都藏在参数里
+// （python -c '...'、base64 -d | sh、curl xxx | bash）。
+// 局限必须承认：只在进程存活期间可见，短命进程会漏——这正是降级的代价，
+// 所以降级原因会通过 heartbeat 的 auditd 状态上报，由前端如实展示。
+func (m *AuditMonitor) ScanProcOnce(ctx context.Context, proc *ProcessCollector) {
+	if proc == nil {
 		return
 	}
-	rulesDir := "/etc/audit/rules.d"
-	if st, err := os.Stat(rulesDir); err != nil || !st.IsDir() {
-		logger.Printf("未找到 %s，跳过 auditd 规则部署（命令审计将依赖系统已有规则）", rulesDir)
+	entries, err := proc.Collect()
+	if err != nil {
+		m.mu.Lock()
+		m.lastErr = err.Error()
+		m.mu.Unlock()
 		return
 	}
-	path := filepath.Join(rulesDir, "60-xdr.rules")
-	content := "# Managed by XDR Agent: record execve for command audit\n" +
-		"-a always,exit -F arch=b64 -S execve -F key=xdr_exec\n"
-	if _, err := os.Stat(path); err == nil {
-		return
+	alive := make(map[string]bool, len(entries))
+	procScan.mu.Lock()
+	defer procScan.mu.Unlock()
+	for _, p := range entries {
+		if p.Cmdline == "" || p.PID == os.Getpid() {
+			continue
+		}
+		// 键用 pid+cmdline：同一进程命令行不变时只判一次
+		key := strconv.Itoa(p.PID) + "|" + p.Cmdline
+		alive[key] = true
+		if procScan.seen[key] {
+			continue
+		}
+		procScan.seen[key] = true
+		m.mu.Lock()
+		m.eventsSeen++
+		m.mu.Unlock()
+		m.processCommand(ctx, "LINUX_PROC", p.Cmdline, p.PID)
 	}
-	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
-		logger.Printf("写入 audit 规则失败: %v", err)
-		return
-	}
-	if err := exec.Command("augenrules", "--load").Run(); err != nil {
-		if err2 := exec.Command("auditctl", "-R", path).Run(); err2 != nil {
-			logger.Printf("加载 audit 规则失败: augenrules=%v auditctl=%v", err, err2)
-			return
+	// 清理已退出进程的键，防止 map 无限增长（长时间运行必然泄漏）
+	if len(procScan.seen) > 4000 {
+		for k := range procScan.seen {
+			if !alive[k] {
+				delete(procScan.seen, k)
+			}
 		}
 	}
-	logger.Printf("已部署 auditd execve 规则: %s", path)
 }
 
 // Run 尾随 audit.log：轮转/截断/重建时自动重开，避免读旧 inode 静默停采
@@ -392,9 +486,28 @@ func (m *AuditMonitor) Run(ctx context.Context) {
 func (m *AuditMonitor) Status() map[string]any {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return map[string]any{
-		"active": m.logPath, "eventsSeen": m.eventsSeen,
+	// active 必须反映"当前真正在读什么"：
+	//   - auditd 可用时是日志文件路径（正在尾随）；
+	//   - 降级时是 "proc"，表示命令来自 /proc 轮询。
+	// 原实现无条件填 m.logPath，即使从未尾随过（降级路径下根本没有打开那个文件），
+	// 心跳里就会出现"active=/var/log/audit/audit.log"而机器上该文件不存在的情况。
+	// 运维看到这个字段第一反应是"审计日志接上了、但没数据"，会往审计规则方向排查，
+	// 而真实原因是根本没有 auditd —— 一个字段的语义错误能把人带偏一整天。
+	active := m.logPath
+	if m.support.Mode != "" && !m.support.Available {
+		active = "proc"
+	}
+	out := map[string]any{
+		"active": active, "eventsSeen": m.eventsSeen,
 		"policyRules": len(m.policyRules), "blocked": m.blockedCount,
 		"lastError": m.lastErr,
 	}
+	if m.support.Mode != "" {
+		out["mode"] = m.support.Mode
+		out["available"] = m.support.Available
+		if m.support.Reason != "" {
+			out["degradedReason"] = m.support.Reason
+		}
+	}
+	return out
 }

@@ -9,49 +9,50 @@ import (
 	"strings"
 )
 
-const AgentVersion = "3.1.1"
+// AgentVersion 探针版本。Linux 侧新增取证维度与命令审计降级能力，升次版本。
+const AgentVersion = "3.2.0"
 
 // Config 是 Go 探针的配置，字段与 Python 探针的 config.yaml 保持同名同义，
 // 便于运维沿用同一份配置模板。解析器只实现标量与两级缩进（无列表），
 // 足够覆盖安装模板，避免为一个配置文件引入外部 YAML 依赖。
 type Config struct {
-	Path            string
-	BaseDir         string
-	ServerURL       string
-	AgentID         string
+	Path      string
+	BaseDir   string
+	ServerURL string
+	AgentID   string
 	// 注册凭证：与服务端 XDR_ENROLL_SECRET 一致，缺失时注册会被拒绝（HTTP 401）
-	EnrollSecret    string
+	EnrollSecret string
 	// 是否校验服务端证书，默认 true；仅自签过渡环境可临时关闭
-	VerifyTLS       bool
+	VerifyTLS bool
 	// 自定义 CA 证书路径，相对路径按程序目录解析
-	CABundle        string
-	CommandInterval int
-	AssetInterval   int
-	ExtraInterval   int
-	ForensicInterval int
-	HeartbeatInterval int
-	FlushInterval   int
-	PolicyInterval  int
+	CABundle           string
+	CommandInterval    int
+	AssetInterval      int
+	ExtraInterval      int
+	ForensicInterval   int
+	HeartbeatInterval  int
+	FlushInterval      int
+	PolicyInterval     int
 	ComplianceInterval int
-	UpgradeEnabled  bool
-	UpgradeInterval int
-	Timeout         int
-	RetryTimes      int
-	RetryDelay      int
-	CacheDays       int
-	CacheMaxMB      int
-	CacheMaxRows    int
-	Compress        bool
-	AgentBind       string
-	UnitLevel1      string
-	UnitLevel2      string
-	UnitLevel3      string
-	UnitLevel4      string
-	Department      string
-	Username        string
-	Post            string
-	Phone           string
-	Email           string
+	UpgradeEnabled     bool
+	UpgradeInterval    int
+	Timeout            int
+	RetryTimes         int
+	RetryDelay         int
+	CacheDays          int
+	CacheMaxMB         int
+	CacheMaxRows       int
+	Compress           bool
+	AgentBind          string
+	UnitLevel1         string
+	UnitLevel2         string
+	UnitLevel3         string
+	UnitLevel4         string
+	Department         string
+	Username           string
+	Post               string
+	Phone              string
+	Email              string
 }
 
 func defaultConfig(base string) Config {

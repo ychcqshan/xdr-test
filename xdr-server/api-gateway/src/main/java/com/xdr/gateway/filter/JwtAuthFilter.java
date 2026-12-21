@@ -189,9 +189,13 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
         }
         String m = method.name();
         if ("POST".equals(m)) {
+            // /api/v1/assets/{agentId}/asset-user 有两个合法调用方：
+            //   - 探针自己上报登记信息（Agent 令牌）
+            //   - 运维在网页上事后补填/修正（用户令牌）
+            // 因此不能放进 agentOnly 列表（否则管理员从页面保存会被 403），
+            // 只能靠下面的 agentIdMatchesPath 保证探针只能写自己。
             return antPathMatcher.match("/api/v1/heartbeat", path)
                     || antPathMatcher.match("/api/v1/events", path)
-                    || antPathMatcher.match("/api/v1/assets/*/asset-user", path)
                     || antPathMatcher.match("/api/v1/baselines/snapshot/*/*", path)
                     || antPathMatcher.match("/api/v1/compliance/results", path)
                     // 探针自升级：回传任务状态（agentId 由网关注入的 X-Agent-Id 确定）

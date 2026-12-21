@@ -7,6 +7,9 @@ agent:
   # 首次注册后自动回写；留空则自动生成 AGENT-xxxx
   agent_id: ''
   command_interval: 10
+  # 注册凭证：须与服务端 XDR_ENROLL_SECRET 一致；留空表示服务端未启用凭证校验。
+  # 批量部署时建议改用环境变量 XDR_ENROLL_SECRET 注入，避免密钥随安装包扩散。
+  enroll_secret: ''
 
 collector:
   asset_interval: 60

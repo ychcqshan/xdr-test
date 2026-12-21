@@ -164,16 +164,32 @@
                   </el-col>
                   <el-col :span="12">
                     <div class="info-section-elite">
-                      <h4 class="section-title">权属与归属</h4>
+                      <h4 class="section-title">
+                        权属与归属
+                        <!-- 终端登记：Linux 服务器多在装机时命令行填写，
+                             但批量部署时常常跳过，事后必须能在页面上补。
+                             没有这个入口，"未登记"的终端在非管理员列表里是看不见的。 -->
+                        <el-button
+                          class="edit-owner-btn"
+                          type="primary"
+                          link
+                          size="small"
+                          @click="openOwnerDialog"
+                        >
+                          <el-icon><Edit /></el-icon>
+                          编辑登记
+                        </el-button>
+                      </h4>
                       <el-descriptions :column="1" class="elite-desc">
-                        <el-descriptions-item label="负责人">{{ details?.assetUser?.username || details?.assetUser?.realName || '公共设备' }}</el-descriptions-item>
+                        <el-descriptions-item label="负责人">{{ realUsername(details?.assetUser) }}</el-descriptions-item>
                         <el-descriptions-item label="所属单位">{{ details?.assetUser?.unitLevel1 || '未分配' }}</el-descriptions-item>
                         <el-descriptions-item label="二级单位" v-if="details?.assetUser?.unitLevel2">{{ details?.assetUser?.unitLevel2 }}</el-descriptions-item>
                         <el-descriptions-item label="三级单位" v-if="details?.assetUser?.unitLevel3">{{ details?.assetUser?.unitLevel3 }}</el-descriptions-item>
                         <el-descriptions-item label="四级单位" v-if="details?.assetUser?.unitLevel4">{{ details?.assetUser?.unitLevel4 }}</el-descriptions-item>
                         <el-descriptions-item label="所属组织">{{ details?.assetUser?.department || '未分配' }}</el-descriptions-item>
+                        <el-descriptions-item label="岗位">{{ details?.assetUser?.post || '-' }}</el-descriptions-item>
                         <el-descriptions-item label="联系方式">{{ details?.assetUser?.phone || '-' }}</el-descriptions-item>
-                        <el-descriptions-item label="最后上报">刚刚</el-descriptions-item>
+                        <el-descriptions-item label="邮箱">{{ details?.assetUser?.email || '-' }}</el-descriptions-item>
                       </el-descriptions>
                     </div>
                   </el-col>
@@ -207,6 +223,18 @@
                   <el-table-column prop="path" label="路径" show-overflow-tooltip>
                     <template #default="{ row }">
                       <span class="text-muted-sm">{{ row.path || '-' }}</span>
+                    </template>
+                  </el-table-column>
+                  <!--
+                    命令行：Linux 无 4688 审计，这是唯一能看到"拿什么参数在跑"的地方。
+                    Windows 侧同名列叫 commandLine，这里两个都认，避免两套探针写不同键名
+                    导致这一列在某一端永远空白。
+                  -->
+                  <el-table-column label="命令行" min-width="260" show-overflow-tooltip>
+                    <template #default="{ row }">
+                      <span class="cmd-cell" :title="row.cmdline || row.commandLine || '-'">
+                        {{ row.cmdline || row.commandLine || '-' }}
+                      </span>
                     </template>
                   </el-table-column>
                   <el-table-column prop="cpuPercent" label="CPU(%)" width="100">
@@ -762,18 +790,59 @@
         </div>
       </div>
     </el-drawer>
+
+    <!-- 终端登记编辑：覆盖 Linux 安装时未填 / 填错的情况 -->
+    <el-dialog v-model="ownerDialogVisible" title="终端登记信息" width="560px" class="owner-dialog">
+      <p class="owner-hint">
+        单位与责任人决定该终端在各页面的可见范围（非管理员按单位过滤），请填写准确。
+        装机时若已用 <code>--unit1=</code> 等参数填写过，此处显示的就是当时的取值。
+      </p>
+      <el-form :model="ownerForm" label-width="90px" class="owner-form">
+        <el-form-item label="一级单位">
+          <el-input v-model="ownerForm.unitLevel1" placeholder="例如：某某市公安局" clearable />
+        </el-form-item>
+        <el-form-item label="二级单位">
+          <el-input v-model="ownerForm.unitLevel2" placeholder="例如：网络安全保卫支队" clearable />
+        </el-form-item>
+        <el-form-item label="三级单位">
+          <el-input v-model="ownerForm.unitLevel3" placeholder="选填" clearable />
+        </el-form-item>
+        <el-form-item label="四级单位">
+          <el-input v-model="ownerForm.unitLevel4" placeholder="选填" clearable />
+        </el-form-item>
+        <el-form-item label="部门">
+          <el-input v-model="ownerForm.department" placeholder="选填" clearable />
+        </el-form-item>
+        <el-form-item label="使用人">
+          <el-input v-model="ownerForm.username" placeholder="姓名或工号" clearable />
+        </el-form-item>
+        <el-form-item label="岗位">
+          <el-input v-model="ownerForm.post" placeholder="选填" clearable />
+        </el-form-item>
+        <el-form-item label="联系电话">
+          <el-input v-model="ownerForm.phone" placeholder="选填" clearable />
+        </el-form-item>
+        <el-form-item label="邮箱">
+          <el-input v-model="ownerForm.email" placeholder="选填" clearable />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="ownerDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="ownerSaving" @click="submitOwner">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, onMounted, computed, watch, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { getAssetDetail, getAssetDetails, getAssetTimeline, getAssetEvents } from '@/api/asset'
+import { getAssetDetail, getAssetDetails, getAssetTimeline, getAssetEvents, saveAssetUser } from '@/api/asset'
 import { ElMessage } from 'element-plus'
 import { 
   Platform, Refresh, ArrowLeft, UserFilled,
   InfoFilled, Calendar, Connection, Monitor,
-  Search, DataLine
+  Search, DataLine, Edit
 } from '@element-plus/icons-vue'
 import dayjs from 'dayjs'
 import IntrusionReport from './components/IntrusionReport.vue'
@@ -845,7 +914,7 @@ function pageOf(rows: any[], pageRef: any, kw: string, fields: string[]) {
 
 /** 各表的可搜索字段（对运维排查最常用的那几列） */
 const SEARCH_FIELDS: Record<string, string[]> = {
-  processes: ['pid', 'name', 'username', 'path'],
+  processes: ['pid', 'name', 'username', 'path', 'cmdline'],
   network: ['localAddr', 'remoteAddr', 'protocol', 'status', 'pid'],
   software: ['name', 'version', 'publisher', 'installDate'],
   usb: ['name', 'deviceId', 'status'],
@@ -1009,6 +1078,66 @@ function domainFlag(name: string) {
   if (/(baidu|bdstatic)\./.test(n)) return { label: '百度', tone: 'know' }
   if (/(doubao|volces|byteimg|bytedance|feishu)\./.test(n)) return { label: '字节', tone: 'know' }
   return { label: '未知', tone: 'mute' }
+}
+
+/* ---------------- 终端登记 ---------------- */
+
+/**
+ * 「未登记」是服务端在 username 空值时写的占位值（该列 NOT NULL），
+ * 直接展示会在页面上看到"负责人：未登记"，与"未填写"语义一致但不该混入真实姓名判断。
+ */
+function realUsername(u: any): string {
+  if (!u) return '未登记'
+  const name = String(u.username || u.realName || '').trim()
+  if (!name || name === '未登记') return '未登记'
+  return name
+}
+
+const ownerDialogVisible = ref(false)
+const ownerSaving = ref(false)
+const ownerForm = ref<Record<string, string>>({
+  unitLevel1: '', unitLevel2: '', unitLevel3: '', unitLevel4: '',
+  department: '', username: '', post: '', phone: '', email: ''
+})
+
+function openOwnerDialog() {
+  const u = details.value?.assetUser || {}
+  // 逐字段兜底成空串：el-input 拿到 undefined 会报警告，且清空行为不一致
+  ownerForm.value = {
+    unitLevel1: u.unitLevel1 || '',
+    unitLevel2: u.unitLevel2 || '',
+    unitLevel3: u.unitLevel3 || '',
+    unitLevel4: u.unitLevel4 || '',
+    department: u.department || '',
+    username: realUsername(u) === '未登记' ? '' : (u.username || ''),
+    post: u.post || '',
+    phone: u.phone || '',
+    email: u.email || ''
+  }
+  ownerDialogVisible.value = true
+}
+
+async function submitOwner() {
+  if (!agentId) {
+    ElMessage.error('缺少终端标识，无法保存')
+    return
+  }
+  ownerSaving.value = true
+  try {
+    const res: any = await saveAssetUser(agentId, { ...ownerForm.value })
+    if (res?.code === 200) {
+      ElMessage.success('登记信息已保存')
+      ownerDialogVisible.value = false
+      // 重新拉详情：归属会影响侧边栏与列表，只改本地态会和服务端不一致
+      await fetchData()
+    } else {
+      ElMessage.error(res?.message || '保存失败')
+    }
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '保存失败，请检查权限或网络')
+  } finally {
+    ownerSaving.value = false
+  }
 }
 
 onMounted(() => fetchData())
@@ -1459,6 +1588,34 @@ function shortId(id?: string) {
   border-radius: 2px;
 }
 
+/* 「编辑登记」按钮：靠右挂在标题行内，不占额外行高
+   （绝对定位不能放在无高度父容器里，否则文字溢出卡片——这里用 margin-left:auto） */
+.edit-owner-btn {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+.owner-hint {
+  margin: 0 0 16px 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-muted);
+  background: rgba(var(--el-color-primary-rgb), 0.05);
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+
+.owner-hint code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: rgba(0, 0, 0, 0.06);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.owner-form :deep(.el-form-item) {
+  margin-bottom: 12px;
+}
+
 .table-container-elite {
   padding: 8px 16px;
 }
@@ -1471,6 +1628,14 @@ function shortId(id?: string) {
 .text-muted-sm {
   font-size: 13px;
   color: var(--text-muted);
+}
+
+/* 命令行列用等宽字体：路径与参数里的空格、引号、管道只有在等宽下才看得出分段 */
+.cmd-cell {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-secondary, var(--text-muted));
+  word-break: break-all;
 }
 
 .sidebar-stat-card {
