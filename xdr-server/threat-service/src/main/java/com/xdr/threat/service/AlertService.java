@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xdr.common.datascope.DataScope;
 import com.xdr.common.dto.PageResponse;
 import com.xdr.common.exception.BusinessException;
+import com.xdr.threat.dto.AlertQuery;
 import com.xdr.threat.mapper.AlertMapper;
 import com.xdr.threat.mapper.EventMapper;
 import com.xdr.threat.model.Alert;
@@ -214,42 +215,119 @@ public class AlertService {
         return alert;
     }
 
+    /** 单页上限。放任客户端传 size=100000 等于给了一条"一次拉全表"的旁路 */
+    private static final int MAX_PAGE_SIZE = 200;
+
     /**
      * S-THR-012: 告警列表(分页+筛选)
      *
      * 组织过滤是**叠加**的，不是覆盖的：用户手选的单位条件与登录人可见范围取交集。
      * 这样即使前端传了超出权限的 unitLevel1，也不会查到自己看不到的数据。
+     *
+     * <h3>条件顺序</h3>
+     * 用户条件先落，{@code applyDataScope} 最后落。顺序本身不影响 SQL 语义
+     * （顶层条件一律 AND 连接），但保持"先业务条件、后安全裁剪"的书写顺序，
+     * 是为了让阅读者一眼确认裁剪**一定被执行**——放在中间容易被后续新增的条件
+     * 挤到看不见的位置。
      */
-    public PageResponse<Alert> listAlerts(int page, int size, String level,
-            String status, String agentId, String threatType, String unitLevel1, String unitLevel2,
-            String unitLevel3, String unitLevel4, String responsiblePerson) {
-        QueryWrapper<Alert> query = new QueryWrapper<>();
-
-        if (StringUtils.hasText(level))
-            query.eq("level", level);
-        if (StringUtils.hasText(status))
-            query.eq("status", status);
-        if (StringUtils.hasText(agentId))
-            query.eq("agent_id", agentId);
-        if (StringUtils.hasText(threatType))
-            query.eq("threat_type", threatType);
-        if (StringUtils.hasText(unitLevel1))
-            query.eq("unit_level1", unitLevel1);
-        if (StringUtils.hasText(unitLevel2))
-            query.eq("unit_level2", unitLevel2);
-        if (StringUtils.hasText(unitLevel3))
-            query.eq("unit_level3", unitLevel3);
-        if (StringUtils.hasText(unitLevel4))
-            query.eq("unit_level4", unitLevel4);
-        if (StringUtils.hasText(responsiblePerson))
-            query.eq("responsible_person", responsiblePerson);
+    public PageResponse<Alert> listAlerts(AlertQuery q) {
+        QueryWrapper<Alert> query = buildQuery(q);
 
         applyDataScope(query);
 
-        query.orderByDesc("created_at");
+        // 次级排序用 id：created_at 精度到秒，同一秒内落库的多条告警若无稳定次序，
+        // 翻页会出现同一行重复出现或整行被跳过（MySQL 不保证等值行的返回顺序）。
+        query.orderByDesc("created_at").orderByDesc("id");
+
+        int page = Math.max(q.getPage(), 1);
+        int size = Math.min(Math.max(q.getSize(), 1), MAX_PAGE_SIZE);
 
         Page<Alert> p = alertMapper.selectPage(new Page<>(page, size), query);
         return PageResponse.of(p.getRecords(), p.getTotal(), p.getCurrent(), p.getSize());
+    }
+
+    /**
+     * 把查询条件翻译成 QueryWrapper。**不含**组织裁剪与排序。
+     *
+     * 单独抽出来的理由：条件拼装是全流程唯一"写错也不报错、只表现为结果不对"的环节，
+     * 必须能被脱离数据库直接断言。scripts/AlertQuerySqlCheck.java 用真实 MyBatis-Plus
+     * 调用本方法、打印生成的 SQL 片段来验证括号分组——这条路径无法用等价实现替代，
+     * 因为分组行为是框架语义，不是 SQL 语义。
+     */
+    QueryWrapper<Alert> buildQuery(AlertQuery q) {
+        QueryWrapper<Alert> query = new QueryWrapper<>();
+
+        // ---- 精确匹配维度 ----
+        if (StringUtils.hasText(q.getLevel()))
+            query.eq("level", q.getLevel());
+        if (StringUtils.hasText(q.getStatus()))
+            query.eq("status", q.getStatus());
+        if (StringUtils.hasText(q.getAgentId()))
+            query.eq("agent_id", q.getAgentId());
+        if (StringUtils.hasText(q.getThreatType()))
+            query.eq("threat_type", q.getThreatType());
+        if (StringUtils.hasText(q.getUnitLevel1()))
+            query.eq("unit_level1", q.getUnitLevel1());
+        if (StringUtils.hasText(q.getUnitLevel2()))
+            query.eq("unit_level2", q.getUnitLevel2());
+        if (StringUtils.hasText(q.getUnitLevel3()))
+            query.eq("unit_level3", q.getUnitLevel3());
+        if (StringUtils.hasText(q.getUnitLevel4()))
+            query.eq("unit_level4", q.getUnitLevel4());
+        if (StringUtils.hasText(q.getResponsiblePerson()))
+            query.eq("responsible_person", q.getResponsiblePerson());
+
+        // ---- 模糊匹配维度 ----
+        //
+        // 注意：LIKE 的 % 来自 MyBatis-Plus 拼接，值本身是 #{} 绑定的，
+        // 所以用户在关键词里输入 % 只会被当成普通通配符（语义上多匹配几条），
+        // 不构成注入。这里不做转义是刻意的：转义后 "PowerShell*" 这类
+        // 带通配意图的输入会失效，而排查场景下用户反而希望通配。
+        //
+        // IP 用 LIKE 而非 eq：运维常只记得网段（192.168.1.），
+        // 强行要求完整 IP 会让这个筛选框形同虚设。
+        if (StringUtils.hasText(q.getIpAddress()))
+            query.like("ip_address", q.getIpAddress().trim());
+
+        // 关键词跨"标题 / 描述 / 终端标识 / IP"取并集。
+        // 必须包一层 and(...)，否则 or 会把前面的 level、status 等条件一并旁路，
+        // 变成"满足关键词 OR 满足等级"——这是列表筛选最经典的越权式误查：
+        // 结果里混进了不符合其他条件的行，看起来像"筛选没生效"。
+        if (StringUtils.hasText(q.getKeyword())) {
+            String kw = q.getKeyword().trim();
+            query.and(w -> w.like("title", kw)
+                    .or().like("description", kw)
+                    .or().like("agent_id", kw)
+                    .or().like("ip_address", kw));
+        }
+
+        // 单位模糊：前端只有一个输入框，无法预知用户想按第几级筛，四级各试一次取并集。
+        // 同样必须包 and(...)，理由同上。
+        if (StringUtils.hasText(q.getUnit())) {
+            String unit = q.getUnit().trim();
+            query.and(w -> w.like("unit_level1", unit)
+                    .or().like("unit_level2", unit)
+                    .or().like("unit_level3", unit)
+                    .or().like("unit_level4", unit));
+        }
+
+        // ---- 时间范围 ----
+        //
+        // 起止倒挂时静默交换，不报 400：el-date-picker 的 datetimerange 本身保证
+        // 起<=止，出现倒挂只可能是调用方手工拼 URL，报错对运维没有帮助。
+        LocalDateTime start = q.getStartTime();
+        LocalDateTime end = q.getEndTime();
+        if (start != null && end != null && start.isAfter(end)) {
+            LocalDateTime t = start;
+            start = end;
+            end = t;
+        }
+        if (start != null)
+            query.ge("created_at", start);
+        if (end != null)
+            query.le("created_at", end);
+
+        return query;
     }
 
     /**

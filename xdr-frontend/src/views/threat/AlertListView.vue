@@ -20,6 +20,15 @@
       <div class="divider-elite"></div>
 
       <el-form :inline="true" class="elite-filter-form">
+        <el-form-item label="关键词">
+          <el-input
+            v-model="filters.keyword"
+            placeholder="标题 / 描述 / 终端 / IP"
+            clearable
+            class="elite-input filter-kw"
+            @keyup.enter="search"
+          />
+        </el-form-item>
         <el-form-item label="威胁级别">
           <el-select v-model="filters.level" placeholder="所有级别" clearable class="elite-select">
             <el-option label="严重" value="CRITICAL" />
@@ -28,24 +37,81 @@
             <el-option label="低危" value="LOW" />
           </el-select>
         </el-form-item>
-        <el-form-item label="责任人">
-          <el-input v-model="filters.responsiblePerson" placeholder="搜索责任人" clearable class="elite-input" style="width: 140px;" />
-        </el-form-item>
-        <el-form-item label="所属单位">
-          <el-input v-model="filters.unit" placeholder="搜索单位" clearable class="elite-input" style="width: 160px;" />
-        </el-form-item>
         <el-form-item label="处理状态">
           <el-select v-model="filters.status" placeholder="所有状态" clearable class="elite-select" style="width: 120px;">
             <el-option label="待处理" value="NEW" />
             <el-option label="进行中" value="ACKNOWLEDGED" />
             <el-option label="已闭环" value="RESOLVED" />
+            <el-option label="已忽略" value="IGNORED" />
           </el-select>
         </el-form-item>
+        <el-form-item label="告警类型">
+          <el-select v-model="filters.threatType" placeholder="所有类型" clearable class="elite-select" style="width: 150px;">
+            <el-option v-for="t in THREAT_TYPES" :key="t.value" :label="t.label" :value="t.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="受影响终端">
+          <el-input
+            v-model="filters.ipAddress"
+            placeholder="IP 或网段"
+            clearable
+            class="elite-input"
+            style="width: 150px;"
+            @keyup.enter="search"
+          />
+        </el-form-item>
+        <el-form-item label="所属单位">
+          <el-input
+            v-model="filters.unit"
+            placeholder="任一级单位名称"
+            clearable
+            class="elite-input"
+            style="width: 160px;"
+            @keyup.enter="search"
+          />
+        </el-form-item>
+        <el-form-item label="责任人">
+          <el-input
+            v-model="filters.responsiblePerson"
+            placeholder="搜索责任人"
+            clearable
+            class="elite-input"
+            style="width: 130px;"
+            @keyup.enter="search"
+          />
+        </el-form-item>
+        <el-form-item label="发现时间">
+          <el-date-picker
+            v-model="timeRange"
+            type="datetimerange"
+            range-separator="至"
+            start-placeholder="开始时间"
+            end-placeholder="结束时间"
+            format="YYYY-MM-DD HH:mm:ss"
+            value-format="YYYY-MM-DDTHH:mm:ss"
+            :shortcuts="TIME_SHORTCUTS"
+            class="elite-date-range"
+          />
+        </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="loadData" class="elite-button">查询</el-button>
+          <el-button type="primary" @click="search" class="elite-button">查询</el-button>
           <el-button @click="resetFilters" class="elite-button secondary">重置</el-button>
         </el-form-item>
       </el-form>
+
+      <!-- 生效条件回显：用户改了输入框但没点查询时，能看出"当前结果按什么条件筛的" -->
+      <div v-if="activeChips.length" class="active-filters">
+        <span class="active-label">当前条件</span>
+        <el-tag
+          v-for="c in activeChips"
+          :key="c.key"
+          closable
+          size="small"
+          effect="plain"
+          class="active-chip"
+          @close="clearChip(c.key)"
+        >{{ c.label }}</el-tag>
+      </div>
     </div>
 
     <!-- Alert Table (Elite Bento) -->
@@ -59,11 +125,16 @@
 
       <div class="table-wrapper-elite">
         <el-table :data="alerts" v-loading="loading" class="elite-table no-border-table">
-          <el-table-column prop="title" label="威胁事件名称" min-width="240">
+          <!-- show-overflow-tooltip 让标题单行省略、悬浮看全文：
+               允许折行会让每行高度随标题长度参差，十几行列表扫读时很费眼。 -->
+          <el-table-column prop="title" label="威胁事件名称" min-width="260" show-overflow-tooltip>
             <template #default="{ row }">
               <div class="event-title-cell">
                 <span class="event-title-text">{{ row.title }}</span>
-                <span class="event-id-sub">{{ row.threatType }}</span>
+                <span class="event-id-sub">
+                  <el-tag size="small" effect="plain" class="type-tag">{{ threatLabel(row.threatType) }}</el-tag>
+                  <span class="type-raw">{{ row.threatType }}</span>
+                </span>
               </div>
             </template>
           </el-table-column>
@@ -295,7 +366,7 @@ import { getAlerts, getAlertDetail, updateAlertStatus } from '@/api/alert'
 import { triggerForensics } from '@/api/asset'
 import {
   parseAlertEvent, extractEventFacts, extractForensicsFindings, extractBaselineDiff,
-  threatProfile, truncate, FINDING_MAX, DIFF_MAX,
+  threatProfile, threatLabel, truncate, FINDING_MAX, DIFF_MAX,
   type AlertEvent,
 } from '@/utils/alertEvidence'
 import { 
@@ -403,20 +474,113 @@ async function handleForensics() {
   }
 }
 
-const filters = reactive({ 
-  level: '', 
-  status: '', 
+const filters = reactive({
+  keyword: '',
+  level: '',
+  status: '',
   threatType: '',
+  ipAddress: '',
   unit: '',
-  responsiblePerson: ''
+  responsiblePerson: '',
 })
+
+/** 发现时间范围，[开始, 结束]；el-date-picker 未选时为 null */
+const timeRange = ref<[string, string] | null>(null)
+
+/** 状态下拉里的 IGNORED 也必须列出来：否则误报忽略后无法回查，等于数据失踪 */
+const THREAT_TYPES = [
+  { label: '可疑 PowerShell 脚本块', value: 'FILELESS' },
+  { label: '入侵痕迹', value: 'INTRUSION_TRACE' },
+  { label: '基线偏差', value: 'BASELINE_VIOLATION' },
+  { label: '可疑命令执行', value: 'SUSPICIOUS_COMMAND' },
+  { label: '命中攻击特征', value: 'SIGNATURE_MATCH' },
+  { label: '勒索行为', value: 'RANSOMWARE' },
+  { label: '外设管控异常', value: 'USB_POLICY_FAILED' },
+]
+
+/**
+ * 时间快捷项。
+ * 运维排查的两个高频窗口是"今天出了什么事"和"最近一小时内刚报的"，
+ * 手点时间选择器在值班场景下太慢。
+ */
+const TIME_SHORTCUTS = [
+  { text: '最近 1 小时', value: () => rangeOf(60 * 60 * 1000) },
+  { text: '最近 24 小时', value: () => rangeOf(24 * 60 * 60 * 1000) },
+  { text: '最近 7 天', value: () => rangeOf(7 * 24 * 60 * 60 * 1000) },
+  { text: '最近 30 天', value: () => rangeOf(30 * 24 * 60 * 60 * 1000) },
+]
+
+function rangeOf(ms: number): [Date, Date] {
+  const end = new Date()
+  return [new Date(end.getTime() - ms), end]
+}
+
+/** 本地时间格式化成后端要的 ISO-8601（不带时区后缀，语义即本地时间） */
+function localIso(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+    + `T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+/**
+ * 生效条件回显。
+ * 只反映**已提交**的条件，不是输入框的实时状态 —— 用户改了框还没点查询时，
+ * 结果集仍是上一次的，回显必须与结果一致，否则会误判"筛选没生效"。
+ */
+const applied = ref<Record<string, any>>({})
+
+const activeChips = computed(() => {
+  const a = applied.value
+  const chips: { key: string; label: string }[] = []
+  if (a.keyword) chips.push({ key: 'keyword', label: `关键词：${a.keyword}` })
+  if (a.level) chips.push({ key: 'level', label: `级别：${levelLabel(a.level)}` })
+  if (a.status) chips.push({ key: 'status', label: `状态：${statusLabel(a.status)}` })
+  if (a.threatType) chips.push({
+    key: 'threatType',
+    label: `类型：${THREAT_TYPES.find(t => t.value === a.threatType)?.label || a.threatType}`,
+  })
+  if (a.ipAddress) chips.push({ key: 'ipAddress', label: `终端：${a.ipAddress}` })
+  if (a.unit) chips.push({ key: 'unit', label: `单位：${a.unit}` })
+  if (a.responsiblePerson) chips.push({ key: 'responsiblePerson', label: `责任人：${a.responsiblePerson}` })
+  if (a.startTime) chips.push({
+    key: 'time',
+    label: `时间：${a.startTime.replace('T', ' ').slice(0, 16)} ~ ${String(a.endTime).replace('T', ' ').slice(0, 16)}`,
+  })
+  return chips
+})
+
+function clearChip(key: string) {
+  if (key === 'time') {
+    timeRange.value = null
+  } else {
+    ;(filters as any)[key] = ''
+  }
+  search()
+}
 
 onMounted(() => loadData())
 
+/** 点"查询"：回到第一页再取数，否则在第 5 页筛选后可能落在空页 */
+function search() {
+  page.value = 1
+  loadData()
+}
+
 async function loadData() {
   loading.value = true
+  // 组装请求参数：空串一律不传，避免后端把 "" 当成有效条件
+  const params: Record<string, any> = { page: page.value, size: pageSize.value }
+  for (const [k, v] of Object.entries(filters)) {
+    if (typeof v === 'string' && v.trim()) params[k] = v.trim()
+  }
+  if (timeRange.value && timeRange.value.length === 2) {
+    params.startTime = timeRange.value[0]
+    params.endTime = timeRange.value[1]
+  }
+  applied.value = { ...params }
+
   try {
-    const res = await getAlerts({ page: page.value, size: pageSize.value, ...filters })
+    const res = await getAlerts(params)
     alerts.value = res.data?.records || []
     total.value = res.data?.total || 0
   } catch { /* empty */ } finally {
@@ -425,9 +589,15 @@ async function loadData() {
 }
 
 function resetFilters() {
+  filters.keyword = ''
   filters.level = ''
   filters.status = ''
   filters.threatType = ''
+  filters.ipAddress = ''
+  filters.unit = ''
+  filters.responsiblePerson = ''
+  timeRange.value = null
+  page.value = 1
   loadData()
 }
 
@@ -516,6 +686,42 @@ function unitPath(row: any) {
   margin-top: 24px;
 }
 
+/* 关键词是最高频入口，给宽一点 */
+.filter-kw {
+  width: 220px;
+}
+
+.elite-date-range {
+  max-width: 380px;
+}
+
+.elite-date-range :deep(.el-range-editor.el-input__wrapper) {
+  background: var(--bg-pale);
+  border-radius: 12px;
+  box-shadow: none !important;
+}
+
+/* 生效条件回显 */
+.active-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--card-border);
+}
+
+.active-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.active-chip {
+  border-radius: 999px !important;
+}
+
 .elite-filter-form :deep(.el-form-item__label) {
   color: var(--text-primary);
   font-weight: 600;
@@ -560,12 +766,41 @@ function unitPath(row: any) {
 .event-title-text {
   font-weight: 700;
   color: var(--text-primary);
+  /* 与列上的 show-overflow-tooltip 配合：单行省略，保证每行等高 */
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .event-id-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  /* 必须禁止换行：中文标签 + 英文枚举在窄列里会折成两行，把行高撑成 3 行高，
+     列表看着松散且不易扫读。枚举放不下就省略，它只是辅助标识。 */
+  flex-wrap: nowrap;
+  min-width: 0;
   font-size: 12px;
   color: var(--text-muted);
   font-family: monospace;
+  margin-top: 3px;
+}
+
+.type-tag {
+  flex: 0 0 auto;
+  font-family: inherit;
+  font-weight: 600;
+}
+
+.type-raw {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  opacity: .55;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .severity-pill {

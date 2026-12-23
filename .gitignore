@@ -99,3 +99,6 @@ xdr-agent/cache/
 deploy/frontend/certs/
 *.key
 !**/test/**/*.key
+
+# 本地测试凭据（含口令，绝不入库）
+artifacts/creds/

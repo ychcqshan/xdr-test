@@ -2,6 +2,7 @@ package com.xdr.threat.controller;
 
 import com.xdr.common.dto.ApiResponse;
 import com.xdr.common.dto.PageResponse;
+import com.xdr.threat.dto.AlertQuery;
 import com.xdr.threat.model.Alert;
 import com.xdr.threat.service.AlertService;
 import lombok.RequiredArgsConstructor;
@@ -18,21 +19,8 @@ public class AlertController {
 
     /** S-THR-012: 告警列表 */
     @GetMapping
-    public ApiResponse<PageResponse<Alert>> listAlerts(
-            @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "20") int size,
-            @RequestParam(required = false) String level,
-            @RequestParam(required = false) String status,
-            @RequestParam(required = false) String agentId,
-            @RequestParam(required = false) String threatType,
-            @RequestParam(required = false) String unitLevel1,
-            @RequestParam(required = false) String unitLevel2,
-            @RequestParam(required = false) String unitLevel3,
-            @RequestParam(required = false) String unitLevel4,
-            @RequestParam(required = false) String responsiblePerson) {
-        return ApiResponse
-                .ok(alertService.listAlerts(page, size, level, status, agentId, threatType, unitLevel1, unitLevel2,
-                        unitLevel3, unitLevel4, responsiblePerson));
+    public ApiResponse<PageResponse<Alert>> listAlerts(AlertQuery query) {
+        return ApiResponse.ok(alertService.listAlerts(query));
     }
 
     /** 告警详情 */
