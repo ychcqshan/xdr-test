@@ -24,6 +24,7 @@ import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
+@lombok.extern.slf4j.Slf4j
 public class AssetService {
 
     private final AssetMapper assetMapper;
@@ -75,6 +76,14 @@ public class AssetService {
         asset.setAgentVersion((String) assetData.getOrDefault("agentVersion", asset.getAgentVersion()));
         asset.setIpAddress((String) assetData.getOrDefault("ipAddress", asset.getIpAddress()));
         asset.setMacAddress((String) assetData.getOrDefault("macAddress", asset.getMacAddress()));
+
+        // 不可路由地址只记一条 WARN，不拒收：APIPA 说明终端链路通但没拿到 DHCP 租约，
+        // 是有效的现场诊断信息（探针侧 2.5.2 / 3.2.1 起已修主网卡识别，这里防旧探针继续写脏值）。
+        String reportedIp = asset.getIpAddress();
+        if (com.xdr.common.util.IpAddresses.isApipa(reportedIp)) {
+            log.warn("终端 {} 上报的 IP 为 APIPA 地址 {}，可能 DHCP 不可用；建议升级探针至 2.5.2/3.2.1 以上",
+                    agentId, reportedIp);
+        }
 
         if (assetData.containsKey("memoryTotal")) {
             asset.setMemoryTotal(((Number) assetData.get("memoryTotal")).longValue());
@@ -494,6 +503,9 @@ public class AssetService {
         m.put("osVersion", asset.getOsVersion());
         m.put("cpuArch", asset.getCpuArch());
         m.put("ipAddress", asset.getIpAddress());
+        // APIPA(169.254)/回环/0.0.0.0 属于不可路由地址：保留原值供诊断，但给出提示文案，
+        // 避免运维对着一个"看起来正常"的 IP 排查半天。null 表示地址正常。
+        m.put("ipProblem", com.xdr.common.util.IpAddresses.describeProblem(asset.getIpAddress()));
         m.put("macAddress", asset.getMacAddress());
         m.put("status", asset.getStatus());
         m.put("agentVersion", asset.getAgentVersion());

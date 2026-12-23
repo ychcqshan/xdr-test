@@ -230,18 +230,50 @@ func capabilities() map[string]any {
 	return caps
 }
 
+// nicInfo 是一块网卡的识别结果，供 primaryIPAndMAC 打分使用。
+type nicInfo struct {
+	name string
+	up   bool
+	ip   string
+	mac  string
+}
+
+// primaryIPAndMAC 挑选"真正在用"的主网卡，返回 (ip, mac)。
+//
+// 2026-12-23 现场 AGENT-FEFAE74DE21A406B 上报 ipAddress=169.254.131.237（APIPA），
+// Windows Python 探针那边根因是枚举循环无 break、最后一块网卡胜出。Go 侧原实现
+// 只过滤 FlagUp/Loopback，同样没有排除 APIPA、也没对虚拟网卡降权，候选顺序完全
+// 取决于内核返回顺序——遇到"物理网卡拿不到 DHCP 租约、虚拟网卡排在前"时同样会错。
+//
+// 修复策略与 Python 侧 agent/core/netinfo.py 保持一致：
+//  1. 路由出口法：UDP dial 公网地址（不握手、不发包，仅让内核查路由表），
+//     拿到系统真正会用作出口的本机地址。虚拟网卡没有默认路由，选不中它。
+//  2. 打分枚举法：离线时排除 loopback / APIPA / 链路本地，虚拟网卡降权、
+//     物理网卡名加权，取最高分。
+//  3. APIPA 兜底：只有 APIPA 可用时如实返回它，而不是伪装成 127.0.0.1。
+//
+// MAC 一律与 IP 取自同一块网卡。
 func primaryIPAndMAC() (string, string) {
+	const loopbackIP = "127.0.0.1"
+	const unknownMAC = "00:00:00:00:00:00"
+
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return "127.0.0.1", "00:00:00:00:00:00"
+		return loopbackIP, unknownMAC
 	}
-	ip, mac := "127.0.0.1", "00:00:00:00:00:00"
+
+	var infos []nicInfo
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
+		info := nicInfo{
+			name: iface.Name,
+			up:   iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagLoopback == 0,
 		}
-		addrs, err := iface.Addrs()
-		if err != nil {
+		if m := strings.ToUpper(iface.HardwareAddr.String()); m != "" &&
+			strings.Trim(m, "0:") != "" {
+			info.mac = m
+		}
+		addrs, aerr := iface.Addrs()
+		if aerr != nil {
 			continue
 		}
 		for _, addr := range addrs {
@@ -253,17 +285,130 @@ func primaryIPAndMAC() (string, string) {
 				v4 = a.IP.To4()
 			}
 			if v4 != nil && !v4.IsLoopback() {
-				ip = v4.String()
-				mac = strings.ToUpper(iface.HardwareAddr.String())
-				if mac == "" {
-					mac = "00:00:00:00:00:00"
-				}
-				return ip, mac
+				info.ip = v4.String()
+				break
 			}
 		}
+		if info.ip != "" {
+			infos = append(infos, info)
+		}
 	}
-	return ip, mac
+
+	macOf := func(name string) string {
+		for _, i := range infos {
+			if i.name == name && i.mac != "" {
+				return i.mac
+			}
+		}
+		return unknownMAC
+	}
+
+	// ---- 第一层：路由出口法 ----
+	if ip := routeSourceIP(); ip != "" && !isLoopback(ip) && !isAPIPA(ip) {
+		for _, i := range infos {
+			if i.ip == ip {
+				return ip, macOf(i.name)
+			}
+		}
+		// 地址是内核给的，但没在枚举结果里找到对应网卡（极少见），直接用
+		return ip, unknownMAC
+	}
+
+	// ---- 第二层：打分枚举 ----
+	usable := make([]nicInfo, 0, len(infos))
+	for _, i := range infos {
+		if !isAPIPA(i.ip) {
+			usable = append(usable, i)
+		}
+	}
+	pool := usable
+	if len(pool) == 0 {
+		pool = infos // 只有 APIPA 时退回去，如实上报
+	}
+	if len(pool) == 0 {
+		return loopbackIP, unknownMAC
+	}
+
+	best := pool[0]
+	bestScore := scoreNIC(best)
+	for _, i := range pool[1:] {
+		if s := scoreNIC(i); s > bestScore {
+			best, bestScore = i, s
+		}
+	}
+	return best.ip, macOf(best.name)
 }
+
+// 虚拟网卡关键字：命中降权而非直接排除。极端情况下（只有 VPN 能通）
+// 它仍是唯一可选网卡，此时上报它的地址比上报 127.0.0.1 更有价值。
+var virtualHints = []string{
+	"docker", "veth", "br-", "virbr", "vmnet", "vbox", "tap", "tun",
+	"ppp", "bridge", "cni", "flannel", "kube", "dummy", "vpn",
+	"tailscale", "zerotier", "wg", "isatap", "teredo",
+}
+
+// 物理网卡常见命名：Linux predictable name（enp3s0/ens33）与内核传统名（eth0）
+var physicalHints = []string{"enp", "ens", "eno", "enx", "eth", "wlp", "wlan", "em"}
+
+// scoreNIC 给候选网卡打分，分数越高越可能是主网卡。
+//
+// 权重设计要点：APIPA 的惩罚必须**远大于**虚拟网卡降权。
+// APIPA 意味着"这块卡根本没拿到网络"，而虚拟网卡只是"地址对管理端无意义"。
+// 两者若接近，会出现"VPN 隧道(-40) 比 APIPA(-50) 还差"的倒挂，于是设备同时
+// 有 VPN 和一块 APIPA 网卡时会错误地选 APIPA——正是本轮测试抓出来的缺陷。
+func scoreNIC(i nicInfo) int {
+	score := 0
+	lname := strings.ToLower(i.name)
+
+	if !i.up {
+		score -= 1000 // 网卡是 Down 的，几乎可直接排除
+	}
+	if isAPIPA(i.ip) {
+		score -= 200 // 没拿到 DHCP 租约，这块卡不可用
+	}
+	for _, h := range virtualHints {
+		if strings.Contains(lname, h) {
+			score -= 40 // 虚拟网卡：宿主侧地址，对管理端无意义
+			break
+		}
+	}
+	for _, h := range physicalHints {
+		if strings.HasPrefix(lname, h) {
+			score += 20
+			break
+		}
+	}
+	if strings.HasPrefix(i.ip, "192.168.") || strings.HasPrefix(i.ip, "10.") {
+		score += 5
+	} else if parts := strings.Split(i.ip, "."); len(parts) == 4 && parts[0] == "172" {
+		if second, err := strconv.Atoi(parts[1]); err == nil && second >= 16 && second <= 31 {
+			score += 5
+		}
+	}
+	return score
+}
+
+// routeSourceIP 让内核选出默认出口的本机地址。
+// UDP dial 只触发路由查找，不产生握手流量；断网时立即失败，不会阻塞。
+func routeSourceIP() string {
+	for _, target := range []string{"8.8.8.8:80", "223.5.5.5:80", "114.114.114.114:80"} {
+		conn, err := net.Dial("udp4", target)
+		if err != nil {
+			continue
+		}
+		addr, ok := conn.LocalAddr().(*net.UDPAddr)
+		conn.Close()
+		if ok && addr != nil && addr.IP != nil {
+			return addr.IP.String()
+		}
+	}
+	return ""
+}
+
+func isLoopback(ip string) bool { return strings.HasPrefix(ip, "127.") }
+
+// isAPIPA 判断是否为 DHCP 失败时的自动私有地址（169.254.0.0/16），不可路由。
+func isAPIPA(ip string) bool { return strings.HasPrefix(ip, "169.254.") }
 
 func memTotalBytes() uint64 {
 	f, err := os.Open("/proc/meminfo")

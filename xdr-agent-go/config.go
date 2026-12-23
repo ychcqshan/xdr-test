@@ -10,7 +10,8 @@ import (
 )
 
 // AgentVersion 探针版本。Linux 侧新增取证维度与命令审计降级能力，升次版本。
-const AgentVersion = "3.2.0"
+// 3.2.1：修复主网卡识别（旧实现只过滤 FlagUp/Loopback，未排除 APIPA 与虚拟网卡）。
+const AgentVersion = "3.2.1"
 
 // Config 是 Go 探针的配置，字段与 Python 探针的 config.yaml 保持同名同义，
 // 便于运维沿用同一份配置模板。解析器只实现标量与两级缩进（无列表），

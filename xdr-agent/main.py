@@ -6,7 +6,6 @@ import logging
 import os
 import platform
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -133,6 +132,7 @@ from agent.collector.traffic_collector import TrafficCollector
 from agent.collector.forensic_collector import ForensicCollector
 from agent.comm.comm_manager import CommManager, AGENT_VERSION
 from agent.core.incremental_manager import IncrementalManager
+from agent.core.netinfo import primary_network
 from agent.comparator.baseline_reporter import BaselineReporter
 from agent.policy.policy_sync import PolicySync
 from agent.compliance.checker import ComplianceChecker
@@ -498,18 +498,10 @@ def poll_and_execute_commands():
 def send_heartbeat():
     """增强版心跳 - 补全资产识别字段，并携带能力与采集健康状态"""
     mem = psutil.virtual_memory()
-    # 获取主网卡 IP/MAC
-    ip_addr = "127.0.0.1"
-    mac_addr = "00:00:00:00:00:00"
-    try:
-        for interface, addrs in psutil.net_if_addrs().items():
-            for addr in addrs:
-                if addr.family == socket.AF_INET and not addr.address.startswith("127."):
-                    ip_addr = addr.address
-                if addr.family == psutil.AF_LINK:  # MAC
-                    mac_addr = addr.address
-    except Exception:
-        pass
+    # 主网卡 IP/MAC：交给 netinfo.primary_network() 判定。
+    # 原先是就地枚举 + 无 break，最后一块网卡胜出，会把 VMware/Hyper-V 虚拟
+    # 网卡（或拿不到 DHCP 的 APIPA 地址）当成主网卡上报。详见该模块 docstring。
+    ip_addr, mac_addr = primary_network()
 
     caps = detect_capabilities()
     collector_health.set_capabilities(caps)
