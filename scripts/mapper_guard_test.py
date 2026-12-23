@@ -328,6 +328,81 @@ def check_same_source():
           '不存在把 ? 当值传给 eq 的写法')
 
 
+def check_export_and_group_scoped():
+    """
+    导出与归并视图必须受组织裁剪约束。
+
+    为什么单独立一条守卫：导出不分页、直接吐全量，是**最容易被写成越权旁路**的接口
+    （列表看不到、导出全都有）。归并视图同理——它换了聚合维度，
+    很容易在重写查询时把 applyDataScope 漏掉，而漏掉的表现是"导出/归并比列表多出别人的数据"，
+    不会报任何错，只有比对两个结果的条数才能发现。
+
+    当前实现的做法是复用 buildQuery + applyDataScope：
+    归并走 buildGroupQuery，导出走 exportCsv，两者都必须在方法体内出现 applyDataScope。
+    """
+    print('[E] 导出/归并必须复用同一套组织裁剪')
+    svc = os.path.join(SERVER, 'threat-service', 'src', 'main', 'java',
+                       'com', 'xdr', 'threat', 'service', 'AlertService.java')
+    if not os.path.exists(svc):
+        check(False, 'AlertService.java 存在')
+        return
+    with open(svc, encoding='utf-8', errors='replace') as f:
+        src = strip_comments(f.read())
+
+    def body_of(name):
+        """
+        截取方法体：从方法定义行起，到**下一个同级方法定义行**止。
+
+        踩过两次坑，记录在此避免再犯：
+        1. 首版用 find(name) 会命中调用处（listAlertGroups 里的 buildGroupQuery(q)），
+           截出的"方法体"不含实现，误报"没有 applyDataScope"。
+        2. 用正则匹配返回类型时，`QueryWrapper<Alert>` 含泛型和空格，简单 \\w+ 匹配不到，
+           导致整段截取返回空串、所有断言一起失败。
+        因此这里改为：先定位 `name(` 且该行不是调用语句（行内不含 '=' 或 '.' 前缀），
+        再向后找到下一个以 4 空格缩进开始、且以 '{' 结尾的方法签名。
+        """
+        lines = src.split('\n')
+        start = -1
+        for idx, line in enumerate(lines):
+            # 方法定义：以 4 空格缩进开头（排除调用语句的更深缩进），且含 name(
+            if (re.match(r'^    \S', line)
+                    and re.search(r'\b' + re.escape(name) + r'\s*\(', line)
+                    and not line.strip().startswith('//')):
+                start = idx
+                break
+        if start < 0:
+            return ''
+        # 签名可能跨多行（参数多时换行），向后找到 '{' 才是方法体起点
+        body_start = start
+        for idx in range(start, min(start + 6, len(lines))):
+            if lines[idx].rstrip().endswith('{'):
+                body_start = idx
+                break
+        out = []
+        for line in lines[body_start:]:
+            out.append(line)
+            # 下一个方法定义：4 空格缩进 + 以 { 结尾 + 不是首行
+            if len(out) > 1 and re.match(r'^    \S', line) and line.rstrip().endswith('{'):
+                out.pop()
+                break
+        return '\n'.join(out)
+
+    export_body = body_of('exportCsv')
+    check(bool(export_body), 'exportCsv 方法存在')
+    check('applyDataScope' in export_body, 'exportCsv 内部调用 applyDataScope（不得越权导出）')
+    check('buildQuery' in export_body, 'exportCsv 复用 buildQuery（条件与列表同源）')
+
+    group_body = body_of('buildGroupQuery')
+    check(bool(group_body), 'buildGroupQuery 方法存在')
+    check('applyDataScope' in group_body, 'buildGroupQuery 内部调用 applyDataScope')
+    check('buildQuery' in group_body, 'buildGroupQuery 复用 buildQuery')
+
+    # 批量改状态也必须逐条校验可见性，不能一条 UPDATE 了事
+    batch_body = body_of('batchUpdateStatus')
+    check(bool(batch_body), 'batchUpdateStatus 方法存在')
+    check('allows(' in batch_body, 'batchUpdateStatus 逐条校验可见性（allows）')
+
+
 def main():
     print(f'扫描目录：{os.path.relpath(SERVER, ROOT)}')
     print('-' * 66)
@@ -335,6 +410,7 @@ def main():
     check_dollar_in_mapper()
     check_alert_mapper_structure()
     check_same_source()
+    check_export_and_group_scoped()
     print('-' * 66)
     print(f'通过 {PASS} 项，失败 {FAIL} 项')
     if FAIL:
@@ -342,7 +418,7 @@ def main():
         for f in FAILURES:
             print(f'  - {f}')
         return 1
-    print('全部通过：apply 占位符、${} 拼接、AlertMapper 裁剪结构、列表统计同源')
+    print('全部通过：apply 占位符、${} 拼接、AlertMapper 裁剪结构、列表统计同源、导出归并裁剪')
     return 0
 
 

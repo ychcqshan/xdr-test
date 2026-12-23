@@ -8,37 +8,13 @@
           <p class="subtitle">所有受控端点与云端资产的实时清单看板</p>
         </div>
         
-        <el-form :inline="true" @submit.prevent="loadData" class="elite-search-form">
-          <el-form-item label="资产身份">
-            <el-input v-model="filters.keyword" placeholder="主机名 / IP / Agent ID" clearable />
-          </el-form-item>
-          <el-form-item label="操作系统">
-            <el-select v-model="filters.osType" placeholder="全部平台" clearable style="width:140px;">
-              <el-option label="Windows" value="WINDOWS" />
-              <el-option label="Linux" value="LINUX" />
-              <el-option label="麒麟 (Kylin)" value="KYLIN" />
-              <el-option label="统信 (UOS)" value="UOS" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="在线状态">
-            <el-select v-model="filters.status" placeholder="全部" clearable style="width:100px;">
-              <el-option label="在线" value="ONLINE" />
-              <el-option label="离线" value="OFFLINE" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="所属单位">
-            <el-input v-model="filters.unitLevel1" placeholder="输入单位名称" clearable style="width:140px;" />
-          </el-form-item>
-          <el-form-item label="责任人">
-            <el-input v-model="filters.responsiblePerson" placeholder="姓名查找" clearable style="width:120px;" />
-          </el-form-item>
-          <el-form-item>
-            <el-button type="primary" @click="loadData">
-              <el-icon><Search /></el-icon>
-              <span>执行查询</span>
-            </el-button>
-          </el-form-item>
-        </el-form>
+        <!-- 统一查询条：字段声明式传入，布局/回显/重置由组件收口 -->
+        <FilterBar
+          :fields="filterFields"
+          v-model="filters"
+          @search="onSearch"
+          @reset="onReset"
+        />
       </div>
     </header>
 
@@ -111,7 +87,13 @@
           </template>
         </el-table-column>
         
-        <el-table-column prop="unitLevel1" label="所属单位" width="140" />
+        <!-- 单位要素：显示完整四级路径而不是只显示一级。
+             只显示"央企集团"无法区分它属于哪个分公司，运维还得点进详情才知道。 -->
+        <el-table-column label="所属单位" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span>{{ unitPath(row) }}</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="responsiblePerson" label="责任人" width="100" />
         
         <el-table-column prop="ipAddress" label="局域网地址" width="160">
@@ -174,7 +156,7 @@
           <div class="ledger-ip">{{ a.ipAddress || '--' }}</div>
 
           <div class="ledger-owner">
-            <span class="owner-unit">{{ a.unitLevel1 || a.department || '未分配单位' }}</span>
+            <span class="owner-unit">{{ unitPath(a) }}</span>
             <span class="owner-name">{{ a.responsiblePerson || '未指定责任人' }}</span>
           </div>
 
@@ -227,6 +209,8 @@ import dayjs from 'dayjs'
 import { getAssets, exportAssets } from '@/api/asset'
 import { Platform, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
+// 统一查询条：各列表共用同一套布局与交互，避免"每个列表查询体验都不一样"
+import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
 
 const router = useRouter()
 const assets = ref<any[]>([])
@@ -242,16 +226,73 @@ const filters = reactive({
   keyword: '', 
   osType: '', 
   status: '',
-  unitLevel1: '',
+  unit: '',
+  ipAddress: '',
   responsiblePerson: ''
 })
 
+/**
+ * 查询字段声明。
+ *
+ * 改造前这里是 5 个手写 el-form-item，宽度、间距、回车行为各页不一；
+ * 现在只需声明"要哪些字段"，布局与回显由 FilterBar 统一。
+ * 新增 unit（跨级模糊）与 ipAddress：运维通常只记得"华北"或某个网段，
+ * 不记得它精确落在第几级单位。
+ */
+const filterFields: FilterField[] = [
+  { key: 'keyword', label: '资产身份', placeholder: '主机名 / IP / Agent ID', width: 220 },
+  {
+    key: 'osType', label: '操作系统', type: 'select', width: 140,
+    placeholder: '全部平台',
+    options: [
+      { label: 'Windows', value: 'WINDOWS' },
+      { label: 'Linux', value: 'LINUX' },
+      { label: '麒麟 (Kylin)', value: 'KYLIN' },
+      { label: '统信 (UOS)', value: 'UOS' },
+    ],
+  },
+  {
+    key: 'status', label: '在线状态', type: 'select', width: 110,
+    placeholder: '全部',
+    options: [
+      { label: '在线', value: 'ONLINE' },
+      { label: '离线', value: 'OFFLINE' },
+    ],
+  },
+  { key: 'unit', label: '所属单位', placeholder: '任一级单位名称', width: 160 },
+  { key: 'ipAddress', label: 'IP 地址', placeholder: 'IP 或网段', width: 140 },
+  { key: 'responsiblePerson', label: '责任人', placeholder: '姓名查找', width: 120 },
+]
+
 onMounted(() => loadData())
+
+/** 点查询：回第一页，否则在第 5 页筛选后可能落到空页 */
+function onSearch() {
+  page.value = 1
+  loadData()
+}
+
+/** 重置：清空全部条件后再查，避免残留旧条件 */
+function onReset() {
+  filters.keyword = ''
+  filters.osType = ''
+  filters.status = ''
+  filters.unit = ''
+  filters.ipAddress = ''
+  filters.responsiblePerson = ''
+  page.value = 1
+  loadData()
+}
 
 async function loadData() {
   loading.value = true
   try {
-    const res = await getAssets({ page: page.value, size: pageSize.value, ...filters })
+    // 空串一律不传：空串会被后端当作有效条件去匹配，导致"什么都没填却筛出 0 条"
+    const params: Record<string, any> = { page: page.value, size: pageSize.value }
+    for (const [k, v] of Object.entries(filters)) {
+      if (typeof v === 'string' && v.trim()) params[k] = v.trim()
+    }
+    const res = await getAssets(params)
     assets.value = res.data?.records || []
     total.value = res.data?.total || 0
   } catch { /* error handled by interceptor */ } finally {
@@ -265,6 +306,19 @@ function showDetail(row: any) {
     params: { id: row.id },
     query: { agentId: row.agentId }
   })
+}
+
+/**
+ * 单位完整路径。
+ *
+ * asset 表只有 unit_level1/2 两列（三四级在 asset_user），所以这里最多拼到二级；
+ * 再退化到 department。空层级跳过，避免出现"央企集团 / / "这种残缺路径。
+ */
+function unitPath(a: any) {
+  const parts = [a?.unitLevel1, a?.unitLevel2, a?.department].filter(
+    (x: any) => x && String(x).trim() && String(x).trim() !== '-'
+  )
+  return parts.length ? parts.join(' / ') : '未分配单位'
 }
 
 /**

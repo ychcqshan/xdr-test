@@ -96,7 +96,7 @@ public class BoardQueryClient {
 
     private Map<String, Object> getMap(String url) {
         try {
-            ResponseEntity<Map<String, Object>> resp = restTemplate.exchange(url, HttpMethod.GET, null,
+            ResponseEntity<Map<String, Object>> resp = restTemplate.exchange(java.net.URI.create(url), HttpMethod.GET, null,
                     new ParameterizedTypeReference<>() {
                     });
             Object body = resp.getBody();
@@ -117,7 +117,7 @@ public class BoardQueryClient {
     @SuppressWarnings("unchecked")
     private List<Map<String, Object>> getList(String url) {
         try {
-            ResponseEntity<Map<String, Object>> resp = restTemplate.exchange(url, HttpMethod.GET, null,
+            ResponseEntity<Map<String, Object>> resp = restTemplate.exchange(java.net.URI.create(url), HttpMethod.GET, null,
                     new ParameterizedTypeReference<>() {
                     });
             Object body = resp.getBody();

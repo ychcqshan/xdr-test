@@ -21,7 +21,7 @@
       </div>
     </div>
 
-    <!-- Compliance Stats Bento -->
+    <!-- 合规统计 Bento -->
     <el-row :gutter="24" class="mb-10 stat-row">
       <el-col :span="8">
         <div class="bento-card stat-card">
@@ -54,6 +54,7 @@
               size="small"
               placeholder="选择资产"
               class="stat-select"
+              filterable
               @change="loadResults"
             >
               <el-option
@@ -69,6 +70,11 @@
               <span class="metric-value">{{ assets.length }}</span>
               <span class="metric-label">台资产纳入评估范围</span>
             </div>
+          </div>
+          <!-- 单位要素：合规结论必须能对上「哪个单位」，否则报告没法按组织下发整改 -->
+          <div class="stat-foot">
+            <span class="foot-label">所属单位</span>
+            <span class="foot-value" :title="currentAssetUnit">{{ currentAssetUnit }}</span>
           </div>
         </div>
       </el-col>
@@ -95,27 +101,25 @@
       </el-col>
     </el-row>
 
-    <!-- Detailed Finding Table -->
+    <!-- 详细检查项 -->
     <div class="bento-card">
       <div class="card-header-elite border-header">
         <div class="header-left">
           <h3>合规风险项与修复建议 (Findings)</h3>
-          <el-input
-            v-model="searchQuery"
-            placeholder="搜索风险项信息..."
-            class="elite-search-input ml-6"
-            clearable
-          >
-            <template #prefix><el-icon><Search /></el-icon></template>
-          </el-input>
         </div>
         <div class="header-right">
           <span class="text-muted-xs mr-4">自动评估周期: 24h</span>
-          <el-radio-group v-model="filterType" size="small">
-            <el-radio-button label="ALL">全部</el-radio-button>
-            <el-radio-button label="RISK">高风险</el-radio-button>
-          </el-radio-group>
         </div>
+      </div>
+
+      <!-- 统一查询条：条件覆盖本表要素（检查项/修复建议、结论、严重级） -->
+      <div class="filter-inline">
+        <FilterBar
+          :fields="filterFields"
+          v-model="filters"
+          @search="onSearch"
+          @reset="onReset"
+        />
       </div>
 
       <div class="table-wrapper-elite">
@@ -169,19 +173,57 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { 
-  Refresh, Download, Search, CircleCheckFilled, 
-  CircleCloseFilled, InfoFilled 
+import {
+  Refresh, Download, Search, CircleCheckFilled,
+  CircleCloseFilled, InfoFilled
 } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getComplianceStandards, getComplianceResults } from '@/api/compliance'
 import { getAssets } from '@/api/asset'
+import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
 
 const router = useRouter()
-const searchQuery = ref('')
-const filterType = ref('ALL')
+
+/**
+ * 查询条件：作用在「检查项明细」这一层。
+ *
+ * 合规页的数据不是一张独立业务表，而是某台资产某次评估 result.details 的展开，
+ * 所以条件只能在这一层筛（服务端没有可下推的查询接口），
+ * 但仍统一走 FilterBar —— 保证「查询区长什么样、怎么回显、怎么重置」与其他列表一致。
+ */
+const filters = reactive({ keyword: '', status: '', severity: '' })
+
+const filterFields: FilterField[] = [
+  { key: 'keyword', label: '检查项', placeholder: '风险名称 或 修复建议', width: 220 },
+  {
+    key: 'status',
+    label: '评估结论',
+    type: 'select',
+    width: 130,
+    placeholder: '全部结论',
+    options: [
+      { label: '通过', value: 'PASS' },
+      { label: '不通过', value: 'FAIL' },
+      { label: '待确认', value: 'WARNING' },
+    ],
+    display: (v: any) => statusText(String(v)),
+  },
+  {
+    key: 'severity',
+    label: '严重级',
+    type: 'select',
+    width: 120,
+    placeholder: '全部',
+    options: [
+      { label: '高危', value: 'HIGH' },
+      { label: '中危', value: 'MEDIUM' },
+      { label: '低危', value: 'LOW' },
+    ],
+    display: (v: any) => severityText(String(v)),
+  },
+]
 
 const colors = [
   { color: '#EF4444', percentage: 20 },
@@ -227,14 +269,50 @@ const lastEvaluated = computed(() => {
   return String(result.value.updatedAt).replace('T', ' ').slice(0, 16)
 })
 
+function statusText(status: string) {
+  const map: Record<string, string> = { PASS: '通过', FAIL: '不通过', WARNING: '待确认' }
+  return map[status] || status
+}
+
+function severityText(sev: string) {
+  const map: Record<string, string> = { HIGH: '高危', MEDIUM: '中危', LOW: '低危' }
+  return map[sev] || sev
+}
+
+/** 当前评估资产的单位路径。合规报告要能对上组织，否则整改无法按单位下发 */
+const currentAssetUnit = computed(() => {
+  const a: any = assets.value.find((x: any) => x.agentId === agentId.value)
+  if (!a) return '未选择资产'
+  const parts = [a.unitLevel1, a.unitLevel2, a.department].filter(
+    (x: any) => x && String(x).trim() && String(x).trim() !== '-'
+  )
+  return parts.length ? parts.join(' / ') : '未登记单位'
+})
+
+/** 点查询：条件在本层生效，不需要回后端重取 */
+function onSearch() {
+  /* filteredFindings 是 computed，条件变化即重算 */
+}
+
+function onReset() {
+  filters.keyword = ''
+  filters.status = ''
+  filters.severity = ''
+}
+
 const filteredFindings = computed(() => {
   let list = findings.value
-  if (filterType.value === 'RISK') {
-    list = list.filter(f => f.status !== 'PASS')
+  if (filters.status) {
+    list = list.filter((f: any) => f.status === filters.status)
   }
-  if (searchQuery.value) {
-    const kw = searchQuery.value
-    list = list.filter(f => f.title.includes(kw) || (f.suggestion || '').includes(kw))
+  if (filters.severity) {
+    list = list.filter((f: any) => f.severity === filters.severity)
+  }
+  const kw = filters.keyword.trim()
+  if (kw) {
+    list = list.filter(
+      (f: any) => String(f.title || '').includes(kw) || String(f.suggestion || '').includes(kw)
+    )
   }
   return list
 })
@@ -479,6 +557,37 @@ onMounted(async () => {
 .elite-search-input { width: 240px; }
 
 .table-wrapper-elite { padding: 8px 16px 16px; }
+
+/* 统一查询条：紧贴表头下方，左右留白与表体对齐 */
+.filter-inline {
+  padding: 0 32px 4px;
+  border-bottom: 1px solid var(--card-border);
+}
+
+/* 统计卡底部单位条：资产卡多一行「所属单位」，用上边线与其他卡内容区分 */
+.stat-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px dashed var(--card-border);
+  min-width: 0;
+}
+.foot-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.foot-value {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .finding-title { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--text-primary); font-size: 13px; }
 .finding-title .high { color: #EF4444; }
 .finding-title .critical { color: #B91C1C; }

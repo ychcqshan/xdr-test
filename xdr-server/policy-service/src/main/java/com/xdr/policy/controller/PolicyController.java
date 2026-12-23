@@ -15,10 +15,19 @@ public class PolicyController {
 
     private final PolicyService policyService;
 
-    /** 获取所有策略列表 (管理端用) */
+    /**
+     * 获取策略列表（管理端用）。
+     *
+     * <p>参数全部可选：不传即"不限"。前端列表的查询条按列表要素声明条件，
+     * 这里是它的落地点——条件在 SQL 里生效，不在前端数组上过滤。
+     */
     @GetMapping
-    public ApiResponse<List<Policy>> listPolicies() {
-        return ApiResponse.ok(policyService.listPolicies());
+    public ApiResponse<List<Policy>> listPolicies(
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String scope,
+            @RequestParam(required = false) String targetId,
+            @RequestParam(required = false) Integer status) {
+        return ApiResponse.ok(policyService.listPolicies(keyword, scope, status, targetId));
     }
 
     /** 保存/更新策略 */

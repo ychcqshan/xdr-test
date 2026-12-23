@@ -30,11 +30,21 @@ public class BaselineController {
             @RequestParam(required = false) String unitLevel3,
             @RequestParam(required = false) String unitLevel4,
             @RequestParam(required = false) String responsiblePerson,
+            @RequestParam(required = false) String agentId,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String unit,
+            @RequestParam(required = false)
+            @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME)
+            java.time.LocalDateTime startTime,
+            @RequestParam(required = false)
+            @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME)
+            java.time.LocalDateTime endTime,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         if (page > 0) {
             return ApiResponse.ok(baselineService.listBaselinesPage(type, unitLevel1, unitLevel2,
-                    unitLevel3, unitLevel4, responsiblePerson, page, size));
+                    unitLevel3, unitLevel4, responsiblePerson, agentId, status,
+                    startTime, endTime, unit, page, size));
         }
         return ApiResponse.ok(baselineService.listBaselines(type, unitLevel1, unitLevel2, unitLevel3,
                 unitLevel4, responsiblePerson));

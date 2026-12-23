@@ -190,6 +190,52 @@ public class AuthService {
     }
 
     /**
+     * 带条件的用户列表。
+     *
+     * <h3>为什么把条件搬到这里而不是继续在前端 filter</h3>
+     * 前端 filter 只能筛已加载的那一批：一旦用户超过一屏（或将来分页），
+     * 筛出来的条数与「共 N 条」就对不上，而且用户看不到被筛掉的记录。
+     * 条件落在 SQL 上，筛选与总数才是同一套口径。
+     *
+     * <p>keyword 同时打 loginName / realName / department：这个页面运维找人的
+     * 三种入口（账号、姓名、部门）本来就不可预知。
+     *
+     * <p>返回前清空 password：列表接口原来就把整行（含 BCrypt 哈希）吐给前端，
+     * 这在任何角色下都不该发生。
+     */
+    public java.util.List<UserInfo> listUsers(String keyword, String role, Integer status,
+            String unit) {
+        LambdaQueryWrapper<UserInfo> query = new LambdaQueryWrapper<>();
+        if (org.springframework.util.StringUtils.hasText(keyword)) {
+            String kw = keyword.trim();
+            // 嵌套 and 包住 or：OR 与顶层条件平级会旁路 role / status
+            query.and(w -> w.like(UserInfo::getLoginName, kw)
+                    .or().like(UserInfo::getRealName, kw)
+                    .or().like(UserInfo::getDepartment, kw));
+        }
+        if (org.springframework.util.StringUtils.hasText(role)) {
+            query.eq(UserInfo::getRole, role.trim());
+        }
+        if (status != null) {
+            query.eq(UserInfo::getStatus, status);
+        }
+        // 跨级单位模糊：账户的单位可能登记在任意一级，运维不该先搞清它落在第几级
+        if (org.springframework.util.StringUtils.hasText(unit)) {
+            String u = unit.trim();
+            query.and(w -> w.like(UserInfo::getUnitLevel1, u)
+                    .or().like(UserInfo::getUnitLevel2, u)
+                    .or().like(UserInfo::getUnitLevel3, u)
+                    .or().like(UserInfo::getUnitLevel4, u)
+                    .or().like(UserInfo::getDepartment, u));
+        }
+        query.orderByDesc(UserInfo::getCreatedAt);
+        java.util.List<UserInfo> list = userMapper.selectList(query);
+        // 口令哈希不出服务边界：列表页只需要账号信息
+        list.forEach(u -> u.setPassword(null));
+        return list;
+    }
+
+    /**
      * 创建后台用户 - S-AUTH-007 (Admin Only)
      */
     public void createUser(UserInfo user) {

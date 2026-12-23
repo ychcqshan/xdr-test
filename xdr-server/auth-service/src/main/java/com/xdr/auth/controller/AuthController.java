@@ -92,10 +92,14 @@ public class AuthController {
                 .findFirst().orElse(null));
     }
 
-    /** S-AUTH-006: 后台用户管理列表 (Admin) */
+    /** S-AUTH-006: 后台用户管理列表 (Admin)，支持按账号/姓名/部门、角色、状态、单位筛选 */
     @GetMapping("/users")
-    public ApiResponse<List<UserInfo>> listUsers() {
-        return ApiResponse.ok(authService.listUsers());
+    public ApiResponse<List<UserInfo>> listUsers(
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String role,
+            @RequestParam(required = false) String unit,
+            @RequestParam(required = false) Integer status) {
+        return ApiResponse.ok(authService.listUsers(keyword, role, status, unit));
     }
 
     /** S-AUTH-007: 创建后台管理用户 (Admin) */

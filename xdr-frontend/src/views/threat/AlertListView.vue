@@ -11,6 +11,13 @@
           <p class="subtitle-elite">实时监控、分析并响应全网威胁事件</p>
         </div>
         <div class="header-actions">
+          <el-button
+            class="elite-button secondary"
+            :loading="exporting"
+            @click="exportCsv"
+          >
+            <el-icon><Download /></el-icon> 导出
+          </el-button>
           <el-button type="primary" plain class="elite-button" @click="loadData">
             <el-icon><Refresh /></el-icon> 刷新事件
           </el-button>
@@ -19,112 +26,53 @@
       
       <div class="divider-elite"></div>
 
-      <el-form :inline="true" class="elite-filter-form">
-        <el-form-item label="关键词">
-          <el-input
-            v-model="filters.keyword"
-            placeholder="标题 / 描述 / 终端 / IP"
-            clearable
-            class="elite-input filter-kw"
-            @keyup.enter="search"
-          />
-        </el-form-item>
-        <el-form-item label="威胁级别">
-          <el-select v-model="filters.level" placeholder="所有级别" clearable class="elite-select">
-            <el-option label="严重" value="CRITICAL" />
-            <el-option label="高危" value="HIGH" />
-            <el-option label="中危" value="MEDIUM" />
-            <el-option label="低危" value="LOW" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="处理状态">
-          <el-select v-model="filters.status" placeholder="所有状态" clearable class="elite-select" style="width: 120px;">
-            <el-option label="待处理" value="NEW" />
-            <el-option label="进行中" value="ACKNOWLEDGED" />
-            <el-option label="已闭环" value="RESOLVED" />
-            <el-option label="已忽略" value="IGNORED" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="告警类型">
-          <el-select v-model="filters.threatType" placeholder="所有类型" clearable class="elite-select" style="width: 150px;">
-            <el-option v-for="t in THREAT_TYPES" :key="t.value" :label="t.label" :value="t.value" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="受影响终端">
-          <el-input
-            v-model="filters.ipAddress"
-            placeholder="IP 或网段"
-            clearable
-            class="elite-input"
-            style="width: 150px;"
-            @keyup.enter="search"
-          />
-        </el-form-item>
-        <el-form-item label="所属单位">
-          <el-input
-            v-model="filters.unit"
-            placeholder="任一级单位名称"
-            clearable
-            class="elite-input"
-            style="width: 160px;"
-            @keyup.enter="search"
-          />
-        </el-form-item>
-        <el-form-item label="责任人">
-          <el-input
-            v-model="filters.responsiblePerson"
-            placeholder="搜索责任人"
-            clearable
-            class="elite-input"
-            style="width: 130px;"
-            @keyup.enter="search"
-          />
-        </el-form-item>
-        <el-form-item label="发现时间">
-          <el-date-picker
-            v-model="timeRange"
-            type="datetimerange"
-            range-separator="至"
-            start-placeholder="开始时间"
-            end-placeholder="结束时间"
-            format="YYYY-MM-DD HH:mm:ss"
-            value-format="YYYY-MM-DDTHH:mm:ss"
-            :shortcuts="TIME_SHORTCUTS"
-            class="elite-date-range"
-          />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" @click="search" class="elite-button">查询</el-button>
-          <el-button @click="resetFilters" class="elite-button secondary">重置</el-button>
-        </el-form-item>
-      </el-form>
-
-      <!-- 生效条件回显：用户改了输入框但没点查询时，能看出"当前结果按什么条件筛的" -->
-      <div v-if="activeChips.length" class="active-filters">
-        <span class="active-label">当前条件</span>
-        <el-tag
-          v-for="c in activeChips"
-          :key="c.key"
-          closable
-          size="small"
-          effect="plain"
-          class="active-chip"
-          @close="clearChip(c.key)"
-        >{{ c.label }}</el-tag>
-      </div>
+      <!-- 统一查询条：条件覆盖列表要素（关键词 / 级别 / 状态 / 类型 / 终端 / 单位 / 责任人 / 时间）。
+           改造前这里是 8 个手写 el-form-item，与资产页、基线页各写一套，宽度与间距都不一致。 -->
+      <FilterBar
+        :fields="filterFields"
+        v-model="filters"
+        v-model:timeValue="timeValue"
+        @search="search"
+        @reset="resetFilters"
+      />
     </div>
 
     <!-- Alert Table (Elite Bento) -->
     <div class="bento-card entrance-stagger" style="--delay: 0.2s">
       <div class="card-header-elite border-header">
         <div class="header-labels">
-          <h3>事件响应列表</h3>
-          <span class="count-badge">共 {{ total }} 个记录</span>
+          <h3>{{ viewMode === 'group' ? '事件归并视图' : '事件响应列表' }}</h3>
+          <span class="count-badge">
+            {{ viewMode === 'group' ? `共 ${total} 组事件` : `共 ${total} 个记录` }}
+          </span>
+          <!-- 视图切换：默认按条，需要看"同一问题反复发生"时切到归并视图 -->
+          <el-radio-group v-model="viewMode" size="small" class="view-switch" @change="onViewChange">
+            <el-radio-button value="list">明细</el-radio-button>
+            <el-radio-button value="group">按事件</el-radio-button>
+          </el-radio-group>
+        </div>
+        <!-- 批量操作栏：只在有勾选时出现，避免常态占用视线 -->
+        <div v-if="selectedIds.length" class="batch-bar">
+          <span class="batch-count">已选 {{ selectedIds.length }} 条</span>
+          <el-button size="small" class="elite-button" @click="batchStatus('ACKNOWLEDGED')">标记已确认</el-button>
+          <el-button size="small" type="primary" class="elite-button" @click="batchStatus('RESOLVED')">标记已解决</el-button>
+          <el-button size="small" class="elite-button secondary" @click="batchStatus('IGNORED')">误报忽略</el-button>
+          <el-button size="small" text @click="clearSelection">取消</el-button>
         </div>
       </div>
 
       <div class="table-wrapper-elite">
-        <el-table :data="alerts" v-loading="loading" class="elite-table no-border-table">
+        <!-- ===================== 明细视图 ===================== -->
+        <el-table
+          v-if="viewMode === 'list'"
+          :data="alerts"
+          v-loading="loading"
+          class="elite-table no-border-table"
+          row-key="id"
+          @selection-change="onSelectionChange"
+        >
+          <!-- 多选列固定左侧：列表可横向滚动时勾选框始终可见 -->
+          <el-table-column type="selection" width="46" fixed="left" reserve-selection />
           <!-- show-overflow-tooltip 让标题单行省略、悬浮看全文：
                允许折行会让每行高度随标题长度参差，十几行列表扫读时很费眼。 -->
           <el-table-column prop="title" label="威胁事件名称" min-width="260" show-overflow-tooltip>
@@ -207,6 +155,79 @@
                   </template>
                 </el-dropdown>
               </div>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <!-- ===================== 事件归并视图 =====================
+             用来回答"同一问题是否反复发生"：同样一批告警按 终端+类型+标题 聚合后，
+             193 条「基线偏差告警: PROCESS」会显示成 1 行「出现 193 次 / 持续 2 天」。
+             勾选与批量处置只在明细视图提供 —— 归并行的 id 是"代表告警"，
+             批量改状态若按组 id 执行会语义不明（改一组里的哪条？）。 -->
+        <el-table
+          v-else
+          :data="groups"
+          v-loading="loading"
+          class="elite-table no-border-table"
+          row-key="sampleId"
+        >
+          <el-table-column label="事件（终端 + 类型 + 标题）" min-width="300" show-overflow-tooltip>
+            <template #default="{ row }">
+              <div class="event-title-cell">
+                <span class="event-title-text">{{ row.title }}</span>
+                <span class="event-id-sub">
+                  <el-tag size="small" effect="plain" class="type-tag">{{ threatLabel(row.threatType) }}</el-tag>
+                  <span class="type-raw">{{ row.agentId }}</span>
+                </span>
+              </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="最高级别" width="110">
+            <template #default="{ row }">
+              <div class="severity-pill" :class="String(row.maxLevel || '').toLowerCase()">
+                <span class="severity-indicator"></span>
+                {{ levelLabel(row.maxLevel) }}
+              </div>
+            </template>
+          </el-table-column>
+
+          <!-- 出现次数是这个视图的核心：它是"反复发生"的直接证据 -->
+          <el-table-column label="出现次数" width="110" align="center">
+            <template #default="{ row }">
+              <span class="occur-badge">{{ row.occurrences }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="活跃天数" width="100" align="center">
+            <template #default="{ row }">
+              <span>{{ row.activeDays }} 天</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="待处理" width="90" align="center">
+            <template #default="{ row }">
+              <span :class="{ 'pending-warn': row.pendingCount > 0 }">{{ row.pendingCount }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="首次出现" width="170">
+            <template #default="{ row }">
+              <span class="time-mono">{{ fmtTime(row.firstSeen) }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="最近出现" width="170">
+            <template #default="{ row }">
+              <span class="time-mono">{{ fmtTime(row.lastSeen) }}</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="操作" width="110" fixed="right" align="center">
+            <template #default="{ row }">
+              <el-button size="small" text class="elite-button" @click="showDetailById(row.sampleId)">
+                查看样本
+              </el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -362,7 +383,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
-import { getAlerts, getAlertDetail, updateAlertStatus } from '@/api/alert'
+import { getAlerts, getAlertDetail, updateAlertStatus, exportAlerts, batchUpdateAlertStatus, getAlertGroups } from '@/api/alert'
 import { triggerForensics } from '@/api/asset'
 import {
   parseAlertEvent, extractEventFacts, extractForensicsFindings, extractBaselineDiff,
@@ -371,15 +392,22 @@ import {
 } from '@/utils/alertEvidence'
 import { 
   Refresh, ArrowDown, Check, Select, Warning, 
-  WarningFilled, Monitor, MoreFilled, Document, Aim
+  WarningFilled, Monitor, MoreFilled, Document, Aim, Download
 } from '@element-plus/icons-vue'
 import { ElMessage, ElNotification } from 'element-plus'
+import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
 
 const alerts = ref<any[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
 const loading = ref(false)
+const exporting = ref(false)
+/** 批量操作选中的告警 id。勾选是页面级状态，跨页保留（el-table 的 reserve-selection） */
+const selectedIds = ref<string[]>([])
+/** 视图模式：list = 按条明细，group = 按事件归并 */
+const viewMode = ref<'list' | 'group'>('list')
+const groups = ref<any[]>([])
 const dialogVisible = ref(false)
 const currentAlert = ref<any>(null)
 const detailLoading = ref(false)
@@ -484,8 +512,14 @@ const filters = reactive({
   responsiblePerson: '',
 })
 
-/** 发现时间范围，[开始, 结束]；el-date-picker 未选时为 null */
-const timeRange = ref<[string, string] | null>(null)
+/**
+ * 时间范围。
+ * FilterBar 用 timeValue（一个 key→区间 的字典）承载日期控件，
+ * 这里只有一个时间条件，所以字典里只有 startTime 一项。
+ * 保留 timeRange 这个 computed 是因为导出、buildParams、chips 都按"单区间"语义在用它。
+ */
+const timeValue = ref<Record<string, [string, string] | null>>({ startTime: null })
+const timeRange = computed<[string, string] | null>(() => timeValue.value.startTime ?? null)
 
 /** 状态下拉里的 IGNORED 也必须列出来：否则误报忽略后无法回查，等于数据失踪 */
 const THREAT_TYPES = [
@@ -499,64 +533,61 @@ const THREAT_TYPES = [
 ]
 
 /**
- * 时间快捷项。
- * 运维排查的两个高频窗口是"今天出了什么事"和"最近一小时内刚报的"，
- * 手点时间选择器在值班场景下太慢。
+ * 查询字段声明：覆盖本表全部要素（关键词 / 级别 / 状态 / 类型 / 终端 / 单位 / 责任人 / 时间）。
+ *
+ * display 用来把枚举还原成中文：条件回显里出现 "level：HIGH" 运维还得再翻译一次。
  */
-const TIME_SHORTCUTS = [
-  { text: '最近 1 小时', value: () => rangeOf(60 * 60 * 1000) },
-  { text: '最近 24 小时', value: () => rangeOf(24 * 60 * 60 * 1000) },
-  { text: '最近 7 天', value: () => rangeOf(7 * 24 * 60 * 60 * 1000) },
-  { text: '最近 30 天', value: () => rangeOf(30 * 24 * 60 * 60 * 1000) },
+const filterFields: FilterField[] = [
+  { key: 'keyword', label: '关键词', placeholder: '标题 / 描述 / 终端 / IP', width: 200 },
+  {
+    key: 'level',
+    label: '威胁级别',
+    type: 'select',
+    width: 120,
+    placeholder: '所有级别',
+    options: [
+      { label: '严重', value: 'CRITICAL' },
+      { label: '高危', value: 'HIGH' },
+      { label: '中危', value: 'MEDIUM' },
+      { label: '低危', value: 'LOW' },
+    ],
+    display: (v: any) => levelLabel(String(v)),
+  },
+  {
+    key: 'status',
+    label: '处理状态',
+    type: 'select',
+    width: 130,
+    placeholder: '所有状态',
+    options: [
+      { label: '待处理', value: 'NEW' },
+      { label: '进行中', value: 'ACKNOWLEDGED' },
+      { label: '已闭环', value: 'RESOLVED' },
+      { label: '已忽略', value: 'IGNORED' },
+    ],
+    display: (v: any) => statusLabel(String(v)),
+  },
+  {
+    key: 'threatType',
+    label: '告警类型',
+    type: 'select',
+    width: 170,
+    placeholder: '所有类型',
+    options: THREAT_TYPES,
+    display: (v: any) => THREAT_TYPES.find(t => t.value === v)?.label || String(v),
+  },
+  { key: 'ipAddress', label: '受影响终端', placeholder: 'IP 或网段', width: 150 },
+  { key: 'unit', label: '所属单位', placeholder: '任一级单位名称', width: 160 },
+  { key: 'responsiblePerson', label: '责任人', placeholder: '搜索责任人', width: 130 },
+  { key: 'startTime', label: '发现时间', type: 'datetimerange' },
 ]
 
-function rangeOf(ms: number): [Date, Date] {
-  const end = new Date()
-  return [new Date(end.getTime() - ms), end]
-}
-
-/** 本地时间格式化成后端要的 ISO-8601（不带时区后缀，语义即本地时间） */
-function localIso(d: Date): string {
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
-    + `T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
-}
-
 /**
- * 生效条件回显。
- * 只反映**已提交**的条件，不是输入框的实时状态 —— 用户改了框还没点查询时，
- * 结果集仍是上一次的，回显必须与结果一致，否则会误判"筛选没生效"。
+ * 时间快捷项、条件回显、清空单个条件这三件事都由 FilterBar 内置，
+ * 这里不再重复实现：改造前本页自己写了一份 TIME_SHORTCUTS + activeChips + clearChip，
+ * 与资产页、基线页各写一套。applied 快照也随之删掉——组件只在点查询后才更新回显，
+ * 天然满足"回显必须与结果一致"的要求。
  */
-const applied = ref<Record<string, any>>({})
-
-const activeChips = computed(() => {
-  const a = applied.value
-  const chips: { key: string; label: string }[] = []
-  if (a.keyword) chips.push({ key: 'keyword', label: `关键词：${a.keyword}` })
-  if (a.level) chips.push({ key: 'level', label: `级别：${levelLabel(a.level)}` })
-  if (a.status) chips.push({ key: 'status', label: `状态：${statusLabel(a.status)}` })
-  if (a.threatType) chips.push({
-    key: 'threatType',
-    label: `类型：${THREAT_TYPES.find(t => t.value === a.threatType)?.label || a.threatType}`,
-  })
-  if (a.ipAddress) chips.push({ key: 'ipAddress', label: `终端：${a.ipAddress}` })
-  if (a.unit) chips.push({ key: 'unit', label: `单位：${a.unit}` })
-  if (a.responsiblePerson) chips.push({ key: 'responsiblePerson', label: `责任人：${a.responsiblePerson}` })
-  if (a.startTime) chips.push({
-    key: 'time',
-    label: `时间：${a.startTime.replace('T', ' ').slice(0, 16)} ~ ${String(a.endTime).replace('T', ' ').slice(0, 16)}`,
-  })
-  return chips
-})
-
-function clearChip(key: string) {
-  if (key === 'time') {
-    timeRange.value = null
-  } else {
-    ;(filters as any)[key] = ''
-  }
-  search()
-}
 
 onMounted(() => loadData())
 
@@ -566,10 +597,16 @@ function search() {
   loadData()
 }
 
-async function loadData() {
-  loading.value = true
-  // 组装请求参数：空串一律不传，避免后端把 "" 当成有效条件
-  const params: Record<string, any> = { page: page.value, size: pageSize.value }
+/**
+ * 组装筛选参数。
+ *
+ * 抽成独立函数是因为导出也要用同一份条件：如果导出自己再拼一遍，
+ * 早晚会出现"列表按 A 条件、导出按 B 条件"的错位，而用户会以为导出的是当前视图。
+ */
+function buildParams(includePaging = true) {
+  const params: Record<string, any> = includePaging
+    ? { page: page.value, size: pageSize.value }
+    : {}
   for (const [k, v] of Object.entries(filters)) {
     if (typeof v === 'string' && v.trim()) params[k] = v.trim()
   }
@@ -577,7 +614,24 @@ async function loadData() {
     params.startTime = timeRange.value[0]
     params.endTime = timeRange.value[1]
   }
-  applied.value = { ...params }
+  return params
+}
+
+async function loadData() {
+  loading.value = true
+  const params = buildParams()
+
+  // 两个视图共用同一套筛选参数：切视图时看到的必须是同一批数据的不同聚合
+  if (viewMode.value === 'group') {
+    try {
+      const res = await getAlertGroups(params)
+      groups.value = res.data?.records || []
+      total.value = res.data?.total || 0
+    } catch { /* empty */ } finally {
+      loading.value = false
+    }
+    return
+  }
 
   try {
     const res = await getAlerts(params)
@@ -585,6 +639,116 @@ async function loadData() {
     total.value = res.data?.total || 0
   } catch { /* empty */ } finally {
     loading.value = false
+  }
+}
+
+/** 切视图：清掉勾选（归并视图不提供批量操作，留着勾选会让人以为还能批）并回第一页 */
+function onViewChange() {
+  clearSelection()
+  page.value = 1
+  loadData()
+}
+
+/**
+ * 归并行只带 sampleId（组内代表告警），点开看它的详情。
+ *
+ * 不能直接 showDetail({ id })：那会让弹窗立刻打开并显示一个只有 id 的空壳，
+ * 详情请求回来前用户看到的是大面积"—"。这里先取详情，拿到数据再开弹窗。
+ */
+async function showDetailById(id: string) {
+  if (!id) return
+  detailLoading.value = true
+  try {
+    const res: any = await getAlertDetail(id)
+    if (res?.code === 200 && res.data) {
+      currentAlert.value = res.data
+      dialogVisible.value = true
+    } else {
+      ElMessage.error('该样本告警已不存在')
+    }
+  } catch (e: any) {
+    ElMessage.error('加载样本失败：' + (e?.message || '网络异常'))
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+function fmtTime(v: string) {
+  if (!v) return '—'
+  return String(v).replace('T', ' ').slice(0, 19)
+}
+
+/**
+ * 导出当前筛选结果。
+ *
+ * 后端异常时返回的是 JSON 而不是文件流，必须先判 content-type，
+ * 否则会把一段错误信息存成 .csv 文件——用户打不开还以为是编码问题。
+ */
+async function exportCsv() {
+  exporting.value = true
+  try {
+    const res: any = await exportAlerts(buildParams(false))
+    const contentType = res.headers?.['content-type'] || ''
+
+    if (contentType.includes('application/json')) {
+      const text = await (res.data as Blob).text()
+      const err = JSON.parse(text || '{}')
+      ElMessage.error(err.message || '导出失败')
+      return
+    }
+
+    const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `alert-ledger-${new Date().toISOString().slice(0, 10)}.csv`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    ElMessage.success('告警台账已导出')
+  } catch (e: any) {
+    ElMessage.error('导出失败：' + (e?.message || '网络异常'))
+  } finally {
+    exporting.value = false
+  }
+}
+
+function onSelectionChange(rows: any[]) {
+  selectedIds.value = rows.map(r => r.id)
+}
+
+function clearSelection() {
+  selectedIds.value = []
+}
+
+/**
+ * 批量改状态。
+ *
+ * 必须把 skipped 告诉用户：越权或不存在的 id 会被后端静默跳过，
+ * 只说"操作成功"会让用户以为 100 条全改了。
+ */
+async function batchStatus(status: string) {
+  if (!selectedIds.value.length) return
+  const label = statusLabel(status)
+  try {
+    const res = await batchUpdateAlertStatus({
+      ids: selectedIds.value,
+      status,
+      // 与单条 updateAlertStatus 取值方式保持一致，避免两处置业人记录口径不同
+      operator: localStorage.getItem('username') || '',
+    })
+    const updated = res.data?.updated ?? 0
+    const skipped = res.data?.skipped ?? 0
+    if (skipped > 0) {
+      ElMessage.warning(`${label} ${updated} 条，${skipped} 条跳过（无权或不存在的记录）`)
+    } else {
+      ElMessage.success(`已将 ${updated} 条告警标记为${label}`)
+    }
+    clearSelection()
+    loadData()
+  } catch (e: any) {
+    ElMessage.error(e?.message || '批量操作失败')
   }
 }
 
@@ -596,7 +760,8 @@ function resetFilters() {
   filters.ipAddress = ''
   filters.unit = ''
   filters.responsiblePerson = ''
-  timeRange.value = null
+  // timeRange 是只读 computed，清空要写它背后的 timeValue
+  timeValue.value = { startTime: null }
   page.value = 1
   loadData()
 }
@@ -682,57 +847,9 @@ function unitPath(row: any) {
   font-size: 14px;
 }
 
-.elite-filter-form {
-  margin-top: 24px;
-}
-
-/* 关键词是最高频入口，给宽一点 */
-.filter-kw {
-  width: 220px;
-}
-
-.elite-date-range {
-  max-width: 380px;
-}
-
-.elite-date-range :deep(.el-range-editor.el-input__wrapper) {
-  background: var(--bg-pale);
-  border-radius: 12px;
-  box-shadow: none !important;
-}
-
-/* 生效条件回显 */
-.active-filters {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
-  padding-top: 14px;
-  border-top: 1px dashed var(--card-border);
-}
-
-.active-label {
-  font-size: 12px;
-  color: var(--text-muted);
-  font-weight: 600;
-}
-
-.active-chip {
-  border-radius: 999px !important;
-}
-
-.elite-filter-form :deep(.el-form-item__label) {
-  color: var(--text-primary);
-  font-weight: 600;
-  font-size: 13px;
-}
-
-.elite-select :deep(.el-input__wrapper) {
-  background: var(--bg-pale) !important;
-  border-radius: 12px !important;
-  box-shadow: none !important;
-}
+/* 查询条相关的样式（宽度、间距、回显胶囊、日期底色）全部由 FilterBar 统一提供，
+   本页不再各写一份。改造前这里有 elite-filter-form / filter-kw / elite-date-range /
+   active-filters / active-label / active-chip 六段局部样式，与资产页、基线页互不一致。 */
 
 .border-header {
   padding: 24px 32px;
@@ -743,6 +860,56 @@ function unitPath(row: any) {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  /* gap + wrap：批量栏出现时标题与操作区在同一行挤不下会自动换行，
+     而不是把批量按钮压扁或溢出卡片 */
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* 批量操作栏：随勾选出现，用浅色底与表格区分开，避免误以为是表格的一部分 */
+.batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--bg-pale);
+  border-radius: 10px;
+  flex-wrap: wrap;
+}
+
+.batch-count {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* 视图切换：与标题同一行，靠右对齐 */
+.view-switch {
+  margin-left: auto;
+}
+
+/* 出现次数徽标：这个视图的核心信息，用对比色让它一眼可见 */
+.occur-badge {
+  display: inline-block;
+  min-width: 34px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--warning-pale, var(--bg-pale));
+  color: var(--warning, inherit);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+/* 有待处理时着色，全处理完则保持常态——避免整列都是红色导致看不出重点 */
+.pending-warn {
+  color: var(--danger, inherit);
+  font-weight: 600;
+}
+
+/* 时间列等宽：多个时间并排时对齐才便于扫读 */
+.time-mono {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
 }
 
 .count-badge {

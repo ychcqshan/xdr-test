@@ -54,15 +54,15 @@
           <h3>基线快照列表</h3>
           <span class="count-badge ml-4">活跃基线: {{ baselines.length }}</span>
         </div>
+        <!-- 统一查询条：条件覆盖列表要素（终端 / 单位 / 责任人 / 状态 / 快照时间） -->
         <div class="header-filters">
-          <el-form :inline="true" class="mini-search-form">
-            <el-form-item label="所属单位">
-              <el-input v-model="filters.unit" placeholder="单位" clearable @change="fetchBaselines" />
-            </el-form-item>
-            <el-form-item label="责任人">
-              <el-input v-model="filters.responsiblePerson" placeholder="姓名" clearable @change="fetchBaselines" />
-            </el-form-item>
-          </el-form>
+          <FilterBar
+            :fields="filterFields"
+            v-model="filters"
+            v-model:timeValue="timeFilters"
+            @search="onSearch"
+            @reset="onReset"
+          />
         </div>
       </div>
 
@@ -75,7 +75,13 @@
             </template>
           </el-table-column>
 
-          <el-table-column prop="unit" label="所属单位" width="140" show-overflow-tooltip />
+          <!-- 单位要素：显示完整四级路径。基线表里 unit_level1..4 恒为 NULL，
+               值由服务端按终端归属解析后回填，所以这里只有一级等于没有信息。 -->
+          <el-table-column label="所属单位" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span>{{ unitPath(row) }}</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="responsiblePerson" label="责任人" width="100" />
 
           <el-table-column prop="version" label="基线版本" width="120">
@@ -264,6 +270,7 @@ import {
   getBaselineStats, getBaselineDiffs, copyBaseline, promoteToTemplate
 } from '@/api/baseline'
 import { getAssets } from '@/api/asset'
+import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
 import { Plus, Compass, Connection, Switch } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -275,7 +282,44 @@ const tabs = [
   { label: '外设授权', name: 'USB' },
   { label: '已装软件', name: 'SOFTWARE' },
 ]
-const filters = reactive({ unit: '', responsiblePerson: '' })
+
+const filters = reactive({
+  agentId: '',
+  unit: '',
+  responsiblePerson: '',
+  status: '',
+})
+
+/** 时间范围单独持有：FilterBar 用 timeValue 承载日期区间，与文本条件分开 */
+const timeFilters = ref<Record<string, [string, string] | null>>({ learningEnd: null })
+
+/**
+ * 查询字段声明：条件覆盖列表上展示的要素（终端 / 单位 / 责任人 / 状态 / 快照时间）。
+ *
+ * 「所属单位」用跨级模糊而不是精确下拉：基线的单位不在自己表里
+ * （baseline.unit_level1..4 全项目无一处写入），是从资产库解析出来回填的，
+ * 做成精确下拉需要先聚合去重；而运维通常只记得"华北"这种片段，本来也不知道它在第几级。
+ */
+const filterFields: FilterField[] = [
+  { key: 'agentId', label: '终端', placeholder: '终端 ID 或尾号', width: 190 },
+  { key: 'unit', label: '所属单位', placeholder: '任一级单位名称', width: 160 },
+  { key: 'responsiblePerson', label: '责任人', placeholder: '姓名查找', width: 120 },
+  {
+    key: 'status',
+    label: '合规状态',
+    type: 'select',
+    width: 130,
+    placeholder: '全部状态',
+    options: [
+      { label: '学习中', value: 'LEARNING' },
+      { label: '待审核', value: 'PENDING_REVIEW' },
+      { label: '已固化', value: 'ACTIVE' },
+      { label: '已停用', value: 'INACTIVE' },
+    ],
+    display: (v: any) => statusLabel(String(v)),
+  },
+  { key: 'learningEnd', label: '快照时间', type: 'datetimerange' },
+]
 
 const baselines = ref<any[]>([])
 const loading = ref(false)
@@ -331,6 +375,18 @@ function formatTime(val?: string) {
   return String(val).replace('T', ' ').slice(0, 16)
 }
 
+/**
+ * 单位路径：把回填的四级单位拼成一条可读路径。
+ * 空值、'-' 都跳过（历史数据里用 '-' 表示"未分配"），
+ * 一级都没有时显式写「未分配单位」而不是留白，留白会让人以为列渲染坏了。
+ */
+function unitPath(b: any) {
+  const parts = [b?.unitLevel1, b?.unitLevel2, b?.unitLevel3, b?.unitLevel4].filter(
+    (x: any) => x && String(x).trim() && String(x).trim() !== '-'
+  )
+  return parts.length ? parts.join(' / ') : '未分配单位'
+}
+
 const diffGroups = computed(() => {
   const detail = parseDetail(latestDiff.value?.detail)
   return [
@@ -380,15 +436,42 @@ function typeLabel(type: string) {
   return map[type] || type
 }
 
+/** 点查询：回第一页，否则在第 N 页筛选后可能落到空页 */
+function onSearch() {
+  page.value = 1
+  fetchBaselines()
+}
+
+/** 重置：清空全部条件（含时间范围）后再查，避免残留旧条件 */
+function onReset() {
+  filters.agentId = ''
+  filters.unit = ''
+  filters.responsiblePerson = ''
+  filters.status = ''
+  timeFilters.value = { learningEnd: null }
+  page.value = 1
+  fetchBaselines()
+}
+
 async function fetchBaselines() {
   loading.value = true
   try {
-    const res: any = await getBaselines({
+    // 空串一律不传：空串会被后端当作有效条件去匹配，导致"什么都没填却筛出 0 条"
+    const params: Record<string, any> = {
       type: activeType.value,
       page: page.value,
       size: pageSize.value,
-      ...filters
-    })
+    }
+    for (const [k, v] of Object.entries(filters)) {
+      if (typeof v === 'string' && v.trim()) params[k] = v.trim()
+    }
+    const range = timeFilters.value.learningEnd
+    if (range && range.length === 2) {
+      params.startTime = range[0]
+      params.endTime = range[1]
+    }
+
+    const res: any = await getBaselines(params)
     // 后端 page>0 返回分页对象，page=0 返回数组，这里两种都兼容
     const data = res.data
     const list = Array.isArray(data) ? data : (data?.records || [])

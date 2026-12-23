@@ -84,7 +84,9 @@ test/*.zip
 .tmp_shots/
 .tmp_*.png
 # 本地无头浏览器调试用的临时 profile，不入库
+# 两种命名都要挡：脚本里既有 .tmp_chrome_<port> 也有直接 .tmp_chrome
 .tmp_chrome_*/
+.tmp_chrome/
 
 # slidep 渲染缓存（重复图片，不入库）
 docs/ppt/**/.cache/

@@ -923,12 +923,31 @@ const SEARCH_FIELDS: Record<string, string[]> = {
   dns: ['querydnsname']
 }
 
+/**
+ * 索引取值兜底。
+ *
+ * 两个 Record 都是按 tab 名索引的，而"某个 tab 名不在表里"在运行时是可能的
+ * （新增标签忘了登记 SEARCH_FIELDS 就会拿到 undefined）。
+ * tsconfig 从 @vue/tsconfig 继承了 noUncheckedIndexedAccess，索引访问本来就是
+ * `T | undefined`——这里显式兜底，而不是在每个调用点加 `!`：
+ * 真拿到 undefined 时应该表现为"不筛任何字段"，而不是让整个页面白屏。
+ */
+function searchFieldsOf(tab: string): string[] {
+  return SEARCH_FIELDS[tab] ?? []
+}
+
+function keywordOf(tab: string): string {
+  return keyword.value[tab] ?? ''
+}
+
 /** 当前标签页的筛选结果（供分页组件显示 total） */
 const filteredTotals = computed<Record<string, number>>(() => {
-  const g = (tab: string, rows: any[]) =>
-    keyword.value[tab]?.trim()
-      ? rows.filter((r) => matchRow(r, SEARCH_FIELDS[tab], keyword.value[tab])).length
+  const g = (tab: string, rows: any[]) => {
+    const kw = keywordOf(tab)
+    return kw.trim()
+      ? rows.filter((r) => matchRow(r, searchFieldsOf(tab), kw)).length
       : rows.length
+  }
   return {
     processes: g('processes', details.value?.processes || []),
     network: g('network', details.value?.ports || []),
@@ -941,27 +960,35 @@ const filteredTotals = computed<Record<string, number>>(() => {
 })
 
 const paginatedDns = computed(() => {
-  const { rows } = pageOf(dnsRows.value, dnsPage, keyword.value.dns, SEARCH_FIELDS.dns)
+  const { rows } = pageOf(dnsRows.value, dnsPage, keywordOf('dns'), searchFieldsOf('dns'))
   return rows
 })
 
 const paginatedProcesses = computed(() => {
-  const { rows } = pageOf(details.value?.processes || [], processPage, keyword.value.processes, SEARCH_FIELDS.processes)
+  const { rows } = pageOf(
+    details.value?.processes || [], processPage, keywordOf('processes'), searchFieldsOf('processes')
+  )
   return rows
 })
 
 const paginatedNetwork = computed(() => {
-  const { rows } = pageOf(details.value?.ports || [], networkPage, keyword.value.network, SEARCH_FIELDS.network)
+  const { rows } = pageOf(
+    details.value?.ports || [], networkPage, keywordOf('network'), searchFieldsOf('network')
+  )
   return rows
 })
 
 const paginatedSoftware = computed(() => {
-  const { rows } = pageOf(details.value?.softwares || [], softwarePage, keyword.value.software, SEARCH_FIELDS.software)
+  const { rows } = pageOf(
+    details.value?.softwares || [], softwarePage, keywordOf('software'), searchFieldsOf('software')
+  )
   return rows
 })
 
 const paginatedUsb = computed(() => {
-  const { rows } = pageOf(details.value?.usbDevices || [], usbPage, keyword.value.usb, SEARCH_FIELDS.usb)
+  const { rows } = pageOf(
+    details.value?.usbDevices || [], usbPage, keywordOf('usb'), searchFieldsOf('usb')
+  )
   return rows
 })
 
@@ -983,12 +1010,12 @@ function usbClassText(cls?: string) {
 }
 
 const paginatedLogins = computed(() => {
-  const { rows } = pageOf(details.value?.logins || [], loginPage, keyword.value.logins, SEARCH_FIELDS.logins)
+  const { rows } = pageOf(details.value?.logins || [], loginPage, keywordOf('logins'), searchFieldsOf('logins'))
   return rows
 })
 
 const paginatedTraffic = computed(() => {
-  const { rows } = pageOf(trafficRows.value, trafficPage, keyword.value.traffic, SEARCH_FIELDS.traffic)
+  const { rows } = pageOf(trafficRows.value, trafficPage, keywordOf('traffic'), searchFieldsOf('traffic'))
   return rows
 })
 

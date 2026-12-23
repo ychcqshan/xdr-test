@@ -19,21 +19,16 @@ public class AssetController {
     private final AssetService assetService;
     private final com.xdr.asset.service.TopologyService topologyService;
 
-    /** S-ASSET-004: 资产列表(分页+搜索) */
+    /**
+     * S-ASSET-004: 资产列表(分页+搜索)
+     *
+     * 参数改为对象绑定：原先 8 个 String 位置参数，调用方"传错一格"编译期发现不了，
+     * 只表现为筛选结果不对（与告警侧 AlertQuery 同一考虑）。
+     * 新增 unit（跨级模糊）与 ipAddress（网段模糊）两个运维常用条件。
+     */
     @GetMapping
-    public ApiResponse<PageResponse<Asset>> listAssets(
-            @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "20") int size,
-            @RequestParam(required = false) String keyword,
-            @RequestParam(required = false) String osType,
-            @RequestParam(required = false) String status,
-            @RequestParam(required = false) String groupId,
-            @RequestParam(required = false) String unitLevel1,
-            @RequestParam(required = false) String unitLevel2,
-            @RequestParam(required = false) String responsiblePerson) {
-        return ApiResponse
-                .ok(assetService.listAssets(page, size, keyword, osType, status, groupId, unitLevel1, unitLevel2,
-                        responsiblePerson));
+    public ApiResponse<PageResponse<Asset>> listAssets(AssetService.AssetQuery query) {
+        return ApiResponse.ok(assetService.listAssets(query));
     }
 
     /** S-ASSET-002: 资产详情 */
@@ -128,6 +123,11 @@ public class AssetController {
     /**
      * 资产台账批量导出（CSV，带 BOM，Excel 可直接打开）
      * 筛选条件与列表接口一致；传 ids 时导出勾选项，否则导出当前筛选下的全部资产。
+     *
+     * <p>参数必须与 {@code listAssets} **逐个对齐**：导出不走分页、直接吐全量，
+     * 如果少了某个条件，就会出现「页面上筛出 3 台、导出却是 36 台」——
+     * 导出的表格比界面能看到的多，是最难被发现的那类偏差。
+     * 新增列表条件时，这里必须同批加上，否则就是一条静默的旁路。
      */
     @GetMapping("/export")
     public void exportAssets(
@@ -137,6 +137,8 @@ public class AssetController {
             @RequestParam(required = false) String groupId,
             @RequestParam(required = false) String unitLevel1,
             @RequestParam(required = false) String unitLevel2,
+            @RequestParam(required = false) String unit,
+            @RequestParam(required = false) String ipAddress,
             @RequestParam(required = false) String responsiblePerson,
             @RequestParam(required = false) String ids,
             @RequestParam(defaultValue = "5000") int limit,
@@ -151,8 +153,20 @@ public class AssetController {
             }
         }
 
-        java.util.List<Asset> assets = assetService.listForExport(keyword, osType, status, groupId,
-                unitLevel1, unitLevel2, responsiblePerson, idList, limit);
+        // 与列表共用同一个查询对象，条件只有 buildAssetQuery 一处实现
+        com.xdr.asset.service.AssetService.AssetQuery q =
+                new com.xdr.asset.service.AssetService.AssetQuery();
+        q.setKeyword(keyword);
+        q.setOsType(osType);
+        q.setStatus(status);
+        q.setGroupId(groupId);
+        q.setUnitLevel1(unitLevel1);
+        q.setUnitLevel2(unitLevel2);
+        q.setUnit(unit);
+        q.setIpAddress(ipAddress);
+        q.setResponsiblePerson(responsiblePerson);
+
+        java.util.List<Asset> assets = assetService.listForExport(q, idList, limit);
 
         String fileName = "asset-ledger-" + java.time.LocalDateTime.now()
                 .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".csv";

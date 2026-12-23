@@ -283,7 +283,17 @@ public class BaselineService {
     public com.xdr.common.dto.PageResponse<Baseline> listBaselinesPage(String type, String unitLevel1,
             String unitLevel2, String unitLevel3, String unitLevel4, String responsiblePerson,
             int page, int size) {
-        List<Baseline> all = loadScoped(type, unitLevel1, unitLevel2, unitLevel3, unitLevel4, responsiblePerson);
+        return listBaselinesPage(type, unitLevel1, unitLevel2, unitLevel3, unitLevel4,
+                responsiblePerson, null, null, null, null, null, page, size);
+    }
+
+    /** 分页版基线列表（含终端 / 状态 / 时间范围 / 跨级单位模糊） */
+    public com.xdr.common.dto.PageResponse<Baseline> listBaselinesPage(String type, String unitLevel1,
+            String unitLevel2, String unitLevel3, String unitLevel4, String responsiblePerson,
+            String agentId, String status, LocalDateTime startTime, LocalDateTime endTime,
+            String unit, int page, int size) {
+        List<Baseline> all = loadScoped(type, unitLevel1, unitLevel2, unitLevel3, unitLevel4,
+                responsiblePerson, agentId, status, startTime, endTime, unit);
         int pageSize = Math.min(size, 200);
         int pageNo = Math.max(page, 1);
         int from = Math.min((pageNo - 1) * pageSize, all.size());
@@ -311,16 +321,57 @@ public class BaselineService {
      */
     private List<Baseline> loadScoped(String type, String unitLevel1, String unitLevel2,
             String unitLevel3, String unitLevel4, String responsiblePerson) {
+        return loadScoped(type, unitLevel1, unitLevel2, unitLevel3, unitLevel4,
+                responsiblePerson, null, null, null, null, null);
+    }
+
+    /**
+     * 列表取数 + 组织裁剪（扩展版）。
+     *
+     * 在原有「类型 + 四级单位 + 责任人」之上补三类常用条件：
+     * agentId（按终端定位）、status（合规状态）、时间范围（最后快照时间）。
+     * 这些正是列表上已经展示的要素——列表能看到的列，查询条件就该能筛，
+     * 否则用户只能靠肉眼在分页里翻。
+     *
+     * @param unit 跨级模糊：运维只记得"华北"时不必关心它落在第几级。
+     *             与四级精确条件是**叠加**关系（先精确收窄，再模糊过滤），不是替代。
+     */
+    private List<Baseline> loadScoped(String type, String unitLevel1, String unitLevel2,
+            String unitLevel3, String unitLevel4, String responsiblePerson,
+            String agentId, String status, LocalDateTime startTime, LocalDateTime endTime,
+            String unit) {
         LambdaQueryWrapper<Baseline> query = new LambdaQueryWrapper<>();
         if (type != null && !type.isEmpty() && !"ALL".equals(type)) {
             query.eq(Baseline::getType, type);
+        }
+        // 终端与状态是 baseline 表上真有的列，可以下推成 SQL，不必进内存筛
+        if (StringUtils.hasText(agentId)) {
+            String kw = agentId.trim();
+            query.like(Baseline::getAgentId, kw);
+        }
+        if (StringUtils.hasText(status)) {
+            query.eq(Baseline::getStatus, status.trim());
+        }
+        // 时间范围：倒挂时静默交换，避免用户选反了得到空结果却不知道原因
+        LocalDateTime st = startTime;
+        LocalDateTime et = endTime;
+        if (st != null && et != null && st.isAfter(et)) {
+            LocalDateTime t = st;
+            st = et;
+            et = t;
+        }
+        if (st != null) {
+            query.ge(Baseline::getLearningEnd, st);
+        }
+        if (et != null) {
+            query.le(Baseline::getLearningEnd, et);
         }
         query.orderByDesc(Baseline::getLearningEnd);
         List<Baseline> candidates = baselineMapper.selectList(query);
 
         boolean needOwner = StringUtils.hasText(unitLevel1) || StringUtils.hasText(unitLevel2)
                 || StringUtils.hasText(unitLevel3) || StringUtils.hasText(unitLevel4)
-                || StringUtils.hasText(responsiblePerson);
+                || StringUtils.hasText(responsiblePerson) || StringUtils.hasText(unit);
         com.xdr.common.datascope.DataScope scope = com.xdr.common.datascope.DataScope.current();
 
         // 归属必须**始终**解析，不能因为"当前用户不受限"就跳过：
@@ -338,6 +389,10 @@ public class BaselineService {
                     responsiblePerson)) {
                 continue;
             }
+            // 跨级模糊：在已解析的归属上判断，因此对"表里没有单位列"的基线同样有效
+            if (StringUtils.hasText(unit) && !containsUnit(owner, unit.trim())) {
+                continue;
+            }
             // 把归属回填到返回值上：表里这几列恒为 NULL，不回填前端就看不到所属单位与责任人
             if (owner != null) {
                 b.setUnitLevel1(owner.unit1());
@@ -351,6 +406,19 @@ public class BaselineService {
             result.add(b);
         }
         return result;
+    }
+
+    /** 跨级模糊：四级单位任一包含关键词即命中；归属未登记时视为不匹配 */
+    private boolean containsUnit(com.xdr.common.datascope.AssetOwnershipGuard.Owner owner, String kw) {
+        if (owner == null) {
+            return false;
+        }
+        for (String u : new String[] { owner.unit1(), owner.unit2(), owner.unit3(), owner.unit4() }) {
+            if (u != null && u.contains(kw)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 单位/责任人筛选：只对传了值的层级生效，未登记归属的条目在筛选时视为不匹配 */

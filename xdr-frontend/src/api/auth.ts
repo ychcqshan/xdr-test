@@ -12,9 +12,9 @@ export function refreshToken(token: string) {
     return request.post('/auth/refresh', { refreshToken: token })
 }
 
-/** 后台用户列表（Admin） */
-export function getUsers() {
-    return request.get('/auth/users')
+/** 后台用户列表（Admin）。params 支持 keyword / role / unit / status，空串不传 */
+export function getUsers(params?: Record<string, any>) {
+    return request.get('/auth/users', { params })
 }
 
 /** 创建后台用户 */

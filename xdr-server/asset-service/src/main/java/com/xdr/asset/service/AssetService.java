@@ -58,6 +58,145 @@ public class AssetService {
     }
 
     /**
+     * 按单位关键词反查终端 agentId（供 threat-service 的单位筛选使用）。
+     *
+     * <h3>为什么要从归属反查、而不是让调用方比对告警上的单位列</h3>
+     * 告警表的 unit_level1..4 只在告警入库那一刻写入一次。存量告警、
+     * 以及"先出告警、后登记单位"的终端，这四列一直是空 —— 于是按单位筛选
+     * 看起来有条件、实际永远筛不到。把归属当作"资产库的实时事实"来查，
+     * 单位变更后立刻生效，也不需要迁移历史告警数据。
+     *
+     * <h3>为什么两表都要查</h3>
+     * 一二级单位可能登记在 asset 表，三四级单位与部门在 asset_user 表。
+     * 调用方只有一个关键词，无法预知它落在哪一级，所以两表各模糊一次取并集。
+     *
+     * @return agentId 列表；无命中返回空列表（不返回 null，调用方省一次判空）
+     */
+    public java.util.List<String> findAgentIdsByUnit(String unit) {
+        if (!StringUtils.hasText(unit)) {
+            return java.util.Collections.emptyList();
+        }
+        String kw = unit.trim();
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+
+        // asset 表只有一二级单位；department 也在这里（历史数据的部门落位）
+        assetMapper.selectList(new LambdaQueryWrapper<Asset>()
+                .select(Asset::getAgentId)
+                .and(w -> w.like(Asset::getUnitLevel1, kw)
+                        .or().like(Asset::getUnitLevel2, kw)
+                        .or().like(Asset::getDepartment, kw)))
+                .forEach(a -> {
+                    if (StringUtils.hasText(a.getAgentId())) {
+                        ids.add(a.getAgentId());
+                    }
+                });
+
+        // asset_user 表存三四级单位与使用人所在部门
+        assetUserMapper.selectList(new LambdaQueryWrapper<AssetUser>()
+                .select(AssetUser::getAgentId)
+                .and(w -> w.like(AssetUser::getUnitLevel1, kw)
+                        .or().like(AssetUser::getUnitLevel2, kw)
+                        .or().like(AssetUser::getUnitLevel3, kw)
+                        .or().like(AssetUser::getUnitLevel4, kw)
+                        .or().like(AssetUser::getDepartment, kw)))
+                .forEach(u -> {
+                    if (StringUtils.hasText(u.getAgentId())) {
+                        ids.add(u.getAgentId());
+                    }
+                });
+
+        return new java.util.ArrayList<>(ids);
+    }
+
+    /**
+     * 批量取多台终端的归属信息（IP / 四级单位 / 责任人），供告警列表回填展示用。
+     *
+     * <h3>为什么必须批量</h3>
+     * 告警一页 20 条，逐条调用 {@code /owner/{agentId}} 就是 20 次跨服务往返，
+     * 一次列表查询被放大成 20 次 RPC，翻页时会明显卡。
+     *
+     * <h3>为什么要有这个接口（而不只是性能问题）</h3>
+     * 告警筛选走「资产库反查」：按单位能筛出 233 条。但列表里显示的单位列读的是
+     * alert 表自己的四列，那些列只在告警**入库那一刻**由 applyOwner 写入，
+     * 存量告警全是空。于是界面上会出现「筛出 233 条，每行单位都写未登记」，
+     * 用户必然判定功能坏了。这里把一页的归属一次补齐，筛选口径与展示口径合一。
+     *
+     * <h3>合并口径</h3>
+     * 与单条 {@code /owner/{agentId}} 一致：asset 表提供 IP 与一二级单位，
+     * asset_user 表提供三四级单位与使用人，后者优先（登记窗口填的就是它）。
+     *
+     * @param agentIds 待查终端，调用方已去重并限长
+     * @return agentId → 归属字段；查不到的终端不出现在结果里（调用方按"缺失即未登记"处理）
+     */
+    public java.util.Map<String, java.util.Map<String, Object>> findOwnersByAgentIds(
+            java.util.List<String> agentIds) {
+        java.util.Map<String, java.util.Map<String, Object>> out = new java.util.LinkedHashMap<>();
+        if (agentIds == null || agentIds.isEmpty()) {
+            return out;
+        }
+
+        java.util.Map<String, Asset> byAgent = new java.util.HashMap<>();
+        assetMapper.selectList(new LambdaQueryWrapper<Asset>()
+                .select(Asset::getAgentId, Asset::getIpAddress, Asset::getHostname,
+                        Asset::getUnitLevel1, Asset::getUnitLevel2,
+                        Asset::getDepartment, Asset::getResponsiblePerson)
+                .in(Asset::getAgentId, agentIds))
+                .forEach(a -> {
+                    if (StringUtils.hasText(a.getAgentId())) {
+                        byAgent.put(a.getAgentId(), a);
+                    }
+                });
+
+        java.util.Map<String, AssetUser> userByAgent = new java.util.HashMap<>();
+        assetUserMapper.selectList(new LambdaQueryWrapper<AssetUser>()
+                .select(AssetUser::getAgentId, AssetUser::getUnitLevel1, AssetUser::getUnitLevel2,
+                        AssetUser::getUnitLevel3, AssetUser::getUnitLevel4,
+                        AssetUser::getDepartment, AssetUser::getUsername)
+                .in(AssetUser::getAgentId, agentIds))
+                .forEach(u -> {
+                    if (StringUtils.hasText(u.getAgentId())) {
+                        userByAgent.put(u.getAgentId(), u);
+                    }
+                });
+
+        for (String agentId : agentIds) {
+            Asset a = byAgent.get(agentId);
+            AssetUser u = userByAgent.get(agentId);
+            if (a == null && u == null) {
+                // 资产库里根本没有这台终端（例如已删除或从未登记）：
+                // 不放进结果，调用方据此显示"未登记"，与"登记了但字段为空"区分开
+                continue;
+            }
+            java.util.Map<String, Object> m = new java.util.HashMap<>();
+            if (a != null) {
+                m.put("ipAddress", a.getIpAddress());
+                m.put("hostname", a.getHostname());
+                m.put("unitLevel1", a.getUnitLevel1());
+                m.put("unitLevel2", a.getUnitLevel2());
+                m.put("department", a.getDepartment());
+                m.put("responsiblePerson", a.getResponsiblePerson());
+            }
+            if (u != null) {
+                // asset_user 更权威：登记窗口填的就是这两级，覆盖 asset 表的补拷值
+                m.put("unitLevel1", firstText(u.getUnitLevel1(), (String) m.get("unitLevel1")));
+                m.put("unitLevel2", firstText(u.getUnitLevel2(), (String) m.get("unitLevel2")));
+                m.put("unitLevel3", u.getUnitLevel3());
+                m.put("unitLevel4", u.getUnitLevel4());
+                m.put("department", firstText(u.getDepartment(), (String) m.get("department")));
+                m.put("responsiblePerson",
+                        firstText(u.getUsername(), (String) m.get("responsiblePerson")));
+            }
+            out.put(agentId, m);
+        }
+        return out;
+    }
+
+    /** 取第一个非空白的值，避免"后表的空值覆盖前表的有效值" */
+    private static String firstText(String preferred, String fallback) {
+        return (preferred != null && !preferred.isBlank()) ? preferred : fallback;
+    }
+
+    /**
      * S-ASSET-001: 资产自动注册/更新 (心跳时调用)
      */
     public Asset registerOrUpdate(String agentId, Map<String, Object> assetData) {        Asset asset = assetMapper.selectOne(
@@ -159,6 +298,12 @@ public class AssetService {
     /**
      * S-ASSET-004: 资产搜索筛选(分页)
      */
+    /**
+     * 旧的位置参数版本，保留给服务内部调用（TopologyService 需要"拿一批资产"的简单入口）。
+     *
+     * 新增外部查询请用 {@link #listAssets(AssetQuery)}：位置参数在 9 个 String 时
+     * 极容易传错一格且编译期无感。此方法不再对外暴露为 HTTP 参数。
+     */
     public PageResponse<Asset> listAssets(int page, int size, String keyword,
             String osType, String status, String groupId, String unitLevel1, String unitLevel2,
             String responsiblePerson) {
@@ -173,22 +318,27 @@ public class AssetService {
     /**
      * 资产台账导出：与列表共用同一套筛选条件，保证"页面上看到什么，导出就是什么"。
      * ids 非空时优先按选中项导出，用于勾选后批量导出。
+     *
+     * <h3>为什么用 AssetQuery 而不是继续加位置参数</h3>
+     * 原先这里收 7 个 String，列表走 {@code buildAssetQuery(AssetQuery)}，两条路径各拼一遍条件。
+     * 结果就是本轮实际发生的偏差：列表新加了 {@code unit} / {@code ipAddress}，
+     * 导出没跟上——页面上筛出 3 台，导出的 CSV 却是 36 台。
+     * 导出不走分页、直接吐全量，条件少一个不会有任何报错，
+     * 只会让人拿到一份"比界面能看到的多"的台账，这是最难被发现的偏差。
+     * 改为收查询对象后，条件只有 {@code buildAssetQuery} 一处实现，结构上不可能再漂移。
      */
-    public List<Asset> listForExport(String keyword, String osType, String status, String groupId,
-            String unitLevel1, String unitLevel2, String responsiblePerson,
-            List<String> ids, int limit) {
+    public List<Asset> listForExport(AssetQuery q, List<String> ids, int limit) {
         if (ids != null && !ids.isEmpty()) {
             // 按 id 导出同样要过组织裁剪：ids 来自前端传入，可以被手工改写。
             // 之前这里直接 in(id, ids) 而不套 applyDataScope，等于给了一条"知道 id 就能导出
             // 任意单位资产台账"的旁路——导出的表格比页面上能看到的更多，是最难察觉的泄露。
-            LambdaQueryWrapper<Asset> q = new LambdaQueryWrapper<Asset>()
+            LambdaQueryWrapper<Asset> byId = new LambdaQueryWrapper<Asset>()
                     .in(Asset::getId, ids)
                     .orderByDesc(Asset::getLastHeartbeat);
-            applyDataScope(q);
-            return assetMapper.selectList(q);
+            applyDataScope(byId);
+            return assetMapper.selectList(byId);
         }
-        LambdaQueryWrapper<Asset> query = buildAssetQuery(keyword, osType, status, groupId,
-                unitLevel1, unitLevel2, responsiblePerson);
+        LambdaQueryWrapper<Asset> query = buildAssetQuery(q);
         query.orderByDesc(Asset::getLastHeartbeat);
         query.last("LIMIT " + Math.max(1, Math.min(limit, 20000)));
         return assetMapper.selectList(query);
@@ -227,6 +377,87 @@ public class AssetService {
         applyDataScope(query);
         return query;
     }
+
+    /**
+     * 资产查询对象（替代 8 个位置参数）。
+     *
+     * 全是 String 时"传错一格"编译期发现不了，只表现为筛选结果不对——
+     * 与告警侧改成 AlertQuery 是同一个理由。
+     */
+    public static class AssetQuery {
+        private int page = 1;
+        private int size = 20;
+        private String keyword;
+        private String osType;
+        private String status;
+        private String groupId;
+        private String unitLevel1;
+        private String unitLevel2;
+        /** 跨四级模糊匹配：运维通常只记得"华北"，不记得具体到第几级 */
+        private String unit;
+        /** IP 模糊：常只记得网段 */
+        private String ipAddress;
+        private String responsiblePerson;
+
+        public int getPage() { return page; }
+        public void setPage(int v) { this.page = v; }
+        public int getSize() { return size; }
+        public void setSize(int v) { this.size = v; }
+        public String getKeyword() { return keyword; }
+        public void setKeyword(String v) { this.keyword = v; }
+        public String getOsType() { return osType; }
+        public void setOsType(String v) { this.osType = v; }
+        public String getStatus() { return status; }
+        public void setStatus(String v) { this.status = v; }
+        public String getGroupId() { return groupId; }
+        public void setGroupId(String v) { this.groupId = v; }
+        public String getUnitLevel1() { return unitLevel1; }
+        public void setUnitLevel1(String v) { this.unitLevel1 = v; }
+        public String getUnitLevel2() { return unitLevel2; }
+        public void setUnitLevel2(String v) { this.unitLevel2 = v; }
+        public String getUnit() { return unit; }
+        public void setUnit(String v) { this.unit = v; }
+        public String getIpAddress() { return ipAddress; }
+        public void setIpAddress(String v) { this.ipAddress = v; }
+        public String getResponsiblePerson() { return responsiblePerson; }
+        public void setResponsiblePerson(String v) { this.responsiblePerson = v; }
+    }
+
+    /** 单页上限，防止一次拉全表（与告警侧同口径） */
+    private static final int MAX_PAGE_SIZE = 200;
+
+    /** 按查询对象取资产分页（S-ASSET-006） */
+    public PageResponse<Asset> listAssets(AssetQuery q) {
+        LambdaQueryWrapper<Asset> query = buildAssetQuery(q);
+        query.orderByDesc(Asset::getLastHeartbeat);
+
+        int page = Math.max(q.getPage(), 1);
+        int size = Math.min(Math.max(q.getSize(), 1), MAX_PAGE_SIZE);
+        Page<Asset> p = assetMapper.selectPage(new Page<>(page, size), query);
+        return PageResponse.of(p.getRecords(), p.getTotal(), p.getCurrent(), p.getSize());
+    }
+
+    /** 按查询对象组装条件。单位/IP 走模糊，其余与旧逻辑一致。 */
+    LambdaQueryWrapper<Asset> buildAssetQuery(AssetQuery q) {
+        LambdaQueryWrapper<Asset> query = buildAssetQuery(q.getKeyword(), q.getOsType(),
+                q.getStatus(), q.getGroupId(), q.getUnitLevel1(), q.getUnitLevel2(),
+                q.getResponsiblePerson());
+
+        if (StringUtils.hasText(q.getIpAddress())) {
+            query.like(Asset::getIpAddress, q.getIpAddress().trim());
+        }
+        // 单位跨级模糊：asset 表只有一二级列，但运维输入"华北"时不该关心它落在第几级。
+        // 用嵌套 and 包住 or —— 否则 OR 会与顶层其他条件平级，把 osType/status 全部旁路
+        // （与告警侧 v2.18.2 踩的是同一个坑：SQL 的 AND 优先级高于 OR）。
+        if (StringUtils.hasText(q.getUnit())) {
+            String unit = q.getUnit().trim();
+            query.and(w -> w.like(Asset::getUnitLevel1, unit)
+                    .or().like(Asset::getUnitLevel2, unit)
+                    .or().like(Asset::getDepartment, unit));
+        }
+        return query;
+    }
+
 
     /**
      * 按登录人组织层级裁剪资产可见范围。

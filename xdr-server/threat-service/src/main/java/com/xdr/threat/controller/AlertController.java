@@ -23,6 +23,55 @@ public class AlertController {
         return ApiResponse.ok(alertService.listAlerts(query));
     }
 
+    /**
+     * S-THR-015: 按事件归并的告警视图。
+     *
+     * 条件与列表一致，但结果按 agent + 类型 + 标题聚合，
+     * 每行附带出现次数与首末时间 —— 用来回答"同一问题反复出现"这类疑问。
+     */
+    @GetMapping("/groups")
+    public ApiResponse<PageResponse<Map<String, Object>>> listGroups(AlertQuery query) {
+        return ApiResponse.ok(alertService.listAlertGroups(query));
+    }
+
+    /**
+     * S-THR-013: 导出告警 CSV。
+     *
+     * 条件参数与列表完全一致（同一 AlertQuery 对象），且服务层复用同一套
+     * buildQuery + applyDataScope —— 导出不得成为越权旁路。
+     */
+    @GetMapping("/export")
+    public void export(AlertQuery query, jakarta.servlet.http.HttpServletResponse response)
+            throws java.io.IOException {
+        String csv = alertService.exportCsv(query);
+        String fileName = "alert-ledger-" + java.time.LocalDateTime.now()
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".csv";
+
+        response.setCharacterEncoding("UTF-8");
+        response.setContentType("text/csv; charset=UTF-8");
+        response.setHeader("Content-Disposition", "attachment; filename=\"" + fileName + "\"");
+        response.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+        response.getWriter().write(csv);
+        response.getWriter().flush();
+    }
+
+    /**
+     * S-THR-014: 批量改状态。
+     *
+     * 逐条校验可见性（越权项静默跳过并计数），返回 updated / skipped，
+     * 前端必须把 skipped 展示出来，否则用户会以为全改了。
+     */
+    @PutMapping("/batch-status")
+    public ApiResponse<Map<String, Object>> batchStatus(@RequestBody Map<String, Object> body) {
+        @SuppressWarnings("unchecked")
+        java.util.List<String> ids = (java.util.List<String>) body.get("ids");
+        return ApiResponse.ok(alertService.batchUpdateStatus(
+                ids,
+                String.valueOf(body.getOrDefault("status", "")),
+                String.valueOf(body.getOrDefault("operator", "")),
+                body.get("comment") == null ? null : String.valueOf(body.get("comment"))));
+    }
+
     /** 告警详情 */
     @GetMapping("/{id}")
     public ApiResponse<Alert> getAlert(@PathVariable String id) {

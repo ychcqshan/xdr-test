@@ -1022,11 +1022,20 @@ public class InsightQueryClient {
     }
 
     // ---------------- 内部工具 ----------------
-    /** REST 返回统一是 {code,message,data}，这里只取内层 data */
+    /**
+     * REST 返回统一是 {code,message,data}，这里只取内层 data。
+     *
+     * <p>必须传 {@link java.net.URI} 而不是 {@code String}：{@code exchange(String,...)}
+     * 会走 {@code UriTemplateHandler}，把调用方**已经 URLEncoder 过**的 {@code %E4%BA%BA}
+     * 当成普通字符再编一次 → {@code %25E4%25BA%25BA}，下游解出来是字面量
+     * {@code "%E4%BA%BA..."}。中文关键词检索（{@code assetOptions} / {@code assetSearch}）
+     * 会因此恒定命中 0 条，且不报错、只表现为"搜不到"。
+     */
     @SuppressWarnings("unchecked")
     private Map<String, Object> getMap(String url) {
         try {
-            ResponseEntity<Map<String, Object>> resp = restTemplate.exchange(url, HttpMethod.GET, null,
+            ResponseEntity<Map<String, Object>> resp = restTemplate.exchange(
+                    java.net.URI.create(url), HttpMethod.GET, null,
                     new ParameterizedTypeReference<>() {
                     });
             Object body = resp.getBody();

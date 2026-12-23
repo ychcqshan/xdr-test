@@ -17,6 +17,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
@@ -62,6 +64,21 @@ public class AlertService {
     /** 归属缓存条目上限，超过即整体清空。按十万级终端规模取上限，正常远到不了 */
     private static final int OWNER_CACHE_MAX = 50000;
 
+    /**
+     * 「单位关键词 → 该单位下的终端 agentId 集合」缓存。
+     *
+     * 按关键词缓存而不是全量拉一次资产表：单位关键词的组合是有限的（运维就那几个单位名），
+     * 而全量拉取在十万级终端上会变成每次筛选都传几十万条 agentId，反而更糟。
+     * TTL 取得比归属缓存短 —— 这个集合直接决定筛选结果，登记错单位时运维会立刻发现
+     * "筛不出东西"，5 分钟的滞后在这种场景下太难受。
+     */
+    private final Map<String, java.util.List<String>> unitAgentsCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Long> unitAgentsCacheAt = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long UNIT_AGENTS_TTL_MS = 60 * 1000L;
+
+    /** 单次筛选取回的单位终端数上限。超过则只按 alert 表自有列筛，避免拼出超长 IN 列表 */
+    private static final int UNIT_AGENTS_MAX = 5000;
+
     /** 资产的归属信息快照，用于回填告警 */
     private record AssetOwner(String ipAddress, String unitLevel1, String unitLevel2,
             String unitLevel3, String unitLevel4, String responsiblePerson) {
@@ -71,6 +88,79 @@ public class AlertService {
             return ipAddress == null && unitLevel1 == null && unitLevel2 == null
                     && unitLevel3 == null && unitLevel4 == null && responsiblePerson == null;
         }
+    }
+
+    /**
+     * 若本次查询带了单位条件，则去资产库反查命中的终端集合；否则返回空表。
+     *
+     * 单独包一层是为了让三个调用点（列表 / 归并 / 导出）写法一致，
+     * 也避免在没有单位条件时白跑一次跨服务调用。
+     */
+    private java.util.List<String> resolveUnitAgents(AlertQuery q) {
+        if (q == null || !StringUtils.hasText(q.getUnit())) {
+            return java.util.Collections.emptyList();
+        }
+        java.util.List<String> ids = resolveAgentsByUnit(q.getUnit().trim());
+        // 复用 ownerCache 的规模上限思路：集合过大时拼出的 IN 列表会让 SQL 变得不可控
+        return ids.size() > UNIT_AGENTS_MAX ? java.util.Collections.emptyList() : ids;
+    }
+
+    /**
+     * 按单位关键词取该单位下的终端 agentId 集合（带 60 秒缓存）。
+     *
+     * 查不到就返回空列表：调用方据此退化成"只按 alert 表自有列筛"，
+     * 不会因为资产服务挂了就把单位筛选变成"筛出全部"（那是更危险的降级方向）。
+     */
+    @SuppressWarnings("unchecked")
+    private java.util.List<String> resolveAgentsByUnit(String unit) {
+        long now = System.currentTimeMillis();
+        Long at = unitAgentsCacheAt.get(unit);
+        java.util.List<String> cached = unitAgentsCache.get(unit);
+        if (cached != null && at != null && now - at < UNIT_AGENTS_TTL_MS) {
+            return cached;
+        }
+
+        java.util.List<String> ids = java.util.Collections.emptyList();
+        try {
+            // 必须传 URI 对象，不能传 String。
+            // getForObject(String, ...) 走 UriTemplateHandler，会把 URL 里**已经编码**的
+            // %E4%BA%BA 当成普通字符再编一次 → %25E4%25BA%25BA，服务端解出来是字面量
+            // "%E4%BA%BA..."，模糊匹配永远命中不了。
+            // 这个缺陷不报错、不抛异常，只表现为「有条件、筛出 0 条」，
+            // 和「这个单位确实没有告警」在界面上完全一样。
+            java.net.URI uri = java.net.URI.create(assetServiceUrl
+                    + "/api/v1/assets/internal/agents/by-unit?unit="
+                    + java.net.URLEncoder.encode(unit, java.nio.charset.StandardCharsets.UTF_8));
+            Map<String, Object> resp = restTemplate.getForObject(uri, Map.class);
+            if (resp != null && Integer.valueOf(200).equals(asInt(resp.get("code")))
+                    && resp.get("data") instanceof java.util.List<?> list) {
+                java.util.List<String> out = new java.util.ArrayList<>(list.size());
+                for (Object o : list) {
+                    if (o != null) {
+                        out.add(String.valueOf(o));
+                    }
+                }
+                ids = out;
+            }
+        } catch (Exception e) {
+            // 资产服务不可用时不写缓存，下次筛选继续尝试
+            log.warn("按单位查询终端失败 unit={}: {}", unit, e.toString());
+            return java.util.Collections.emptyList();
+        }
+
+        if (ids.size() > UNIT_AGENTS_MAX) {
+            log.warn("单位 {} 命中终端 {} 台，超过 {} 上限，本次退化为仅按告警自有列筛选",
+                    unit, ids.size(), UNIT_AGENTS_MAX);
+            ids = java.util.Collections.emptyList();
+        }
+
+        unitAgentsCache.put(unit, ids);
+        unitAgentsCacheAt.put(unit, now);
+        if (unitAgentsCache.size() > 2000) {
+            unitAgentsCache.clear();
+            unitAgentsCacheAt.clear();
+        }
+        return ids;
     }
 
     /**
@@ -231,7 +321,7 @@ public class AlertService {
      * 挤到看不见的位置。
      */
     public PageResponse<Alert> listAlerts(AlertQuery q) {
-        QueryWrapper<Alert> query = buildQuery(q);
+        QueryWrapper<Alert> query = buildQuery(q, resolveUnitAgents(q));
 
         applyDataScope(query);
 
@@ -243,7 +333,405 @@ public class AlertService {
         int size = Math.min(Math.max(q.getSize(), 1), MAX_PAGE_SIZE);
 
         Page<Alert> p = alertMapper.selectPage(new Page<>(page, size), query);
+        backfillOwners(p.getRecords());
         return PageResponse.of(p.getRecords(), p.getTotal(), p.getCurrent(), p.getSize());
+    }
+
+    /**
+     * 把一页告警里为空的归属字段，用资产库的当前归属补齐（只补内存对象，不落库）。
+     *
+     * <h3>为什么必须补</h3>
+     * 单位筛选走的是「资产库反查」：按单位能筛出 233 条。但列表里的单位列读的是
+     * alert 表自己的 {@code unit_level1..4}，这些列只在告警**入库那一刻**由
+     * {@code applyOwner} 写入——存量告警、以及"先出告警后登记单位"的终端，这四列一直是空。
+     * 结果就是用户在界面上看到「筛出 233 条，每行所属单位都写着未登记」，
+     * 会直接判定筛选是假的。**筛选口径与展示口径不一致，比筛不出来更糟**：
+     * 前者让人以为数据错了，后者只让人以为没数据。
+     *
+     * <h3>为什么只在内存补、不回写库</h3>
+     * 回写要处理"单位变更后同步"，还得为每一页写 20 次 UPDATE，把只读查询变成写路径。
+     * 查询时补齐的口径永远等于资产库当前状态，不需要任何一致性维护。
+     *
+     * <h3>为什么只补空字段</h3>
+     * 告警入库时写入的归属是"事件发生那一刻"的快照。已有值说明当时就登记了，
+     * 保留它才能反映"告警发生时它在哪个单位"；用今天的归属覆盖历史快照，
+     * 会让一条三个月前的告警突然改到新单位名下，追溯就失真了。
+     */
+    private void backfillOwners(java.util.List<Alert> alerts) {
+        if (alerts == null || alerts.isEmpty()) {
+            return;
+        }
+        // 只把真正缺归属的终端送去反查：大多数页面上没几条为空，没必要整页都查
+        java.util.LinkedHashSet<String> need = new java.util.LinkedHashSet<>();
+        for (Alert a : alerts) {
+            if (a == null || !StringUtils.hasText(a.getAgentId())) {
+                continue;
+            }
+            boolean missingUnit = !StringUtils.hasText(a.getUnitLevel1())
+                    && !StringUtils.hasText(a.getUnitLevel2())
+                    && !StringUtils.hasText(a.getUnitLevel3())
+                    && !StringUtils.hasText(a.getUnitLevel4());
+            boolean missingPerson = !StringUtils.hasText(a.getResponsiblePerson());
+            boolean missingIp = !StringUtils.hasText(a.getIpAddress());
+            if (missingUnit || missingPerson || missingIp) {
+                need.add(a.getAgentId());
+            }
+        }
+        if (need.isEmpty()) {
+            return;
+        }
+
+        java.util.Map<String, java.util.Map<String, Object>> owners = resolveOwners(need);
+        if (owners.isEmpty()) {
+            return;
+        }
+        for (Alert a : alerts) {
+            if (a == null) {
+                continue;
+            }
+            java.util.Map<String, Object> o = owners.get(a.getAgentId());
+            if (o == null) {
+                continue;
+            }
+            if (!StringUtils.hasText(a.getIpAddress())) {
+                a.setIpAddress(text(o.get("ipAddress"), null));
+            }
+            if (!StringUtils.hasText(a.getUnitLevel1())) {
+                a.setUnitLevel1(text(o.get("unitLevel1"), null));
+            }
+            if (!StringUtils.hasText(a.getUnitLevel2())) {
+                a.setUnitLevel2(text(o.get("unitLevel2"), null));
+            }
+            if (!StringUtils.hasText(a.getUnitLevel3())) {
+                a.setUnitLevel3(text(o.get("unitLevel3"), null));
+            }
+            if (!StringUtils.hasText(a.getUnitLevel4())) {
+                a.setUnitLevel4(text(o.get("unitLevel4"), null));
+            }
+            if (!StringUtils.hasText(a.getResponsiblePerson())) {
+                a.setResponsiblePerson(text(o.get("responsiblePerson"), null));
+            }
+        }
+    }
+
+    /**
+     * 批量取归属，带缓存（与 {@link #resolveOwner} 共用同一张 ownerCache）。
+     *
+     * 失败一律返回空表：归属取不到就显示"未登记"，绝不能因为资产服务抖动就让列表报错——
+     * 告警本身的价值高于归属信息的完整度。
+     */
+    @SuppressWarnings("unchecked")
+    private java.util.Map<String, java.util.Map<String, Object>> resolveOwners(
+            java.util.Collection<String> agentIds) {
+        java.util.Map<String, java.util.Map<String, Object>> out = new java.util.HashMap<>();
+        java.util.List<String> miss = new java.util.ArrayList<>();
+        long now = System.currentTimeMillis();
+
+        for (String id : agentIds) {
+            AssetOwner cached = ownerCache.get(id);
+            Long at = ownerCacheAt.get(id);
+            if (cached != null && at != null && !cached.isEmpty()) {
+                out.put(id, ownerToMap(cached));
+            } else {
+                miss.add(id);
+            }
+        }
+        if (miss.isEmpty()) {
+            return out;
+        }
+
+        try {
+            java.net.URI uri = java.net.URI.create(assetServiceUrl
+                    + "/api/v1/assets/internal/owners?agentIds="
+                    + java.net.URLEncoder.encode(String.join(",", miss),
+                            java.nio.charset.StandardCharsets.UTF_8));
+            Map<String, Object> resp = restTemplate.getForObject(uri, Map.class);
+            if (resp != null && Integer.valueOf(200).equals(asInt(resp.get("code")))
+                    && resp.get("data") instanceof Map<?, ?> data) {
+                for (Map.Entry<?, ?> e : data.entrySet()) {
+                    String agentId = String.valueOf(e.getKey());
+                    if (!(e.getValue() instanceof Map<?, ?> m)) {
+                        continue;
+                    }
+                    java.util.Map<String, Object> one = new java.util.HashMap<>();
+                    m.forEach((k, v) -> one.put(String.valueOf(k), v));
+                    out.put(agentId, one);
+                    // 顺手写进单条缓存，后续详情页/批量处置不必再查一次
+                    AssetOwner owner = new AssetOwner(
+                            text(one.get("ipAddress"), null),
+                            text(one.get("unitLevel1"), null),
+                            text(one.get("unitLevel2"), null),
+                            text(one.get("unitLevel3"), null),
+                            text(one.get("unitLevel4"), null),
+                            text(one.get("responsiblePerson"), null));
+                    ownerCache.put(agentId, owner);
+                    ownerCacheAt.put(agentId, now);
+                }
+            }
+        } catch (Exception e) {
+            // 不写缓存：下次请求继续尝试
+            log.warn("批量取资产归属失败 count={}: {}", miss.size(), e.toString());
+        }
+        return out;
+    }
+
+    private java.util.Map<String, Object> ownerToMap(AssetOwner o) {
+        java.util.Map<String, Object> m = new java.util.HashMap<>();
+        m.put("ipAddress", o.ipAddress());
+        m.put("unitLevel1", o.unitLevel1());
+        m.put("unitLevel2", o.unitLevel2());
+        m.put("unitLevel3", o.unitLevel3());
+        m.put("unitLevel4", o.unitLevel4());
+        m.put("responsiblePerson", o.responsiblePerson());
+        return m;
+    }
+
+    /** 导出行数上限。导出是「一次性拿全量」的语义，必须有天花板，否则等于开放全表下载 */
+    private static final int MAX_EXPORT_ROWS = 50000;
+
+    /**
+     * 按「事件」维度归并告警（S-THR-015）。
+     *
+     * <h3>为什么要这个视图</h3>
+     * 同一台终端上的同一类问题会周期性反复触发。本地实测：
+     * {@code AGENT-C5A18802691D425F} 一条「基线偏差告警: PROCESS」累计 193 条，
+     * 标题完全一致、时间跨两天。列表按「条」展示时它是 193 行噪声，
+     * 运营根本无法从里面看出"其实只有 1 个问题、已持续 2 天"。
+     * 「同一条告警反复出现」的疑问就是这么产生的。
+     *
+     * <h3>归并键为什么是 agent + threatType + title</h3>
+     * 只用 agent + threatType 太粗：「基线偏差」下不同检测项的 title 不同，
+     * 合并会把几个无关问题揉成一团，用户点进去看到的样本也无法代表整体。
+     * 加上 title 之后，每组内部的记录是**同一个问题**的重复发生，语义才成立。
+     *
+     * <h3>为什么必须在数据库层归并</h3>
+     * 前端聚合会破坏分页：接口返回 20 条原始记录，前端合并成 5 组，
+     * 页码总数、每页条数全部失真，用户翻到第 3 页会看到重复的分组。
+     * 所以做成独立查询接口，聚合与分页都在 SQL 里完成。
+     *
+     * <h3>可见性</h3>
+     * 复用 buildQuery + applyDataScope，与列表同一口径。
+     * 归并视图不得成为「看到列表里没有的数据」的旁路。
+     */
+    public PageResponse<Map<String, Object>> listAlertGroups(AlertQuery q) {
+        QueryWrapper<Alert> query = buildGroupQuery(q);
+
+        // MP 对 group by 的分页支持较别扭（COUNT 会被包成子查询），
+        // 这里先取全部分组再在内存切页。分组数量是"终端数 × 问题类型数"的量级，
+        // 远小于原始告警条数（实测 271 条 → 个位数分组），可接受。
+        List<Map<String, Object>> all = alertMapper.selectMaps(query);
+
+        int page = Math.max(q.getPage(), 1);
+        int size = Math.min(Math.max(q.getSize(), 1), MAX_PAGE_SIZE);
+        int from = Math.min((page - 1) * size, all.size());
+        int to = Math.min(from + size, all.size());
+        return PageResponse.of(all.subList(from, to), (long) all.size(), page, size);
+    }
+
+    /**
+     * 组装归并视图的完整查询（条件 + 裁剪 + 聚合列 + 分组 + 排序）。
+     *
+     * 单独抽出是为了让 scripts/AlertGroupSqlCheck.java 能调用**同一份**逻辑来断言 SQL 结构。
+     * 首版校验器自己另写了一份 select，结果断言的真实聚合列根本不在被测 SQL 里——
+     * 4 项"失败"全是校验器的错，不是代码的错。这正是"等价实现只能证明我以为"的典型。
+     */
+    QueryWrapper<Alert> buildGroupQuery(AlertQuery q) {
+        QueryWrapper<Alert> query = buildQuery(q, resolveUnitAgents(q));
+        applyDataScope(query);
+
+        query.select("agent_id AS agentId",
+                "threat_type AS threatType",
+                "title AS title",
+                "MIN(id) AS sampleId",
+                // 不能直接 MAX(level)：level 是字符串，字典序 CRITICAL < HIGH < LOW < MEDIUM，
+                // MAX 会得出 MEDIUM，把"最高级别"算成中危。必须先映射成数值再取最大，再映回文本。
+                // ELSE 分支必须写常量 ''：写成 ELSE level 会让 level 成为非聚合列，
+                // 触发 only_full_group_by（ERROR 1055）—— 这是真实执行才暴露的，结构校验看不出来。
+                "CASE MAX(CASE level WHEN 'CRITICAL' THEN 4 WHEN 'HIGH' THEN 3"
+                        + " WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 1 ELSE 0 END)"
+                        + " WHEN 4 THEN 'CRITICAL' WHEN 3 THEN 'HIGH'"
+                        + " WHEN 2 THEN 'MEDIUM' WHEN 1 THEN 'LOW' ELSE 'UNKNOWN' END AS maxLevel",
+                "COUNT(*) AS occurrences",
+                "MIN(created_at) AS firstSeen",
+                "MAX(created_at) AS lastSeen",
+                "SUM(CASE WHEN status = 'NEW' THEN 1 ELSE 0 END) AS pendingCount",
+                "COUNT(DISTINCT DATE(created_at)) AS activeDays");
+
+        query.groupBy("agent_id", "threat_type", "title");
+        // 按最近一次发生倒序：运营关心"现在还在发生的问题"，不是"历史上最多的"。
+        // 用 lastSeen 别名而不是 MAX(created_at)：MP 会对 orderBy 的入参做列名处理，
+        // 传聚合表达式可能被加反引号变成非法列名（本校验器已验证别名排序可行）。
+        query.orderByDesc("lastSeen");
+        return query;
+    }
+
+
+    /**
+     * 导出告警为 CSV（S-THR-013）。
+     *
+     * <h3>为什么复用 buildQuery + applyDataScope 而不是另写一条 SQL</h3>
+     * 导出是**最容易变成越权旁路**的接口：它不分页、直接吐全量，一旦条件与裁剪跟列表
+     * 走了两套实现，就会出现「列表看不到、导出全都有」。这里刻意走与 {@link #listAlerts}
+     * 完全相同的两个方法，保证「导出结果 ⊆ 列表可见范围」是结构性的，而不是靠人记得同步。
+     *
+     * <h3>为什么不用 selectPage 取数据</h3>
+     * 导出要的是全量，用分页循环会重复查询 COUNT 且更容易在并发写入时漏行。
+     * 这里直接 selectList + limit 兜底：条件是同一套，只是不切页。
+     */
+    public String exportCsv(AlertQuery q) {
+        QueryWrapper<Alert> query = buildQuery(q, resolveUnitAgents(q));
+        applyDataScope(query);
+        query.orderByDesc("created_at").orderByDesc("id");
+        // last("LIMIT n") 是 MP 支持的文本追加，n 来自本类常量、非外部入参，无注入面
+        query.last("LIMIT " + MAX_EXPORT_ROWS);
+
+        List<Alert> rows = alertMapper.selectList(query);
+
+        // 导出同样要回填归属：否则会出现"界面上有单位、导出的表格里全是空"——
+        // 导出文件是要发给上级/做审计留档的，单位列缺失比界面空白更难解释。
+        // 分批（每批 200）而不是一次性把几万条 agentId 拼进一个 URL：
+        // 那会撞上资产服务的 200 上限，也会拼出超长的请求行。
+        for (int i = 0; i < rows.size(); i += 200) {
+            backfillOwners(rows.subList(i, Math.min(i + 200, rows.size())));
+        }
+
+        StringBuilder sb = new StringBuilder();
+        // BOM：否则 Excel 打开中文列会乱码（与资产导出同一处理）
+        sb.append('\uFEFF');
+        sb.append("发现时间,威胁级别,告警标题,告警类型,处理状态,受影响终端(AgentID),IP地址,一级单位,二级单位,三级单位,四级单位,责任人,处置状态,处置结果\n");
+
+        DateTimeFormatter dtf = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+        for (Alert a : rows) {
+            sb.append(csv(a.getCreatedAt() == null ? "" : a.getCreatedAt().format(dtf))).append(',')
+                    .append(csv(levelText(a.getLevel()))).append(',')
+                    .append(csv(a.getTitle())).append(',')
+                    .append(csv(typeText(a.getThreatType()))).append(',')
+                    .append(csv(statusText(a.getStatus()))).append(',')
+                    .append(csv(a.getAgentId())).append(',')
+                    .append(csv(a.getIpAddress())).append(',')
+                    .append(csv(a.getUnitLevel1())).append(',')
+                    .append(csv(a.getUnitLevel2())).append(',')
+                    .append(csv(a.getUnitLevel3())).append(',')
+                    .append(csv(a.getUnitLevel4())).append(',')
+                    .append(csv(a.getResponsiblePerson())).append(',')
+                    .append(csv(responseStatusText(a.getResponseStatus()))).append(',')
+                    .append(csv(a.getResolveComment()))
+                    .append('\n');
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 批量改状态（S-THR-014）。
+     *
+     * <h3>为什么逐条 assertVisible 而不是一条 UPDATE ... WHERE id IN (...)</h3>
+     * 批量接口的典型漏洞是「前端只勾选了自己看得到的行，后端就默认都可见」。
+     * 但 id 是客户端传的，攻击者可以塞入任意 id。一条批量 UPDATE 若不加裁剪，
+     * 等于给了一次跨单位批量改数据的能力。这里逐条校验可见性，
+     * 越权的**静默跳过并计数**而不是整批失败——批量场景下"部分成功"比"全丢"更有用，
+     * 但必须把跳过数返回给前端，否则用户会以为全改了。
+     */
+    public Map<String, Object> batchUpdateStatus(List<String> ids, String status, String operator,
+            String comment) {
+        if (ids == null || ids.isEmpty()) {
+            throw new BusinessException("请先选择要处理的告警");
+        }
+        if (!StringUtils.hasText(status)) {
+            throw new BusinessException("请指定目标状态");
+        }
+        // 单次批量上限：防止一次传几十万个 id 把服务拖死
+        if (ids.size() > 500) {
+            throw new BusinessException("单次最多处理 500 条");
+        }
+
+        int updated = 0;
+        int skipped = 0;
+        for (String id : ids) {
+            if (!StringUtils.hasText(id)) {
+                continue;
+            }
+            Alert alert = alertMapper.selectById(id);
+            // 不存在与不可见一律计入 skipped：不区分二者，避免用批量接口探测
+            // "某个 id 到底是否存在"（与详情接口报"不存在"而非 403 是同一考虑）
+            if (alert == null || !DataScope.current().allows(alert.getUnitLevel1(),
+                    alert.getUnitLevel2(), alert.getUnitLevel3(), alert.getUnitLevel4())) {
+                skipped++;
+                continue;
+            }
+            alert.setStatus(status);
+            if ("RESOLVED".equals(status) || "IGNORED".equals(status)) {
+                alert.setResolvedAt(LocalDateTime.now());
+                alert.setResolvedBy(operator);
+                alert.setResolveComment(comment);
+            }
+            alertMapper.updateById(alert);
+            updated++;
+        }
+
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("updated", updated);
+        r.put("skipped", skipped);
+        return r;
+    }
+
+    /** CSV 转义：一律加引号，内部引号翻倍（与资产导出同口径，便于两个文件的解析行为一致） */
+    private String csv(String v) {
+        if (v == null || v.isEmpty()) {
+            return "\"\"";
+        }
+        return "\"" + v.replace("\"", "\"\"") + "\"";
+    }
+
+    private String levelText(String level) {
+        if (level == null)
+            return "";
+        return switch (level.toUpperCase()) {
+            case "CRITICAL" -> "严重";
+            case "HIGH" -> "高危";
+            case "MEDIUM" -> "中危";
+            case "LOW" -> "低危";
+            default -> level;
+        };
+    }
+
+    private String statusText(String status) {
+        if (status == null)
+            return "";
+        return switch (status.toUpperCase()) {
+            case "NEW" -> "待处理";
+            case "ACKNOWLEDGED" -> "已确认";
+            case "RESOLVED" -> "已解决";
+            case "IGNORED" -> "已忽略";
+            default -> status;
+        };
+    }
+
+    private String typeText(String type) {
+        if (type == null)
+            return "";
+        return switch (type.toUpperCase()) {
+            case "FILELESS" -> "可疑 PowerShell 脚本块";
+            case "INTRUSION_TRACE" -> "入侵痕迹";
+            case "BASELINE_VIOLATION" -> "基线偏差";
+            case "SUSPICIOUS_COMMAND" -> "可疑命令执行";
+            case "SIGNATURE_MATCH" -> "命中攻击特征";
+            case "RANSOMWARE" -> "勒索行为";
+            case "USB_POLICY_FAILED" -> "外设管控异常";
+            default -> type;
+        };
+    }
+
+    private String responseStatusText(String s) {
+        if (s == null)
+            return "";
+        return switch (s.toUpperCase()) {
+            case "PENDING" -> "待执行";
+            case "SENT" -> "已下发";
+            case "EXECUTED" -> "已执行";
+            case "FAILED" -> "执行失败";
+            case "CANCELED" -> "已取消";
+            default -> s;
+        };
     }
 
     /**
@@ -255,6 +743,22 @@ public class AlertService {
      * 因为分组行为是框架语义，不是 SQL 语义。
      */
     QueryWrapper<Alert> buildQuery(AlertQuery q) {
+        return buildQuery(q, java.util.Collections.emptyList());
+    }
+
+    /**
+     * 带"单位命中终端集合"的查询构造。
+     *
+     * <h3>为什么要拆成两个重载，而不是在 buildQuery 里直接查资产服务</h3>
+     * {@code buildQuery} 必须是**纯函数**：scripts/AlertQuerySqlCheck.java 用反射
+     * 直接调用它、打印生成的 SQL 片段来断言括号分组，它拿到的实例是
+     * {@code new AlertService(null,null,null,null)}——一旦方法内部发起 HTTP 调用，
+     * 校验器立刻 NPE，等于把"能被离线断言"这个特性弄丢了。
+     * 所以跨服务取数放在调用方，把结果作为参数传进来。
+     *
+     * @param unitAgents 该单位下的终端 agentId；空表示"只按 alert 表自有列筛"
+     */
+    QueryWrapper<Alert> buildQuery(AlertQuery q, java.util.List<String> unitAgents) {
         QueryWrapper<Alert> query = new QueryWrapper<>();
 
         // ---- 精确匹配维度 ----
@@ -301,14 +805,28 @@ public class AlertService {
                     .or().like("ip_address", kw));
         }
 
-        // 单位模糊：前端只有一个输入框，无法预知用户想按第几级筛，四级各试一次取并集。
-        // 同样必须包 and(...)，理由同上。
+        // 单位模糊。
+        //
+        // 这里有两套口径必须同时成立，缺一就会出现"有条件、筛不到"：
+        //   ① alert 表的 unit_level1..4 —— 新告警入库时由 applyOwner 写入，能命中；
+        //   ② 调用方传入的 agentId 集合 —— 存量告警、以及"先出告警后登记单位"的终端，
+        //      alert 表这四列是空的，只靠 ① 永远筛不出它们。
+        // 所以条件是「四列任一匹配 OR agent_id 属于该单位下的终端」，两者取并集。
+        //
+        // 也必须包一层 and(...)：否则内部的 or 会把前面 level、status 等条件一并旁路。
         if (StringUtils.hasText(q.getUnit())) {
             String unit = q.getUnit().trim();
-            query.and(w -> w.like("unit_level1", unit)
-                    .or().like("unit_level2", unit)
-                    .or().like("unit_level3", unit)
-                    .or().like("unit_level4", unit));
+            java.util.List<String> agents = unitAgents == null
+                    ? java.util.Collections.emptyList() : unitAgents;
+            query.and(w -> {
+                w.like("unit_level1", unit)
+                        .or().like("unit_level2", unit)
+                        .or().like("unit_level3", unit)
+                        .or().like("unit_level4", unit);
+                if (!agents.isEmpty()) {
+                    w.or().in("agent_id", agents);
+                }
+            });
         }
 
         // ---- 时间范围 ----

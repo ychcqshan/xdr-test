@@ -1,7 +1,8 @@
 import request from './request'
 
-export function getPolicies() {
-    return request.get('/policies')
+/** 策略列表。params 支持 keyword / scope / targetId / status，空串不传 */
+export function getPolicies(params?: Record<string, any>) {
+    return request.get('/policies', { params })
 }
 
 export function savePolicy(data: any) {

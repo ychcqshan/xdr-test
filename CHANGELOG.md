@@ -2,6 +2,155 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.19.0（2026-12-24）统一列表查询区 + 告警导出/批量处置/事件归并
+
+六个列表页的查询区此前各写一套：资产页 4 个条件、基线页 2 个、策略与用户页基本没有、
+合规页只有一个搜索框，宽度与间距全靠各页局部 CSS。本轮抽出统一组件 `FilterBar`，
+条件覆盖「列表上展示的要素」，并补上单位列。同时把告警页缺的处置闭环能力补齐。
+
+### 一、统一查询组件 `FilterBar`
+
+新增 `xdr-frontend/src/components/common/FilterBar.vue`，声明式接收字段清单：
+
+```ts
+export interface FilterField {
+  key: string
+  label: string
+  type?: 'input' | 'select' | 'datetimerange'
+  placeholder?: string
+  width?: number
+  options?: { label: string; value: any }[]
+  immediate?: boolean
+  display?: (v: any) => string   // 回显时枚举转中文
+}
+```
+
+内置四件事，各页不再重复实现：条件回显胶囊（点 × 清单一条件并重查）、
+查询/重置按钮、四个时间快捷项（1h / 24h / 7d / 30d）、1280px 窄屏折行。
+
+**空串一律不传后端**：空串会被当作有效条件去匹配，表现为「什么都没填却筛出 0 条」。
+
+### 二、六个列表的接入结果
+
+| 页面 | 查询条件 |
+|---|---|
+| 资产 | 资产身份 / 操作系统 / 在线状态 / 所属单位 / IP 地址 / 责任人 |
+| 告警 | 关键词 / 威胁级别 / 处理状态 / 告警类型 / 受影响终端 / 所属单位 / 责任人 / 发现时间 |
+| 基线 | 终端 / 所属单位 / 责任人 / 合规状态 / 快照时间 |
+| 策略 | 策略或绑定对象 / 生效层级 / 启用状态 |
+| 用户 | 账号或姓名 / 角色 / 服务状态 / 所属单位 |
+| 合规 | 检查项或修复建议 / 评估结论 / 严重级 |
+
+后端同步补齐条件（此前多数接口只能全量返回）：
+
+- `GET /assets` 支持 `unit`（跨级模糊，一二级 + 部门）、`ipAddress`；
+- `GET /baselines` 支持 `agentId` / `status` / `unit` / `startTime` / `endTime`；
+- `GET /policies` 支持 `keyword` / `scope` / `status` / `targetId`；
+- `GET /auth/users` 支持 `keyword` / `role` / `status` / `unit`。
+
+### 三、顺带修掉的六个真实缺陷
+
+1. **策略列表「生效层级」恒显示「单机定制」**：表里列名是 `scope`，前端一直读
+   `row.level`（恒 `undefined`，落到 else 分支），把「全局基准」显示成「单机定制」。
+2. **前端「所属单位」列恒为空**：模板绑的是 `prop="unit"`，而 `Baseline`/`Alert`
+   实体都没有这个字段，只有 `unitLevel1..4`。改为拼四级路径，全空时显式写「未分配单位」
+   ——留白会让人以为列渲染坏了。
+3. **按单位筛选在告警页几乎永远筛不到**：`alert.unit_level1..4` 只在告警**入库那一刻**
+   由 `applyOwner` 写入，存量告警与「先出告警、后登记单位」的终端这些列一直是空。
+   修法是双口径取并集：`四列任一 LIKE ? OR agent_id IN (该单位下的终端)`，
+   后者由新增的 `GET /assets/internal/agents/by-unit` 反查（60 秒缓存）。
+   这样单位口径始终以资产库为唯一真相，单位变更后立刻生效，也不用迁移历史告警。
+
+   > **补记（同日复验）**：双口径写完、SQL 校验 9/9 全绿、单测也都通过，
+   > 但真实请求仍返回 0 条。根因是第二层：
+   > `restTemplate.getForObject(String url, ...)` 会走 `UriTemplateHandler`，
+   > 把已经 `URLEncoder.encode` 过的 `%E4%BA%BA` 里的 `%` 当成普通字符**再编一次**
+   > → `%25E4%25BA%25BA`，资产服务解出来是字面量 `"%E4%BA%BA..."`，模糊匹配恒不命中。
+   > 同一请求改成 `getForObject(URI.create(url), ...)` 后立刻命中。
+   >
+   > 这类缺陷的可怕之处：不抛异常、不打日志、SQL 全对、单测全绿，
+   > 只有真发一次中文请求才暴露，且现象与「该单位确实没有数据」完全一样。
+   > 已全仓排查同类写法：`insight-service` 的 `InsightQueryClient.getMap` 与
+   > `BoardQueryClient` 的 `getMap`/`getList` 共 3 处同样是 String 传参
+   > （智能体的中文关键词检索因此一直搜不到），一并改为 `URI.create`。
+4. **用户列表把口令哈希吐给前端**：`listUsers` 原来把整行（含 BCrypt 哈希）
+   序列化下发，现已置空。
+5. **资产导出条件比列表少两个**：`listForExport` 收的是 7 个位置参数，列表走
+   `buildAssetQuery(AssetQuery)`，两条路径各拼一遍条件。本轮列表新增 `unit` /
+   `ipAddress` 后导出没跟上——页面上筛出 3 台、导出的 CSV 却是 36 台。
+   导出不分页、直接吐全量，**条件少一个不报错、不告警，只让人拿到一份比界面能看到的多
+   的台账**。改为 `listForExport(AssetQuery, ids, limit)`，条件只剩一处实现。
+6. **筛得出、但每行都写「未登记」**：这是双口径修好之后暴露的第二层问题。
+   筛选走「资产库反查」（按单位能筛出 233 条），而列表里的单位列读的是
+   `alert.unit_level1..4`——这些列只在告警**入库那一刻**写入，存量告警全空。
+   于是界面上是「筛出 233 条，每行所属单位都写着未登记」，用户必然判定功能是假的。
+   修法：新增 `GET /assets/internal/owners?agentIds=...` 批量取归属，
+   列表按页（≤200）回填**仅当字段为空时**，导出按批（200/批）同样回填。
+   只补空字段是有意的：告警入库时写入的归属是「事件发生那一刻」的快照，
+   用今天的归属覆盖历史快照，会让三个月前的告警突然改到新单位名下，追溯失真。
+   **筛选口径与展示口径必须合一**——筛不出来只是"没数据"，筛出来却对不上是"数据错了"，
+   后者更难解释。
+
+### 四、告警页补三项处置能力
+
+- **导出 CSV**：`GET /alerts/export`。复用 `buildQuery` + `applyDataScope`，
+  所以「导出结果 ⊆ 列表可见范围」是结构性保证，而不是靠两处代码写得一样；
+  带 UTF-8 BOM（否则 Excel 打开中文列乱码），上限 50000 行。
+- **批量处置**：`PUT /alerts/batch-status`。逐条 `DataScope.allows()` 校验，
+  越权与不存在一律计入 `skipped` 并计数——不区分二者，避免用批量接口探测 id 是否存在；
+  单次上限 500 条。前端在 `skipped > 0` 时必须提示，否则用户以为全成功了。
+- **事件归并视图**：`GET /alerts/groups`，归并键 `agent_id + threat_type + title`。
+  归并必须在数据库层做：前端聚合会破坏分页（20 条原始记录合成 3 组后页码全乱）。
+  实测 271 条 → 42 组（压缩 6.5 倍），单台终端的「基线偏差告警: PROCESS」
+  193 条 → 1 组、持续 2 天。
+
+### 五、关键坑（都有校验器守着）
+
+1. **`MAX(level)` 是字典序陷阱**：`CRITICAL < HIGH < LOW < MEDIUM`，`MAX` 得出
+   `MEDIUM`，把「最高级别」算成中危。必须先映射成数值取最大再映回文本。
+2. **`only_full_group_by`（ERROR 1055）**：`CASE ... ELSE level END` 中的 `level`
+   被判为非聚合列。**这个问题结构校验 8/8 全绿也查不出来，只有真跑数据库才暴露。**
+   ELSE 分支必须写常量 `'UNKNOWN'`。
+3. **`buildQuery` 必须保持纯函数**：`scripts/AlertQuerySqlCheck.java` 用反射直接调它
+   并传 `new AlertService(null,null,null,null)`，一旦方法内发起 HTTP 立刻 NPE。
+   所以跨服务取数放在调用方，结果通过 `buildQuery(q, unitAgents)` 重载传入。
+4. **`and(...)` 分组**：单位条件的 `or` 若与 `level`/`status` 平级，会变成
+   「满足单位 OR 满足等级」，结果里混进不符合其他条件的行，看起来像「筛选没生效」。
+5. **`RestTemplate` 传 `String` 会二次编码已编码的 URL**：调用方自己
+   `URLEncoder.encode` 之后，`%` 被 `UriTemplateHandler` 再编一次。
+   修法只有一条：**拼好的 URL 一律 `URI.create(url)` 后传 URI 对象**。
+   判断某处是否中招的方法——看参数里有没有可能含中文/空格，有就必须传 URI。
+   `resolveOwner` 这类只拼 ASCII 的 `agentId` 不受影响，可以保留 String 传法，
+   但为了"一眼能看出哪种是对的"，新代码统一用 URI。
+
+### 六、校验
+
+- `scripts/filterbar_ui_check.py`（新增）：六个页面真实 Chrome 截屏 + 几何断言
+  （查询按钮是否被挤出视口、是否横向溢出、查询条字段是否齐全）。
+  横向溢出必须拿 `scrollWidth` 比 `offsetWidth`，不能比 `clientWidth`——后者不含
+  纵向滚动条宽度（约 15px），有纵向滚动的页面天然差十几像素，会被误判成溢出。
+- `scripts/AlertUnitSqlCheck.java`（新增，9 项）：单位筛选双口径、空集合退化、
+  无条件三态。**并做过反向验证**：把 `or().in("agent_id", agents)` 删掉，
+  A1/A4 立刻 FAIL，确认不是空壳。
+- `scripts/RestTemplateUriCheck.java`（新增，6 项）：用**真实 RestTemplate**
+  对比 `getForObject(String)` 与 `getForObject(URI)` 在中文参数上的结果差异。
+  核心断言是 C1「两种传法结果必须不同」——只断言"修复生效"不够，
+  因为换个不含中文的字段来验证照样能过。另含 E1 直接反射调真实的
+  `AlertService.resolveUnitAgents`，F1 验证无单位条件时不发跨服务请求。
+- `scripts/resttemplate_encoding_test.py`（新增，2 项）：Python 侧的编码基线，
+  复现"双重编码恒命中 0 条"作为回归锚点，任何人把 URI 改回 String 都会在这里现形。
+- `scripts/mapper_guard_test.py` 76 项、`datascope_test.py`、`datascope_sql_test.py`、
+  `authz_hardening_test.py`（29）、`header_encoding_test.py`（31）、
+  `AlertQuerySqlCheck.java`（23）全通过。
+
+### 七、遗留
+
+- `xdr-frontend/src/views/policy/PolicyListView.vue` 仍未被任何路由引用：
+  `/policy` 进入的是配置表单页 `PolicyView.vue`，「策略清单」已并入其下半部分。
+  已在文件头加说明，避免后来者改错文件。
+- 本地库 36 台资产仅 3 台登记了单位，告警侧单位列大部分为空属数据现状，
+  不是筛选失效——双口径上线后，只要资产登记了单位就能筛到。
+
 ## v2.18.2（2026-12-23）威胁告警丰富查询条件
 
 原查询只能按等级 / 状态 / 终端 / 类型 / 四级单位 / 责任人过滤，现场排查最常用的

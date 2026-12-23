@@ -1,30 +1,13 @@
 <template>
   <div class="page-main">
-    <!-- Filter Row (Elite Search) -->
+    <!-- 统一查询条：条件覆盖列表要素（账号/姓名/部门 / 角色 / 状态 / 单位） -->
     <div class="bento-card filter-panel-elite mb-10">
-      <el-form :inline="true" :model="searchQuery" class="elite-form-inline">
-        <el-form-item>
-          <el-input 
-            v-model="searchQuery.keyword" 
-            placeholder="搜索用户名/姓名..." 
-            class="elite-search-input-lg"
-            :prefix-icon="Search"
-            clearable
-          />
-        </el-form-item>
-        <el-form-item>
-          <el-select v-model="searchQuery.role" placeholder="所有角色" clearable class="elite-select">
-            <el-option label="超级管理员" value="超级管理员" />
-            <el-option label="审计员" value="审计员" />
-            <el-option label="运维人员" value="运维人员" />
-          </el-select>
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" class="elite-button" @click="handleFilter">
-            <el-icon><Filter /></el-icon> 过滤
-          </el-button>
-        </el-form-item>
-      </el-form>
+      <FilterBar
+        :fields="filterFields"
+        v-model="searchQuery"
+        @search="handleFilter"
+        @reset="handleReset"
+      />
     </div>
 
     <el-row :gutter="32" class="elite-row">
@@ -97,9 +80,15 @@
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column prop="department" label="所属分支" min-width="150" show-overflow-tooltip>
+              <el-table-column prop="department" label="所属部门" min-width="130" show-overflow-tooltip>
                 <template #default="{ row }">
                   <span class="text-muted-sm">{{ row.department }}</span>
+                </template>
+              </el-table-column>
+              <!-- 单位要素：账户本身登记了四级单位，只显示部门会让人分不清是哪个分公司的人 -->
+              <el-table-column label="所属单位" min-width="180" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <span class="text-muted-sm">{{ row.unitPath }}</span>
                 </template>
               </el-table-column>
               <el-table-column prop="lastLogin" label="最后活跃" width="160" />
@@ -166,15 +155,16 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { 
-  Share, Plus, User, Search, Folder, FolderOpened, 
+import { ref, reactive, computed, onMounted } from 'vue'
+import {
+  Share, Plus, User, Search, Folder, FolderOpened,
   EditPen, Delete, MoreFilled, Filter, Edit
 } from '@element-plus/icons-vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { getUsers } from '@/api/auth'
+import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
 
-const searchQuery = ref({ keyword: '', role: '' })
+const searchQuery = reactive({ keyword: '', role: '', unit: '', status: '' })
 const orgDialogVisible = ref(false)
 const editOrgForm = ref({ label: '', id: '' })
 
@@ -202,17 +192,71 @@ const ROLE_LABEL: Record<string, string> = {
   OPERATOR: '运维人员'
 }
 
+/**
+ * 查询字段声明。
+ *
+ * role 的 value 用后端枚举（ADMIN/AUDITOR/OPERATOR），不是中文标签：
+ * 原来下拉传的是「超级管理员」这类中文，而后端存的是枚举，
+ * 所以那个筛选即使在本地也是永远筛不出东西的。
+ */
+const filterFields: FilterField[] = [
+  { key: 'keyword', label: '账号/姓名', placeholder: '账号、姓名 或 部门', width: 200 },
+  {
+    key: 'role',
+    label: '角色',
+    type: 'select',
+    width: 130,
+    placeholder: '全部角色',
+    options: [
+      { label: '超级管理员', value: 'ADMIN' },
+      { label: '审计员', value: 'AUDITOR' },
+      { label: '运维人员', value: 'OPERATOR' },
+    ],
+    display: (v: any) => ROLE_LABEL[String(v)] || String(v),
+  },
+  {
+    key: 'status',
+    label: '服务状态',
+    type: 'select',
+    width: 120,
+    placeholder: '全部',
+    options: [
+      { label: '启用', value: '1' },
+      { label: '禁用', value: '0' },
+    ],
+    display: (v: any) => (String(v) === '1' ? '启用' : '禁用'),
+  },
+  { key: 'unit', label: '所属单位', placeholder: '任一级单位名称', width: 160 },
+]
+
+/** 单位路径：四级单位拼成可读路径，全空时显式写「未登记」 */
+function unitPathOf(u: any) {
+  const parts = [u.unitLevel1, u.unitLevel2, u.unitLevel3, u.unitLevel4].filter(
+    (x: any) => x && String(x).trim() && String(x).trim() !== '-'
+  )
+  return parts.length ? parts.join(' / ') : (u.department || '未登记单位')
+}
+
 async function loadUsers() {
   loading.value = true
   try {
-    const res: any = await getUsers()
+    // 空串一律不传：空串会被后端当作有效条件去匹配
+    const params: Record<string, any> = {}
+    for (const [k, v] of Object.entries(searchQuery)) {
+      if (typeof v === 'string' && v.trim()) params[k] = v.trim()
+    }
+    if (params.status !== undefined) params.status = Number(params.status)
+
+    const res: any = await getUsers(params)
     users.value = (res.data || []).map((u: any) => ({
       id: u.id,
       username: u.loginName,
       realName: u.realName || '-',
       role: ROLE_LABEL[u.role] || u.role || '未分配',
-      department: u.department || u.unitLevel1 || '未分配',
-      lastLogin: '-',
+      roleCode: u.role,
+      department: u.department || '-',
+      unitPath: unitPathOf(u),
+      lastLogin: u.lastLogin ? String(u.lastLogin).replace('T', ' ').slice(0, 16) : '-',
       active: u.status === 1
     }))
   } catch {
@@ -222,15 +266,14 @@ async function loadUsers() {
   }
 }
 
-const filteredUsers = computed(() => {
-  const kw = searchQuery.value.keyword.trim().toLowerCase()
-  const role = searchQuery.value.role
-  return users.value.filter(u => {
-    const hitKw = !kw || `${u.username}${u.realName}${u.department}`.toLowerCase().includes(kw)
-    const hitRole = !role || u.role === role
-    return hitKw && hitRole
-  })
-})
+/**
+ * 列表数据直接来自服务端。
+ *
+ * 原来这里还有一个 computed 在前端 filter：那样只能筛已加载的一批，
+ * 「共 N 条」与实际展示条数会不一致，且改条件必须先把全量拉回来。
+ * 现在条件都下推到后端，这里保留一个 computed 只是为了让模板引用不变。
+ */
+const filteredUsers = computed(() => users.value)
 
 onMounted(() => {
   loadUsers()
@@ -259,7 +302,19 @@ function saveOrg() {
 function deleteOrg(data: any) { ElMessage.warning(`正在删除: ${data.label}`) }
 function addUser() { ElMessage.info('新增账户功能开发中...') }
 function editUser(user: any) { ElMessage.info(`编辑用户: ${user.username}`) }
-function handleFilter() { ElMessage.success(`已筛选出 ${filteredUsers.value.length} 位用户`) }
+
+/** 点查询：条件交给后端，不再在前端数组上过滤 */
+function handleFilter() { loadUsers() }
+
+/** 重置：清空全部条件后再查，避免残留旧条件 */
+function handleReset() {
+  searchQuery.keyword = ''
+  searchQuery.role = ''
+  searchQuery.status = ''
+  searchQuery.unit = ''
+  loadUsers()
+}
+
 function toggleUser(user: any) { ElMessage.success(`${user.active ? '启用' : '禁用'}成功`) }
 
 function getRoleType(role: string) {

@@ -79,6 +79,61 @@ public class HostAssetRecordController {
         return ApiResponse.ok(owner);
     }
 
+    /**
+     * 内部接口：按单位关键词反查终端 agentId 列表。
+     *
+     * <h3>为什么需要这个接口</h3>
+     * 告警表虽然有 unit_level1..4 四列，但只在**告警入库那一刻**由 applyOwner 写入。
+     * 存量告警（以及"先报事件、后登记单位"的终端）这些列一直是空，
+     * 于是在告警页按单位筛选永远筛不到——条件看起来有、用起来没效果。
+     *
+     * <p>把归属冗余回填到 alert 表要改历史数据、还要处理单位变更后的同步，
+     * 代价大且容易长期不一致。改成查询时反查：按单位命中哪些终端，再用 agent_id IN (...) 收窄，
+     * 单位口径始终以资产库为唯一真相。
+     *
+     * @param unit 任一单位的模糊片段，四级单位 + 部门各试一次取并集
+     */
+    @GetMapping("/agents/by-unit")
+    public ApiResponse<java.util.List<String>> agentsByUnit(@RequestParam String unit) {
+        return ApiResponse.ok(assetService.findAgentIdsByUnit(unit));
+    }
+
+    /**
+     * 内部接口：批量取多台终端的归属（IP / 四级单位 / 责任人）。
+     *
+     * <h3>为什么需要批量版</h3>
+     * 告警列表一页 20 条，逐条打 {@code /owner/{agentId}} 就是 20 次跨服务往返。
+     * 更关键的是**展示口径不一致**：筛选走的是「资产库反查」（按单位能筛出 233 条），
+     * 而列表里的单位列读的是 alert 表自己的四列——那些列只在告警入库那一刻写入，
+     * 存量告警全是空。于是用户看到的是「筛出来 233 条，但每行单位都写着未登记」，
+     * 会直接判定功能坏了。这里一次性把一页的归属补齐，让筛选口径与展示口径合一。
+     *
+     * @param agentIds 逗号分隔的 agentId，单次上限 200（一页最多 200 条）
+     */
+    @GetMapping("/owners")
+    public ApiResponse<java.util.Map<String, java.util.Map<String, Object>>> owners(
+            @RequestParam String agentIds) {
+        java.util.Map<String, java.util.Map<String, Object>> out = new java.util.LinkedHashMap<>();
+        if (agentIds == null || agentIds.isBlank()) {
+            return ApiResponse.ok(out);
+        }
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        for (String s : agentIds.split(",")) {
+            String v = s.trim();
+            if (!v.isEmpty()) {
+                ids.add(v);
+            }
+            if (ids.size() >= 200) {
+                break;
+            }
+        }
+        if (ids.isEmpty()) {
+            return ApiResponse.ok(out);
+        }
+        out.putAll(assetService.findOwnersByAgentIds(ids));
+        return ApiResponse.ok(out);
+    }
+
     private Object orElse(String preferred, Object fallback) {
         return (preferred != null && !preferred.isBlank()) ? preferred : fallback;
     }

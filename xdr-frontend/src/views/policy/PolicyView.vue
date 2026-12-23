@@ -122,6 +122,73 @@
           </div>
         </div>
       </el-col>
+
+      <!-- 策略清单：本页上方是"编辑某一条策略"的表单，这里是"库里都有哪些策略"。
+           两者并存是因为现场既要改内容，也要看全貌（哪台终端有单机定制、哪条还停用着）。
+           查询条与其他列表用同一个组件，条件覆盖本表的全部要素。 -->
+      <el-col :span="24">
+        <div class="bento-card policy-card mt-10">
+          <div class="card-header-elite border-header">
+            <div class="header-with-icon">
+              <div class="icon-box info"><el-icon><SetUp /></el-icon></div>
+              <div class="text">
+                <h3>策略清单</h3>
+                <span class="text-muted-xs">按生效层级与启用状态查看库中全部策略</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="policy-list-filter">
+            <FilterBar
+              :fields="filterFields"
+              v-model="filters"
+              @search="loadList"
+              @reset="onListReset"
+            />
+          </div>
+
+          <div class="policy-body pt-0">
+            <el-table :data="policyList" v-loading="listLoading" class="elite-table compact-table">
+              <el-table-column prop="name" label="策略名称" min-width="180" show-overflow-tooltip />
+              <el-table-column label="生效层级" width="120">
+                <template #default="{ row }">
+                  <el-tag :type="scopeTag(row.scope)" size="small" effect="plain">{{ scopeLabel(row.scope) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="绑定对象" min-width="180" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <span v-if="row.scope === 'GLOBAL'" class="bind-global">全网生效</span>
+                  <span v-else-if="row.targetId" class="bind-target">{{ row.targetId }}</span>
+                  <span v-else class="bind-empty">未绑定</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="启用状态" width="110">
+                <template #default="{ row }">
+                  <div class="state-pill" :class="Number(row.status) === 1 ? 'on' : 'off'">
+                    <span class="state-dot"></span>
+                    {{ Number(row.status) === 1 ? '已启用' : '已停用' }}
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column label="版本" width="90">
+                <template #default="{ row }">
+                  <span class="version-badge">v{{ row.version || 1 }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="最后修改" width="170">
+                <template #default="{ row }">
+                  <span class="text-muted-sm">{{ fmtTime(row.updatedAt) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="110" align="center" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="primary" @click="loadIntoForm(row)">载入编辑</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
+        </div>
+      </el-col>
     </el-row>
   </div>
 </template>
@@ -134,6 +201,7 @@ import {
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { getPolicies, savePolicy } from '@/api/policy'
+import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
 
 // Using local icons as fallback or defining them
 const Usb = Connection
@@ -144,6 +212,101 @@ const currentName = ref('终端安全默认策略')
 const currentVersion = ref(0)
 const loading = ref(false)
 const saving = ref(false)
+
+/* ---------------- 策略清单 ---------------- */
+
+const policyList = ref<any[]>([])
+const listLoading = ref(false)
+const filters = reactive({ keyword: '', scope: '', status: '' })
+
+/**
+ * 清单查询字段。
+ *
+ * 策略表只有 name / scope / targetId / status 四个可筛字段，
+ * 所以条件就是这三者的组合——列表上展示的列，查询条里都能筛。
+ * status 用字符串选项、提交时再转数字：el-select 的 value 直接用 0 会被当成空值。
+ */
+const filterFields: FilterField[] = [
+  { key: 'keyword', label: '策略/对象', placeholder: '策略名 或 绑定对象', width: 200 },
+  {
+    key: 'scope',
+    label: '生效层级',
+    type: 'select',
+    width: 130,
+    placeholder: '全部层级',
+    options: [
+      { label: '全局基准', value: 'GLOBAL' },
+      { label: '组织分组', value: 'GROUP' },
+      { label: '单机定制', value: 'AGENT' },
+    ],
+    display: (v: any) => scopeLabel(String(v)),
+  },
+  {
+    key: 'status',
+    label: '启用状态',
+    type: 'select',
+    width: 120,
+    placeholder: '全部',
+    options: [
+      { label: '已启用', value: '1' },
+      { label: '已停用', value: '0' },
+    ],
+    display: (v: any) => (String(v) === '1' ? '已启用' : '已停用'),
+  },
+]
+
+/** 生效层级中文名：后端列名是 scope，不是 level */
+function scopeLabel(scope?: string) {
+  if (scope === 'GLOBAL') return '全局基准'
+  if (scope === 'GROUP') return '组织分组'
+  if (scope === 'AGENT') return '单机定制'
+  return scope || '未知'
+}
+
+function scopeTag(scope?: string) {
+  if (scope === 'GLOBAL') return 'success'
+  if (scope === 'GROUP') return 'warning'
+  return 'primary'
+}
+
+function fmtTime(val?: string) {
+  if (!val) return '-'
+  return String(val).replace('T', ' ').slice(0, 16)
+}
+
+async function loadList() {
+  listLoading.value = true
+  try {
+    // 空串一律不传：空串会被后端当作有效条件去匹配
+    const params: Record<string, any> = {}
+    for (const [k, v] of Object.entries(filters)) {
+      if (typeof v === 'string' && v.trim()) params[k] = v.trim()
+    }
+    if (params.status !== undefined) params.status = Number(params.status)
+    const res: any = await getPolicies(params)
+    policyList.value = res.data || []
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    listLoading.value = false
+  }
+}
+
+function onListReset() {
+  filters.keyword = ''
+  filters.scope = ''
+  filters.status = ''
+  loadList()
+}
+
+/** 把某条清单行载入上方表单，避免用户手抄 id */
+function loadIntoForm(row: any) {
+  currentId.value = row.id
+  currentName.value = row.name || '终端安全默认策略'
+  currentVersion.value = row.version || 0
+  applyContent(row.content)
+  ElMessage.success(`已载入「${row.name}」，修改后点右上角保存并下发`)
+}
 
 const policyState = reactive({
   ransomware: {
@@ -219,6 +382,8 @@ async function saveAllPolicies() {
     })
     ElMessage.success('策略已保存，Agent 将在下个拉取周期应用')
     await loadPolicy()
+    // 清单同步刷新：否则刚存完还显示旧版本号，看起来像"没保存成功"
+    await loadList()
   } catch {
     /* 拦截器已提示 */
   } finally {
@@ -243,6 +408,7 @@ function tagType(s: string) {
 
 onMounted(() => {
   loadPolicy()
+  loadList()
 })
 </script>
 
@@ -265,6 +431,31 @@ onMounted(() => {
 .policy-card { padding: 0; }
 .border-header { padding: 20px 32px; border-bottom: 1px solid var(--card-border); display: flex; justify-content: space-between; align-items: center; }
 .policy-body { padding: 24px 32px; }
+.policy-body.pt-0 { padding-top: 8px; }
+
+/* 策略清单的查询条：左右留白与卡片内容对齐 */
+.policy-list-filter { padding: 0 32px 4px; }
+
+.mt-10 { margin-top: 24px; }
+
+.bind-global { color: #059669; font-weight: 700; font-size: 13px; }
+.bind-target { font-family: var(--font-mono, monospace); font-size: 12.5px; color: var(--text-primary); }
+.bind-empty { color: #94A3B8; font-size: 13px; }
+
+.version-badge {
+  display: inline-block; padding: 2px 8px; background: #F1F5F9; border-radius: 6px;
+  font-size: 11px; font-weight: 800; color: #64748B; border: 1px solid #E2E8F0;
+}
+
+.state-pill {
+  display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px;
+  border-radius: 20px; font-size: 11px; font-weight: 700;
+}
+.state-pill .state-dot { width: 6px; height: 6px; border-radius: 50%; }
+.state-pill.on { background: #ECFDF5; color: #059669; }
+.state-pill.on .state-dot { background: #10B981; box-shadow: 0 0 8px #10B981; }
+.state-pill.off { background: #F1F5F9; color: #64748B; }
+.state-pill.off .state-dot { background: #94A3B8; }
 
 .text-muted-xs { font-size: 11px; color: var(--text-muted); display: block; margin-top: 2px; }
 .text-muted-sm { font-size: 13px; color: var(--text-muted); }
