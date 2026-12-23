@@ -2,6 +2,136 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.18.2（2026-12-23）威胁告警丰富查询条件
+
+原查询只能按等级 / 状态 / 终端 / 类型 / 四级单位 / 责任人过滤，现场排查最常用的
+三个维度全缺：**时间范围、关键词、IP**。只能翻页肉眼找。
+
+**新增条件**
+
+| 参数 | 语义 | 匹配方式 |
+|---|---|---|
+| `startTime` / `endTime` | 发现时间范围 | ISO-8601 绑定，起止倒挂自动交换 |
+| `keyword` | 跨 title / description / agentId / ipAddress | 模糊，OR 并集 |
+| `ipAddress` | 受影响终端 IP，支持只填网段 | 模糊（`192.168.1.`） |
+| `unit` | 跨 unit_level1..4 | 模糊，四级各试一次取并集 |
+| `threatType` | 告警类型 | 下拉选择，含全部枚举 |
+
+**顺带修掉三个问题**
+
+1. **`unit` 参数静默失效**（真实缺陷）：前端早就在传 `unit`，后端 `listAlerts`
+   从未声明该参数。Spring 直接忽略未知参数，表现为「输入单位后点查询，一条没少」——
+   筛选框看起来能用，实际完全没生效。
+2. **`size` 无上限**：原先放任客户端传 `size=100000`，等于一条一次拉全表的旁路。
+   现夹到 `[1, 200]`。
+3. **翻页重复/丢行**：`created_at` 精度到秒，同秒落库的多条告警若无稳定次序，
+   MySQL 不保证返回顺序。补 `id` 作次级排序键。
+
+另把 11 个同类型位置参数改为 `AlertQuery` 对象：全是 `String` 时
+「传错一格」编译期发现不了，只表现为筛选结果不对。
+
+**关键风险：`and(...)` 分组**
+
+新增的 `keyword` / `unit` 都是 `query.and(w -> w.like(..).or().like(..))`。
+若某处写成顶层 `or()`，生成的 SQL 变成
+
+```sql
+... AND level = ? AND title LIKE ? OR description LIKE ?
+```
+
+而 SQL 的 `AND` 优先级高于 `OR`，等价于 `(level AND title) OR description` ——
+**等级、状态、组织裁剪全部被旁路**，且不报任何错，只是返回大量不匹配的行。
+更麻烦的是：管理员走 `unrestricted()` 不裁剪，`admin` 点一遍验收 100% 看不出来
+（v2.16.1 踩过同类坑）。
+
+因此新增 `scripts/AlertQuerySqlCheck.java`，用**真实 MyBatis-Plus** 调用生产代码
+`AlertService.buildQuery()` 并打印生成的 SQL 片段逐项断言 —— 不写等价实现，
+因为等价实现只能证明「我以为 MP 会加括号」，证明不了它真的加了。
+
+**反向验证（必须做）**：故意把 `and(...)` 改成 `or()` 后，校验器报 4 项失败
+（A2 / A3 / D1 / D2），确认它不是永远通过的空壳。
+
+反向验证同时抓出校验器**自身**的缺陷：首版按「OR 的括号深度 ≥ 1」判断，而
+MP 永远把整个条件包一层 `WHERE (...)`，分组完全丢失时 OR 也落在 depth=1，
+照样 PASS。门槛已改为 **depth ≥ 2**。
+
+**验证结果**
+
+| 脚本 | 结果 | 覆盖 |
+|---|---|---|
+| `AlertQuerySqlCheck.java` | 23/23 | 真实 MP 生成 SQL、注入绑定、时间边界 |
+| `alert_query_e2e.py` | 35/35 | 真实 HTTP：绑定、分组、分页裁剪、注入防护 |
+| `alert_query_scope_e2e.py` | 20/20 | 受限账号下条件不得旁路组织裁剪 |
+| `alert_ui_filter_test.py` | 28/28 | 真实 Chrome：控件齐全、无溢出、回显与重置 |
+| `mapper_guard_test.py` | 68/68 | 既有静态守卫无回归 |
+| `datascope_test` / `datascope_sql_test` / `authz_hardening` / `header_encoding` | 全通过 | 裁剪与鉴权口径未漂移 |
+| `web_api_check.py` | 16/17 | 唯一失败是本地缺 Linux 探针包，与本次无关 |
+
+`scope_e2e` 专门断言：受限账号叠加 `keyword` / `unit` / 超宽时间范围 / 四条件叠加时
+可见量均不膨胀；按 id 直取他单位详情被拒且**不是 403**（403 可枚举）；
+并反向确认本单位详情能打开 —— 否则「一律拒绝」也能通过前一条断言，
+而那会让所有人都打不开自己的告警。
+
+附带新增 `alert_query_fixture.py`：本地库 `ip_address` / `unit_level*` 四列
+**全部为空**（271 条 0 条有值），IP 与单位筛选根本走不到，等于绕过。
+该脚本写 10 条受控样本（三组网段 × 完整四级 / 缺四级 / `-` 占位符 / 未登记），
+用完 `--cleanup` 物理删除。
+
+**前端**：筛选区 5 个控件扩到 9 个，新增「当前条件」回显胶囊。
+回显只反映**已提交**的条件而非输入框实时状态 —— 否则「改了框没点查询」
+会被误判成「筛选没生效」。UI 实测 1574px 视口下无横向溢出、查询按钮完整可见。
+表格标题与类型枚举改单行省略 + 悬浮看全文，避免中文标签折行把行高撑成三行。
+
+## v2.18.1（2026-12-23）修复脚本块告警误报并提炼可读 payload
+
+线上 11 条「可疑 PowerShell 脚本块」告警**全部是误报**，且证据完全看不懂。
+两个问题各有独立根因。
+
+**误报根因（三个叠加缺陷）**
+
+1. **子串匹配**：原判定用 `"enc" in lower_script`，命中的是正常参数名
+   `DnsSecIPSecEncryptionType`、`NameEncoding` —— 11/11 条都栽在这里。
+2. **白名单失效**：原白名单判定附带 `len(script) < 200`，而真实脚本
+   6,708~16,362 字符，白名单**从未生效过**。
+3. **只认关键词不认结构**：4104 事件里最典型的良性来源是 PowerShell 模块
+   自动生成的 cmdletization 样板（NetSecurity、DNS 客户端等），特征是
+   `$__cmdletization` / `Microsoft.PowerShell.Cmdletization.MethodParameter`，
+   单条脚本里可出现 **183 次**。这类脚本不含任何恶意意图，只是工具产物。
+
+**新增 `agent/detector/ps_analyzer.py` 作为唯一判定入口**
+
+- `is_generated_boilerplate()`：按结构特征识别模块生成的样板，**不是按长度**
+- `detect_benign_family()`：识别 DNS / 防火墙 / GPO / WMI 等只读配置族
+- `match_malicious()`：11 类真实恶意模式（下载后执行、Base64 混淆、
+  `-EncodedCommand`、隐藏窗口、绕过策略、内存注入、凭据窃取、持久化、反弹连接）
+- `decode_encoded_command()`：`-enc` 走 UTF-16LE base64 解码后再判定，
+  避免「编码后看不出意图」漏判
+- `summarize()`：提炼 cmdlets / 参数 / 路径 / URL / 风险点 / 一句话结论
+
+**「看不懂」的两个物理原因**
+
+- 原 `cmd` 字段只取 `details[:1000]`，而真实脚本 6.7k~16.4k 字符，
+  恰好只截到无信息量的样板头部
+- 原 `details` 含 **204 个字面量 `\n`、0 个真实换行**，前端渲染成一整行
+
+现改为 `compact_evidence()` 按信息量挑行（业务动作 cmdlet 权重高于查询类与
+模块声明类），并额外回填 `ScriptBlockId` / `Path` / `MessageNumber` ——
+即「谁在执行、脚本来自哪个文件」。
+
+**验证**
+
+- 线上 11 条真实告警：**11/11 判定良性并过滤**（原来 11/11 误报）
+- 4~5 个恶意样本全部上报：IEX 下载 → CRITICAL、隐藏窗口+绕过 → CRITICAL、
+  计划任务持久化 → HIGH、反弹连接 → HIGH
+- `-EncodedCommand` 解码后可正确识别内层意图
+- 新 evidence 首行直接暴露 `Export-ModuleMember -Function 'Set-DnsClientNrptRule'`，
+  一眼可辨是模块样板而不是攻击载荷
+
+**关于「同一条告警为什么反复出现」的结论**：11 条不是重复上报，而是
+**11 次真实独立事件** —— 脚本 SHA1 指纹全不同，时间跨 12-13 00:12 至
+12-23 11:12，间隔 1.2~103.8 小时，`event_id` 全为 4104。终端上确实反复在跑
+DNS 客户端相关配置（组策略或管理工具周期性下发），每次都是一段新的样板脚本。
+
 ## v2.18.0（2026-12-23）修复主网卡识别：探针上报 APIPA / 虚拟网卡地址
 
 现场问题：`AGENT-FEFAE74DE21A406B` 的 `ipAddress` 上报成 `169.254.131.237`（APIPA 段）。
