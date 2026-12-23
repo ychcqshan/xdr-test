@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 
 from agent.core.config import get_base_path
 from agent.core.procutil import run_text
+from agent.detector.ps_analyzer import analyze as analyze_ps
 
 logger = logging.getLogger('xdr-agent')
 
@@ -118,37 +119,71 @@ class EventDetector(threading.Thread):
                 # 提取明文脚本 (4104 的明文通常在 EventData 的 ScriptBlockText)
                 event_data = event.find('ns:EventData', ns)
                 script_block = ""
+                # 4104 除了脚本正文，还带这些"谁在执行"的线索，一并取出来
+                extra = {}
                 if event_data is not None:
                     for data in event_data.findall('ns:Data', ns):
-                        if data.attrib.get('Name') == 'ScriptBlockText':
+                        name = data.attrib.get('Name')
+                        if name == 'ScriptBlockText' and data.text:
                             script_block = data.text
-                            break
-                            
+                        elif name in ('ScriptBlockId', 'Path', 'MessageNumber',
+                                      'MessageTotal', 'UserID') and data.text:
+                            extra[name] = data.text
+
                 if not script_block or not script_block.strip():
                     continue
-                    
-                # 触发告警 / 行为数据上报 Queue A
-                # 针对高危指令做初步匹配，如果是常规业务直接上报 INFO 级别日志
+
+                # ---- 意图提炼 + 误报判定 ----
+                # 线上 11 条「可疑 PowerShell 脚本块」全部是 NetSecurity 模块自动生成的
+                # 参数装配样板，命中原因只是脚本里出现 DnsSecIPSec**Enc**ryptionType
+                # 这类参数名，被 "enc" 子串匹配当成了编码命令。这里改为语义判定。
+                try:
+                    intel = analyze_ps(script_block)
+                except Exception as e:
+                    logger.warning(f"PowerShell 脚本分析失败，按原逻辑上报: {e}")
+                    intel = {'benign': False, 'risky': [], 'one_liner': '',
+                             'evidence': (script_block or '')[:600],
+                             'cmdlets': [], 'decoded': None,
+                             'generated': False, 'family': None}
+
+                # 良性判定：模块自动生成的样板 + 无高危特征 → 不上报告警，
+                # 只记 debug。这类事件每天会产生几十条，报上去只会让运维对告警疲劳。
+                if intel.get('benign'):
+                    logger.debug(
+                        "忽略自动生成/只读类 PowerShell 脚本块（%s）: %s",
+                        intel.get('family') or '无恶意特征',
+                        (intel.get('one_liner') or '')[:80])
+                    continue
+
+                risky = intel.get('risky') or []
                 alert = {
                     "type": "POWERSHELL_SCRIPT_BLOCK",
                     "event_id": 4104,
                     "module": "PowerShell",
-                    "cmd": script_block[:1000],  # 取前1000防爆
+                    # cmd 字段给一段"有信息量"的证据，而不是无脑截前 1000 字符。
+                    # 原实现取 script_block[:1000]，而真实脚本 6.7k~16.4k 字符，
+                    # 且 90% 是重复的参数装配，运维看到的就是一堆看不懂的样板。
+                    "cmd": intel.get('evidence') or script_block[:1000],
                     "details": script_block,
+                    "summary": intel.get('one_liner') or '',
+                    "cmdlets": intel.get('cmdlets') or [],
+                    "riskyHits": risky,
+                    "decodedCommand": intel.get('decoded'),
+                    "generated": bool(intel.get('generated')),
+                    "scriptBlockId": extra.get('ScriptBlockId'),
+                    "scriptPath": extra.get('Path'),
+                    # 4104 的 MessageNumber/Total 能看出这条是脚本的第几段，
+                    # 便于把被 PowerShell 拆分的长脚本重新拼起来看
+                    "messageNumber": extra.get('MessageNumber'),
+                    "messageTotal": extra.get('MessageTotal'),
                     "timestamp": sys_time_str,
                     "action": "DETECTED",
-                    "severity": "LOW"
+                    # 只有命中真实高危特征才给 HIGH/CRITICAL；否则降为 LOW，
+                    # 避免"每条都是 HIGH"导致分级失效
+                    "severity": ("CRITICAL" if len(risky) >= 2 else "HIGH") if risky else "LOW",
+                    "message": ("Suspicious PowerShell ScriptBlock Detected"
+                                if risky else "PowerShell ScriptBlock Recorded"),
                 }
-
-                # 简单过滤常见合法噪音 (如系统内部模块加载)
-                lower_script = script_block.lower()
-                whitelist = ["get-wmiobject", "get-process", "prompt", "microsoft.powershell"]
-                if any(w in lower_script for w in whitelist) and len(lower_script) < 200:
-                    continue
-
-                if "iex" in lower_script or "downloadstring" in lower_script or "bypass" in lower_script or "enc" in lower_script:
-                    alert["severity"] = "HIGH"
-                    alert["message"] = "Suspicious PowerShell ScriptBlock Detected"
 
                 if self.callback:
                     # 复用 main 中的 report_alert 上报
