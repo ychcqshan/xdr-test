@@ -2,6 +2,114 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.19.1（2026-12-24）修终端登记信息 403 + 探针 4xx 谎报成功
+
+一台 Linux 终端（`AGENT-288BD070D9120C97`）接入后发现：终端在页面上显示在线、
+策略能下发、事件能上报，但**登记信息（单位/责任人）永远是空的**。
+顺着查下去发现是两个独立缺陷，而且第二个让第一个更难被发现。
+
+### 一、网关：二态异或判定无法表达"两类令牌都允许"（线上已修）
+
+`JwtAuthFilter` 的判定是：
+
+```java
+boolean agentToken = TOKEN_TYPE_AGENT.equals(tokenType);
+boolean agentOnlyPath = isAgentOnlyPath(method, path);
+if (agentToken != agentOnlyPath) {
+    return forbidden(exchange);      // 403
+}
+```
+
+这是**异或**：每条路径只能属于"仅探针"或"仅用户"，没有第三态。
+而 `/api/v1/assets/{agentId}/asset-user` 恰恰需要两边都能访问
+（探针开机上报登记信息 + 运维在页面补填）。二选一都是坏的：
+
+| 放法 | 探针（Agent 令牌） | 管理员（用户令牌） |
+|---|---|---|
+| 放进 agentOnly | 放行 | **403** |
+| 不放进 agentOnly | **403（线上实际）** | 放行 |
+
+`agentIdMatchesPath` 里早就写了 asset-user 的归属校验分支，说明原意是要放行的，
+但那行代码因为探针根本进不来而成了死代码。
+
+改为三态判定，抽出 `pathAllows(agentToken, method, path)` 作为唯一口径：
+
+```java
+boolean pathAllows(boolean agentToken, HttpMethod method, String path) {
+    boolean agentOnlyPath = isAgentOnlyPath(method, path);
+    if (agentToken) {
+        return agentOnlyPath || isSharedPath(method, path);   // shared 也可
+    }
+    return !agentOnlyPath;
+}
+```
+
+新增 `isSharedPath`，目前只含 `POST /api/v1/assets/*/asset-user`。
+探针走 shared 路径时**仍要过 `agentIdMatchesPath`**，只能写自己，没放松边界。
+
+### 二、校验器只断言了一半，所以缺陷一直没被拦住
+
+`scripts/GatewayAuthzCheck.java` 原来只有这一条相关断言：
+
+```java
+check("asset-user 不在 agentOnly 列表（用户令牌可写）", !agentOnly, ...);
+```
+
+而旧判定下"不在 agentOnly"**恰好等于**"Agent 令牌必被 403"——断言方向与真实需求
+相反，测试却一直是绿的。这不是"漏测"，是"测错了方向"。
+
+改为直接反射调真实的 `pathAllows`，把「令牌类型 × 路径」完整矩阵钉住，
+并新增 `scripts/GatewayAuthzDiff.java` 做新旧对照实验，用真实类分别按两套公式求值：
+
+```
+Agent POST /assets/xxx/asset-user   旧:拒绝  新:放行   <== 旧实现错误
+User  POST /assets/xxx/asset-user   旧:放行  新:放行
+其余 10 格                           新旧完全一致（无回归）
+```
+
+### 三、探针：4xx 被当作成功，失败后再不重试（Go 3.2.0 → 3.2.2）
+
+`comm.go` 的 `postWithRetry` 里：
+
+```go
+if status >= 400 && status < 500 && status != 408 && status != 429 {
+    c.logger.Printf("发送被拒绝 %s: HTTP %d", endpoint, status)
+    return nil        // ← 把"失败"返回成了"成功"
+}
+```
+
+"4xx 不重试"是对的（坏数据不该反复重放），但 `return nil` 让调用方以为成功。
+后果连锁：
+
+- `maybeReportUserInfo` 把 `userInfoSent` 置 `true` → **403 之后再没重试过**，
+  登记信息永久丢失，而日志写着"终端登记信息已上报"；
+- `SendHeartbeat` 把 403 当心跳成功 → 终端"看起来在线"，服务端没有记录。
+
+修法是把"不重试"和"算成功"分开表达：**不重试，但如实返回错误**。
+`SendEvent` 用 `_ =` 丢掉返回值，行为不变（4xx 仍静默丢弃不入队）。
+
+同时修 `runHeartbeat` 里 `markSuccess("HEARTBEAT")` 写在 `if` 外面、
+心跳失败也标记成功的问题——谎报成功比明确失败更难排查。
+
+新增 `comm_4xx_test.go`（403/400/404 三态 × 不重试/不入队/必报错三层），
+并做对照实验：旧代码上该测试确实失败，报"4xx 不能返回 nil"。
+
+### 四、验证
+
+| 项 | 结果 |
+|---|---|
+| `GatewayAuthzCheck` | 22 项全通过 |
+| 新旧实现对照（11 格矩阵） | 仅 1 格变化，正是 403 那格 |
+| Go 测试套件（容器内 Linux） | 32 项通过 / 0 失败 |
+| 探针持自身令牌打 asset-user | HTTP 200（修复前 403） |
+| 落库结果 | `央企集团 / 数科公司2 / 网安部 / zw2`，hex 校验中文正确 |
+| 探针自身上报 | `18:45:17 终端登记信息已上报`，无 403，`updated_at` 吻合 |
+| 终端状态 | `ONLINE`，版本 3.2.2，心跳 18:45:17 |
+| 网关启动 ERROR | 0 |
+
+回退点：网关 `api-gateway-1.0.0-SNAPSHOT.jar.bak-v2171`，
+客户端 `/opt/xdr-agent/xdr-agent.bak-3.2.0`。
+
 ## v2.19.0（2026-12-24）统一列表查询区 + 告警导出/批量处置/事件归并
 
 六个列表页的查询区此前各写一套：资产页 4 个条件、基线页 2 个、策略与用户页基本没有、

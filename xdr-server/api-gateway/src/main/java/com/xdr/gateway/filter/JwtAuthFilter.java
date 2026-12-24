@@ -117,8 +117,7 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
                         }
 
                         boolean agentToken = TOKEN_TYPE_AGENT.equals(tokenType);
-                        boolean agentOnlyPath = isAgentOnlyPath(method, path);
-                        if (agentToken != agentOnlyPath) {
+                        if (!pathAllows(agentToken, method, path)) {
                             return forbidden(exchange);
                         }
 
@@ -183,6 +182,36 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
         return claims.get("role", String.class) != null ? TOKEN_TYPE_USER : null;
     }
 
+    /**
+     * 某类令牌能否访问某条路径 —— 网关授权判定的唯一口径。
+     *
+     * <p>路径分三类，<b>不能</b>用"是否 agentOnly"这单个布尔量做异或：
+     * <ul>
+     *   <li>agent-only：只允许探针（心跳、事件、策略拉取、升级包下载……）</li>
+     *   <li>shared：探针与用户都可（终端登记信息）</li>
+     *   <li>user-only：其余全部业务接口</li>
+     * </ul>
+     *
+     * <p>历史缺陷：这里曾是 {@code if (agentToken != agentOnlyPath) forbidden}。
+     * shared 路径既不在 agentOnly 里、又需要探针能访问，二态异或表达不出来，
+     * 于是探针持 Agent 令牌上报登记信息时 {@code true != false} 恒 403，
+     * 而当年的校验器只断言了"asset-user 不在 agentOnly"这一半，所以一直是绿的。
+     *
+     * <p>包级可见（非 private）是为了让 {@code scripts/GatewayAuthzCheck.java}
+     * 能用反射直接调这一份真实判定，而不是在测试里复制规则——复制品只能证明
+     * "我以为的规则"，改真类忘改副本时测试照样全绿，比没有测试更危险。
+     *
+     * <p>本方法只管"令牌类型 × 路径"的粗粒度矩阵；
+     * 探针的 agentId 归属校验（只能写自己）在调用方，见 {@link #agentIdMatchesPath}。
+     */
+    boolean pathAllows(boolean agentToken, HttpMethod method, String path) {
+        boolean agentOnlyPath = isAgentOnlyPath(method, path);
+        if (agentToken) {
+            return agentOnlyPath || isSharedPath(method, path);
+        }
+        return !agentOnlyPath;
+    }
+
     private boolean isAgentOnlyPath(HttpMethod method, String path) {
         if (method == null) {
             return false;
@@ -192,8 +221,10 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
             // /api/v1/assets/{agentId}/asset-user 有两个合法调用方：
             //   - 探针自己上报登记信息（Agent 令牌）
             //   - 运维在网页上事后补填/修正（用户令牌）
-            // 因此不能放进 agentOnly 列表（否则管理员从页面保存会被 403），
-            // 只能靠下面的 agentIdMatchesPath 保证探针只能写自己。
+            // 它属于 shared，见 isSharedPath；不放进 agentOnly（否则管理员保存被 403），
+            // 也不能只靠"不在 agentOnly 里"就想当然地认为探针能写——
+            // 那只在二态异或时成立，现已改为三态判定。
+            // 探针只能写自己，由下面的 agentIdMatchesPath 兜住。
             return antPathMatcher.match("/api/v1/heartbeat", path)
                     || antPathMatcher.match("/api/v1/events", path)
                     || antPathMatcher.match("/api/v1/baselines/snapshot/*/*", path)
@@ -213,6 +244,25 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
             return antPathMatcher.match("/api/v1/policies/commands/*/status", path);
         }
         return false;
+    }
+
+    /**
+     * 探针与用户两类令牌都允许访问的路径。
+     *
+     * <p>目前只有终端登记信息一处：探针开机上报一次，运维也可能在页面上补填/修正。
+     * 这类路径<b>不能</b>放进 isAgentOnlyPath（否则用户令牌被 403），
+     * 也<b>不能</b>只靠"不在 agentOnly 里"就认为探针能通过——
+     * 那在前面的异或判定下恰好相反。故单列一类。
+     *
+     * <p>注意：探针走 shared 路径时仍会经过 agentIdMatchesPath 归属校验，
+     * 这条约束写在调用方（filter 主流程），不在这里，别把两者合并。
+     */
+    private boolean isSharedPath(HttpMethod method, String path) {
+        if (method == null) {
+            return false;
+        }
+        return "POST".equals(method.name())
+                && antPathMatcher.match("/api/v1/assets/*/asset-user", path);
     }
 
     /**

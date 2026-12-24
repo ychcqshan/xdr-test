@@ -439,10 +439,18 @@ func (a *Agent) runHeartbeat(ctx context.Context) {
 		return
 	}
 	a.maybeReportUserInfo(ctx)
-	if a.comm.SendHeartbeat(ctx, extra) && a.upgrade != nil {
-		a.upgrade.ConfirmAfterHeartbeat(ctx)
+	// markSuccess 必须放在 if 里面。原先它写在 if 外面无条件执行，
+	// 意味着心跳被 403/500 拒了也照样标记"心跳成功"，
+	// collectorStatus 一路绿、终端显示在线，而服务端根本没有这台机器的记录
+	// —— 谎报成功比明确失败更难排查。
+	if a.comm.SendHeartbeat(ctx, extra) {
+		a.markSuccess("HEARTBEAT")
+		if a.upgrade != nil {
+			a.upgrade.ConfirmAfterHeartbeat(ctx)
+		}
+	} else {
+		a.markError("HEARTBEAT", fmt.Errorf("心跳上报失败"))
 	}
-	a.markSuccess("HEARTBEAT")
 }
 
 // runUpgrade 轮询待办升级任务：下载 → SHA-256 校验 → --version 预检 → 原子替换并 exec 重启

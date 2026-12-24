@@ -264,8 +264,17 @@ func (c *Comm) postWithRetry(ctx context.Context, endpoint string, payload []byt
 		status, data, err := c.request(ctx, http.MethodPost, endpoint, nil, payload)
 		if err == nil {
 			if status >= 400 && status < 500 && status != 408 && status != 429 {
-				c.logger.Printf("发送被拒绝 %s: HTTP %d", endpoint, status)
-				return nil
+				// 不重试是对的：4xx 是请求本身的问题（令牌被拒、参数非法），
+				// 原样重发只会得到同样的结果，还会把坏数据刷进服务端日志。
+				//
+				// 但**必须返回错误**，不能 return nil。这里曾经 return nil，
+				// 含义变成"发送成功"，于是：
+				//   - maybeReportUserInfo 把 userInfoSent 置 true，403 之后再没重试过，
+				//     终端登记信息永久丢失（线上就是这么坏了几天的，日志还写着"已上报"）；
+				//   - SendHeartbeat 把 403 当心跳成功，终端"看起来在线"但服务端没记录。
+				// 4xx 造成的后果是不重试，而不是成功——两者必须分开表达。
+				c.logger.Printf("发送被拒绝 %s: HTTP %d（请求被拒，不重试）", endpoint, status)
+				return fmt.Errorf("HTTP %d: %s", status, truncate(string(data), 200))
 			}
 			if status < 400 {
 				return nil
