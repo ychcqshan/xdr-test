@@ -99,6 +99,26 @@ public class HostAssetRecordController {
     }
 
     /**
+     * 内部接口：按 IP 片段反查终端 agentId（供 threat-service 的 IP 筛选使用）。
+     *
+     * <h3>为什么需要这个接口</h3>
+     * 与 {@code /agents/by-unit} 完全同源的问题：告警表的 ip_address 只在
+     * **告警入库那一刻**由 applyOwner 写入，存量告警这一列全是 NULL。
+     * 而列表展示时 backfillOwners 会把资产库的 IP 补进内存对象，
+     * 于是界面上每行都显示 IP、按 IP 一筛却是 0 条 ——
+     * 展示口径与筛选口径不一致，用户会直接判定筛选是假的。
+     *
+     * <p>单位字段当初就是用「反查 agentId + agent_id IN (...)」修的，IP 漏了。
+     * 这里补齐，让两条筛选走同一套机制。
+     *
+     * @param ip IP 或网段片段（如 {@code 192.168.1.}），模糊匹配
+     */
+    @GetMapping("/agents/by-ip")
+    public ApiResponse<java.util.List<String>> agentsByIp(@RequestParam String ip) {
+        return ApiResponse.ok(assetService.findAgentIdsByIp(ip));
+    }
+
+    /**
      * 内部接口：批量取多台终端的归属（IP / 四级单位 / 责任人）。
      *
      * <h3>为什么需要批量版</h3>

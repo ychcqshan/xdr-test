@@ -74,6 +74,9 @@ public class AlertService {
      */
     private final Map<String, java.util.List<String>> unitAgentsCache = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Long> unitAgentsCacheAt = new java.util.concurrent.ConcurrentHashMap<>();
+    // IP 筛选的反查缓存，与单位同构（同 TTL、同规模上限、同清空策略）
+    private final Map<String, java.util.List<String>> ipAgentsCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Long> ipAgentsCacheAt = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long UNIT_AGENTS_TTL_MS = 60 * 1000L;
 
     /** 单次筛选取回的单位终端数上限。超过则只按 alert 表自有列筛，避免拼出超长 IN 列表 */
@@ -103,6 +106,61 @@ public class AlertService {
         java.util.List<String> ids = resolveAgentsByUnit(q.getUnit().trim());
         // 复用 ownerCache 的规模上限思路：集合过大时拼出的 IN 列表会让 SQL 变得不可控
         return ids.size() > UNIT_AGENTS_MAX ? java.util.Collections.emptyList() : ids;
+    }
+
+    /**
+     * 按 IP 片段取该 IP 上的终端 agentId 集合（带 60 秒缓存）。
+     *
+     * <p>与 {@link #resolveAgentsByUnit} 同构、同用途、同降级方向：
+     * 查不到就返回空列表，调用方退化成"只按 alert 表自有列筛"。
+     * 绝不能因为资产服务挂了就"筛出全部"——那是更危险的降级方向。
+     */
+    @SuppressWarnings("unchecked")
+    private java.util.List<String> resolveAgentsByIp(String ip) {
+        long now = System.currentTimeMillis();
+        Long at = ipAgentsCacheAt.get(ip);
+        java.util.List<String> cached = ipAgentsCache.get(ip);
+        if (cached != null && at != null && now - at < UNIT_AGENTS_TTL_MS) {
+            return cached;
+        }
+
+        java.util.List<String> ids = java.util.Collections.emptyList();
+        try {
+            // 必须传 URI 对象而非 String：getForObject(String,...) 会把已编码的
+            // %E4%BA%BA 再编一次成 %25E4...，服务端解出来是字面量，永远命中不了。
+            // 这个缺陷不报错不抛异常，只表现为"有条件、筛出 0 条"。
+            java.net.URI uri = java.net.URI.create(assetServiceUrl
+                    + "/api/v1/assets/internal/agents/by-ip?ip="
+                    + java.net.URLEncoder.encode(ip, java.nio.charset.StandardCharsets.UTF_8));
+            Map<String, Object> resp = restTemplate.getForObject(uri, Map.class);
+            if (resp != null && Integer.valueOf(200).equals(asInt(resp.get("code")))
+                    && resp.get("data") instanceof java.util.List<?> list) {
+                java.util.List<String> out = new java.util.ArrayList<>(list.size());
+                for (Object o : list) {
+                    if (o != null) {
+                        out.add(String.valueOf(o));
+                    }
+                }
+                ids = out;
+            }
+        } catch (Exception e) {
+            log.warn("按 IP 查询终端失败 ip={}: {}", ip, e.toString());
+            return java.util.Collections.emptyList();
+        }
+
+        if (ids.size() > UNIT_AGENTS_MAX) {
+            log.warn("IP {} 命中终端 {} 台，超过 {} 上限，本次退化为仅按告警自有列筛选",
+                    ip, ids.size(), UNIT_AGENTS_MAX);
+            ids = java.util.Collections.emptyList();
+        }
+
+        ipAgentsCache.put(ip, ids);
+        ipAgentsCacheAt.put(ip, now);
+        if (ipAgentsCache.size() > 2000) {
+            ipAgentsCache.clear();
+            ipAgentsCacheAt.clear();
+        }
+        return ids;
     }
 
     /**
@@ -790,8 +848,24 @@ public class AlertService {
         //
         // IP 用 LIKE 而非 eq：运维常只记得网段（192.168.1.），
         // 强行要求完整 IP 会让这个筛选框形同虚设。
-        if (StringUtils.hasText(q.getIpAddress()))
-            query.like("ip_address", q.getIpAddress().trim());
+        // IP 模糊。
+        //
+        // 与下面的单位条件同源问题，必须同样处理：alert 表的 ip_address 只在告警
+        // 入库那一刻由 applyOwner 写入，存量告警这一列是 NULL。而列表展示时
+        // backfillOwners 会把资产库的 IP 补进内存对象 —— 于是界面上每行都有 IP、
+        // 按 IP 一筛却是 0 条。只靠 like 是筛不出来的，必须把"该 IP 对应的终端"
+        // 一并纳入：① 表内自有列能命中（新告警）；② agent_id 属于该 IP 的终端
+        // （存量告警）。两者取并集，同样要包一层 and(...) 防止 or 旁路其他条件。
+        if (StringUtils.hasText(q.getIpAddress())) {
+            String ipKw = q.getIpAddress().trim();
+            java.util.List<String> ipAgents = resolveAgentsByIp(ipKw);
+            query.and(w -> {
+                w.like("ip_address", ipKw);
+                if (!ipAgents.isEmpty()) {
+                    w.or().in("agent_id", ipAgents);
+                }
+            });
+        }
 
         // 关键词跨"标题 / 描述 / 终端标识 / IP"取并集。
         // 必须包一层 and(...)，否则 or 会把前面的 level、status 等条件一并旁路，

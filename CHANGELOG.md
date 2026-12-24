@@ -2,6 +2,66 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## v2.19.2（2026-12-24）修告警 IP 筛选恒为 0
+
+本地自测 v2.19.0 时，#3 那组 IP 断言有一条失败：`ipAddress=127.0.0.1 能查到 → total=0`。
+查下去不是测试写错，而是**展示口径与筛选口径又一次分叉**——单位字段上一轮修好了，
+IP 被漏掉。
+
+### 根因
+
+- **展示**：`backfillOwners` 在列表返回时从资产库把 `ipAddress` 补进内存对象，
+  所以界面上每行都显示 IP（形如 `172.31.208.1`）。
+- **筛选**：`query.like("ip_address", ...)` 查的是 `alert` 表自己那一列，
+  而该列只在告警**入库那一刻**由 `applyOwner` 写入。存量 271 条全是 NULL：
+
+```sql
+SELECT ip_address, COUNT(*) FROM xdr_threat.alert GROUP BY ip_address;
+-- NULL    271
+```
+
+于是界面上看得到 IP、按 IP 一筛 0 条。与 v2.16.0 那个「单位筛选」缺陷完全同源，
+当时用「反查 agentId 集合 + `agent_id IN (...)`」修过单位，IP 沿用了 `like` 没跟上。
+
+### 修法（与单位同一套机制，不另起炉灶）
+
+| 层 | 改动 |
+|---|---|
+| asset-service | 新增 `GET /api/v1/assets/internal/agents/by-ip?ip=` → `findAgentIdsByIp` |
+| threat-service | 新增 `resolveAgentsByIp`（带 60 秒缓存，与单位缓存同 TTL/同上限/同清空策略） |
+| 查询条件 | `like(ip_address)` **OR** `agent_id IN (该 IP 上的终端)`，包一层 `and(...)` 防 or 旁路其他条件 |
+
+降级方向与单位一致：资产服务不可用时返回空列表，退化为「只按 alert 自有列筛」，
+**绝不退化成筛出全部**（那是更危险的降级方向）。
+
+### 顺带修掉一个空壳测试
+
+`scripts/usb_server_filter_test.py` 的「落库结果」段只 `print` 一行标题就 `return 0`
+——名为测试、实为空壳，服务端过滤生效与否都会"跑完不报错"。补上三条断言
+（条数恰好相等 / 应保留的都在库 / 应丢弃的都不在库），并改为**直接查库**
+而非查接口（用接口验接口等于自己证明自己）。
+
+补断言后又暴露一个比对陷阱：Windows 设备路径用反斜杠，`mysql -N` 输出会把
+反斜杠转义成两个，直接 `==` 会把"在库"误判成"不在库"（曾报 3 条假失败），
+须规范化后再比。
+
+同时修 `usb_server_filter_test.py` 的接口路径：`/api/v1/assets/sync` 少了
+`/internal` 段，一直返回 500。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| `alert_query_e2e.py`（真实 HTTP） | **35 项通过 / 0 失败**（修复前 34 通过 1 失败） |
+| `alert_ip_filter_e2e.py`（新增） | 13 项通过 / 0 失败 |
+| `alert_ip_ui_check.py`（新增，真实 Chrome） | 6 项通过 / 0 失败 |
+| `filterbar_ui_check.py`（6 个列表页） | 全部通过 |
+| `GatewayAuthzCheck` | 22 项通过 |
+| `usb_server_filter_test.py`（补断言后） | 落库 3 条，应保留全在、应丢弃全不在 |
+
+界面实测：筛选前「共 271 条」→ 按 IP `172.31.208.1` 筛选后「共 268 条」，
+且结果每行 IP 都真含该值。修复前该条件恒为 0 条。
+
 ## v2.19.1（2026-12-24）修终端登记信息 403 + 探针 4xx 谎报成功
 
 一台 Linux 终端（`AGENT-288BD070D9120C97`）接入后发现：终端在页面上显示在线、

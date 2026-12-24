@@ -58,6 +58,42 @@ public class AssetService {
     }
 
     /**
+     * 按 IP 片段反查终端 agentId（供 threat-service 的 IP 筛选使用）。
+     *
+     * <h3>为什么与 findAgentIdsByUnit 同源</h3>
+     * 完全相同的坑：告警表的 ip_address 只在告警入库那一刻由 applyOwner 写入，
+     * 存量告警这一列全是 NULL。而列表展示时 backfillOwners 会从资产库把 IP 补上，
+     * 于是界面上每行都有 IP、按 IP 一筛却是 0 条 —— 展示口径与筛选口径不一致，
+     * 用户会直接判定筛选是假的。
+     *
+     * <p>单位字段已经用「反查 agentId 集合 + agent_id IN (...)」修过，IP 当时漏了。
+     * 这里补齐，两条条件走同一套机制，避免以后再分叉。
+     *
+     * <h3>为什么用 LIKE</h3>
+     * 与 AlertQuery.ipAddress 的注释一致：运维常只记得网段（192.168.1.），
+     * 要求输入完整 IP 会让筛选框形同虚设。
+     *
+     * @param ip IP 或网段片段；空白返回空列表
+     * @return agentId 列表；无命中返回空列表（不返回 null）
+     */
+    public java.util.List<String> findAgentIdsByIp(String ip) {
+        if (!StringUtils.hasText(ip)) {
+            return java.util.Collections.emptyList();
+        }
+        String kw = ip.trim();
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+        assetMapper.selectList(new LambdaQueryWrapper<Asset>()
+                        .select(Asset::getAgentId)
+                        .like(Asset::getIpAddress, kw))
+                .forEach(a -> {
+                    if (StringUtils.hasText(a.getAgentId())) {
+                        ids.add(a.getAgentId());
+                    }
+                });
+        return new java.util.ArrayList<>(ids);
+    }
+
+    /**
      * 按单位关键词反查终端 agentId（供 threat-service 的单位筛选使用）。
      *
      * <h3>为什么要从归属反查、而不是让调用方比对告警上的单位列</h3>

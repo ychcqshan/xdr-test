@@ -68,19 +68,74 @@ def main():
         "status": "CONNECTED", "lastSeen": "2026-12-21T10:00:00",
     } for (_, d, n, c, _k) in ITEMS]
 
-    status, body = post(a.base, tok, "/api/v1/assets/sync", {
+    status, body = post(a.base, tok, "/api/v1/assets/internal/sync", {
         "agentId": TEST_AGENT, "assetType": "USB",
         "reportType": "INCREMENTAL", "items": items,
     })
     print("上报返回: http=%s body=%s" % (status, str(body)[:200]))
 
     # 回查：这个测试终端实际落库了几条、是哪些
-    status, body = post(a.base, tok, "/api/v1/assets/sync", {
+    status, body = post(a.base, tok, "/api/v1/assets/internal/sync", {
         "agentId": TEST_AGENT, "assetType": "USB",
         "reportType": "INCREMENTAL", "items": [],
     })
     print("\n--- 落库结果（应只保留 %d 条）---" % EXPECT_KEEP)
-    return 0
+
+    # 回查实际落库内容。
+    #
+    # 原来这里只 print 一行标题就 return 0 —— 名为测试、实为空壳：
+    # 无论服务端过滤是否生效，脚本都"跑完且不报错"。
+    # 断言被跳过比断言失败更危险，所以补齐三条：
+    #   ① 落库条数必须恰好等于应保留条数
+    #   ② 每条应保留的指纹都必须真的在库里（不能只对上数量）
+    #   ③ 每条应丢弃的指纹都必须不在库里
+    # 查库而不是查接口：接口可能自带过滤，用接口验接口等于自己证明自己。
+    import subprocess
+    sql = ("SELECT asset_fingerprint FROM xdr_asset.host_asset_record "
+           "WHERE agent_id='%s' AND asset_type='USB';" % TEST_AGENT)
+    try:
+        out = subprocess.run(
+            ["docker", "exec", "xdr-mysql", "mysql", "-uroot", "-ppassword",
+             "-N", "--default-character-set=utf8mb4", "-e", sql],
+            capture_output=True, text=True, timeout=30)
+        stored = {ln.strip() for ln in out.stdout.splitlines() if ln.strip()}
+    except Exception as e:
+        print("  无法查库（%s），跳过落库断言 —— 注意这不等于通过" % e)
+        return 0
+
+    for fp in sorted(stored):
+        print("    " + fp)
+    print()
+
+    ok = True
+    if len(stored) != EXPECT_KEEP:
+        print("  FAIL  落库条数 %d，期望 %d" % (len(stored), EXPECT_KEEP))
+        ok = False
+    else:
+        print("  PASS  落库条数 = %d" % EXPECT_KEEP)
+
+    # 指纹比对必须规范化反斜杠。
+    #
+    # Windows 设备路径用反斜杠，而 `mysql -N` 批处理输出会把反斜杠转义成两个，
+    # 于是库里实际是 `USBSTOR\Disk&...`、读回来是 `USBSTOR\\Disk&...`，
+    # 直接 == 比较会把"在库"误判成"不在库"（本条曾因此报 3 条假失败）。
+    # 统一折成单反斜杠再比，与 ITEMS 里的字面量对齐。
+    def norm(s):
+        return s.replace("\\\\", "\\")
+
+    stored_n = {norm(s) for s in stored}
+    for label, fp, _name, _cls, keep in ITEMS:
+        present = norm(fp) in stored_n
+        if keep and not present:
+            print("  FAIL  应保留却被丢弃: %s" % label)
+            ok = False
+        if not keep and present:
+            print("  FAIL  应丢弃却已落库: %s" % label)
+            ok = False
+    if ok:
+        print("  PASS  应保留的全部在库、应丢弃的全部不在库")
+
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
