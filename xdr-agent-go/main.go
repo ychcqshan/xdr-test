@@ -42,16 +42,21 @@ type Agent struct {
 
 var severityOrder = map[string]int{"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 
-func setupLogger(cfg Config) (*log.Logger, *os.File) {
-	var writers []io.Writer
-	writers = append(writers, os.Stdout)
-	logDir := filepath.Join(cfg.BaseDir, "logs")
-	if err := os.MkdirAll(logDir, 0755); err == nil {
-		f, err := os.OpenFile(filepath.Join(logDir, "agent.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
-		if err == nil {
-			writers = append(writers, f)
-			return log.New(io.MultiWriter(writers...), "", log.LstdFlags), f
-		}
+// setupLogger 同时写 stdout 与 logs/agent.log。
+//
+// 返回的 io.Closer 是日志文件的关闭句柄：轮转后每份备份都曾是当前文件，
+// 不关会泄漏 fd。调用方必须 defer 关闭（旧实现在此返回 *os.File）。
+//
+// 日志文件打不开不算致命：退化为只写 stdout，探针仍需启动——
+// 否则磁盘满/权限错会让终端彻底离线，比丢日志严重得多。
+func setupLogger(cfg Config) (*log.Logger, io.Closer) {
+	writers := []io.Writer{os.Stdout}
+	logPath := filepath.Join(cfg.BaseDir, "logs", "agent.log")
+	if w, err := newRotatingWriter(logPath, int64(cfg.LogMaxBytes), cfg.LogBackupCount); err == nil {
+		writers = append(writers, w)
+		return log.New(io.MultiWriter(writers...), "", log.LstdFlags), w
+	} else {
+		fmt.Fprintf(os.Stderr, "日志文件不可写，仅输出到 stdout: %v\n", err)
 	}
 	return log.New(io.MultiWriter(writers...), "", log.LstdFlags), nil
 }

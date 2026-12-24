@@ -39,6 +39,13 @@ upgrade:
   enabled: true
   interval: 60
 
+logging:
+  # 日志轮转：单文件上限与保留的备份个数（agent.log.1 ~ agent.log.N）。
+  # 总数约 max_bytes × (backup_count + 1)。默认 10MB × 5 = 60MB，与 Windows 版一致。
+  # 无人值守终端建议别设太小，否则断网重试日志会把有用的历史挤掉。
+  max_bytes: 10485760
+  backup_count: 5
+
 # 终端登记信息（随资产上报；终端登记页可按此归属）
 user_info:
   unit_level1: ''

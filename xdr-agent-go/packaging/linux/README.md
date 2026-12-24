@@ -38,6 +38,16 @@ tail -f /opt/xdr-agent/logs/agent.log
 ```
 
 - 单实例：`/opt/xdr-agent/agent.lock` 使用 `flock` 独占，重复启动会直接退出并记日志。
+- **开机自启**：`install.sh` 会 `systemctl enable xdr-agent`（`WantedBy=multi-user.target`），
+  并写 `Restart=always` + `RestartSec=5`——进程崩溃或被杀，5 秒后自动拉起。
+  查状态：`systemctl is-enabled xdr-agent`（应为 `enabled`）、`systemctl is-active xdr-agent`（应为 `active`）。
+  手动开关：`systemctl enable|disable xdr-agent`。**无 systemd 的极简系统不会自启**，
+  安装脚本会打印提示，需自行用 `rc.local`/`supervisord` 托管。
+- **日志轮转**：写入 `/opt/xdr-agent/logs/agent.log`，按大小滚动（默认 10MB × 5 份，
+  合计约 60MB，与 Windows 版 Python 探针一致）。备份为 `agent.log.1` ~ `agent.log.5`。
+  调整见 `config.yaml` 的 `logging.max_bytes` / `logging.backup_count`。
+  注意：轮转是**进程内**实现的，不依赖系统 `logrotate`；若你另外配了 logrotate，
+  请只做 `copytruncate`，别用默认的 create 模式——否则探针会继续写被改名后的 inode。
 - 流量采集需要 `CAP_NET_RAW`（建议以 root 运行，unit 已配置 `User=root`）；无权限时心跳 `capabilities.traffic=false`、
   `collectorStatus.TRAFFIC.status=degraded` 并有 `reason`，进程/端口/主机等其它采集不受影响。
 - 命令审计：启动时若以 root 运行且存在 `/etc/audit/rules.d`，会自动写入 `60-xdr.rules`（execve 审计）并 `augenrules --load`；

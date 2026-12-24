@@ -14,7 +14,9 @@ import (
 // 3.2.2：修复 4xx 被当作成功（postWithRetry 对 4xx 曾 return nil，
 //        导致终端登记信息被 403 拒后 userInfoSent 置 true、永久不再重试）；
 //        同时修正心跳失败仍 markSuccess 的谎报。
-const AgentVersion = "3.2.2"
+// 3.2.3：日志轮转（原实现 O_APPEND 无上限，断网重试时无限增长）；
+//        默认 10MB × 5，可用 config.yaml 的 logging.max_bytes / backup_count 调整。
+const AgentVersion = "3.2.3"
 
 // Config 是 Go 探针的配置，字段与 Python 探针的 config.yaml 保持同名同义，
 // 便于运维沿用同一份配置模板。解析器只实现标量与两级缩进（无列表），
@@ -57,6 +59,10 @@ type Config struct {
 	Post               string
 	Phone              string
 	Email              string
+	// 日志轮转：单文件上限与备份个数。默认 10MB × 5，与 Windows 版
+	// Python 探针的 RotatingFileHandler 保持一致。
+	LogMaxBytes    int
+	LogBackupCount int
 }
 
 func defaultConfig(base string) Config {
@@ -81,6 +87,8 @@ func defaultConfig(base string) Config {
 		CacheMaxRows:       200000,
 		Compress:           true,
 		VerifyTLS:          true,
+		LogMaxBytes:        defaultLogMaxBytes,
+		LogBackupCount:     defaultLogBackupCount,
 	}
 }
 
@@ -214,6 +222,13 @@ func loadConfig(path string) (Config, error) {
 	cfg.UpgradeInterval = getInt("upgrade.interval", cfg.UpgradeInterval)
 	if cfg.UpgradeInterval < 30 {
 		cfg.UpgradeInterval = 30
+	}
+	// 日志轮转：与 Python 探针的 logging.max_bytes / logging.backup_count 同名，
+	// 便于两端共用一份配置模板。
+	cfg.LogMaxBytes = getInt("logging.max_bytes", cfg.LogMaxBytes)
+	cfg.LogBackupCount = getInt("logging.backup_count", cfg.LogBackupCount)
+	if cfg.LogBackupCount < 0 {
+		cfg.LogBackupCount = 0
 	}
 
 	cfg.AgentBind = get("user_info.unit_level1")

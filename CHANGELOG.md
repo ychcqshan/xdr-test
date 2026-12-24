@@ -2,6 +2,81 @@
 
 版本号规则：`v2.x.y`，功能迭代升次版本号，问题修复升修订号；提交信息与本节保持一致。
 
+## 探针 3.2.3（2026-12-24）Linux 探针日志轮转
+
+### 问题
+
+`/opt/xdr-agent/logs/agent.log` **没有轮转，会无限增长**。
+
+对比两端实现差异：
+- Windows 版 Python 探针 `agent/core/logger.py` 用
+  `RotatingFileHandler(maxBytes=10MB, backupCount=5)`，上限 60MB；
+- Go 版 `setupLogger` 只是 `os.OpenFile(..., O_APPEND)`，**没有任何大小或数量限制**；
+- 系统 `/etc/logrotate.d/` 里也没有 xdr-agent 的配置。
+
+稳定运行时增长很慢（心跳 5 分钟一条），但**网络断开时会疯狂重试**：
+客户端日志里 `15:06:10` → `15:06:32` 那段连接失败，每 5 秒写一条
+`发送失败 /api/v1/events（第 N 次），5s 后重试`。无人值守终端上这就是隐患。
+
+### 修法
+
+新增 `logrotate.go`，自实现 `io.Writer`（不引第三方库，保持零依赖三架构）：
+
+- 写入前判断 `size + len(p) >= maxBytes` 则先滚再写；
+- 滚动顺序：`agent.log.N` → `agent.log.N+1`（从最老开始挪，避免互相覆盖），
+  当前文件 → `agent.log.1`；
+- **rename 后必须重新 open**——老 `*os.File` 仍指向已改名的 inode，
+  继续写会写进备份文件、当前路径一直不存在。这是最容易踩的坑，
+  单测专门覆盖（见下）；
+- rename 失败（跨设备/权限）时回退到截断，保证不触发无限增长；
+- `backup_count=0` 时只保留当前文件，直接删除旧文件；
+- 参数兜底：`maxBytes` 下限 64KB、`backups` 负数归零。
+
+`setupLogger` 的返回值由 `*os.File` 改为 `io.Closer`（轮转后每份备份都曾是
+当前文件，不关会泄漏 fd）。日志文件打不开时退化为只写 stdout，
+**不阻止探针启动**——磁盘满/权限错让终端彻底离线，比丢日志严重得多。
+
+配置项与 Python 版同名，便于两端共用模板：
+
+```yaml
+logging:
+  max_bytes: 10485760   # 10MB
+  backup_count: 5       # 合计约 60MB
+```
+
+### 验证
+
+单测 7 项（`logrotate_test.go`），容器内交叉编译后跑：
+
+| 测试 | 断言 |
+|---|---|
+| `RollsOver` | 真滚动、当前文件不超限、备份数不超 `backup_count`、总量受控 |
+| `ResumesInNewFile` | rename 后重新 open（最后一条日志在当前文件、不在备份里） |
+| `CloseIdempotent` | 重复 Close 返回 nil、关闭后写入不 panic |
+| `ZeroBackups` | `backup_count=0` 只留当前文件、无残留 `.1` |
+| `SanitisesArgs` | 非法参数被兜底，不会永不滚动 |
+| `ConfigParsed` / `Defaults` | `logging.*` 真被读进来；缺省回落 10MB×5 |
+
+**断言有效性做了变异测试**：故意把滚动后的 `return w.open()` 改成 `return nil`，
+`RollsOver` 与 `ResumesInNewFile` 立刻变红（`第 655 次写入失败: invalid argument`），
+证明断言不是装饰。
+
+真实进程端到端（容器内 `max_bytes=64KB`、预置 65KB 旧日志）：
+轮转发生、旧内容进 `.1`、新日志写当前文件、无 `.3`、当前文件 3.2KB。
+另跑 95 秒持续重试，日志滚到 63KB 触发一次轮转，上限未被突破。
+
+全量测试 45 项 / 90 个 RUN-PASS 行，全绿。
+
+### 附带说明（未改，留作记录）
+
+Linux 版开机自启**已有**：`install.sh` 执行 `systemctl enable`，
+unit 为 `WantedBy=multi-user.target`，并带 `Restart=always` + `RestartSec=5`。
+客户端实测 `is-enabled=enabled`、`is-active=active`、`NRestarts=0`。
+
+已知局限：无 systemd 的极简系统不自启（脚本会打印提示）；
+若运维另配 logrotate，**只可用 `copytruncate`**，默认 create 模式会让探针
+继续写被改名后的 inode。
+
 ## v2.19.2（2026-12-24）修告警 IP 筛选恒为 0
 
 本地自测 v2.19.0 时，#3 那组 IP 断言有一条失败：`ipAddress=127.0.0.1 能查到 → total=0`。
