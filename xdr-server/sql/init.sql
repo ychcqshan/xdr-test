@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS user_info (
 
 -- 默认管理员 (密码: admin123)
 INSERT IGNORE INTO user_info (id, login_name, password, real_name, role, status, deleted)
-VALUES (UUID(), 'admin', '$2a$10$OMGO5pKK2Jz7Go5hGCPbvO2N7WaBy8Cd1jeP7ovSULuj0Af/2/.Ka', '系统管理员', 'ADMIN', 1, 0);
+VALUES (UUID(), 'admin', '$2a$10$Duid9.2zCE1auFEzF14s8OZ0COVCDW0uqZ91ddNoHuz6KPMhdYgwe', '系统管理员', 'ADMIN', 1, 0);
 
 -- =============================================
 -- 资产服务数据库

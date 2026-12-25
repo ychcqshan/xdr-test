@@ -1,5 +1,20 @@
 <template>
   <div class="page-main">
+    <!--
+      取数失败常驻提示。
+      不用 el-alert 而自己写一行：这一条只在故障时出现，出现时页面顶部已经有网格背景，
+      el-alert 的圆角与阴影会显得像另一套设计。这里跟随卡片语言，但不抢视觉。
+      role="alert" 让读屏软件在出现时立刻播报，键盘用户也能看到。
+    -->
+    <div v-if="loadError" class="dashboard-load-error" role="alert">
+      <el-icon><WarningFilled /></el-icon>
+      <span class="load-error-text">
+        以下数据未取到：<strong>{{ loadError }}</strong
+        >，卡片数值可能偏小或不准确。
+      </span>
+      <el-button link type="primary" size="small" @click="fetchData">重试</el-button>
+    </div>
+
     <!-- Hero Stats Row (Elite Floating Cards with Mesh Background) -->
     <div class="hero-header-mesh">
       <div class="mesh-overlay"></div>
@@ -121,7 +136,7 @@ import { ref, computed, onMounted, markRaw, onUnmounted } from 'vue'
 import * as echarts from 'echarts'
 import { 
   Monitor, Warning, Platform, CircleCheck, 
-  CaretTop, CaretBottom, ArrowRight
+  CaretTop, CaretBottom, ArrowRight, WarningFilled
 } from '@element-plus/icons-vue'
 import { getAssetStats } from '@/api/asset'
 import { getAlertStats, getAlerts, getAlertRankByUnit } from '@/api/alert'
@@ -142,6 +157,15 @@ const loadingUnit = ref(false)
  */
 const complianceRate = ref<number | null>(null)
 const complianceGap = ref('')
+
+/**
+ * 取数失败的数据块名（逗号分隔），空串表示全部成功。
+ *
+ * <p>只靠 toast 是不够的：toast 几秒后自己消失，用户一刷新或晚一步进来就再也看不到，
+ * 而"卡片数字是 0"这个状态会一直留在页面上误导人。所以同时留一个**常驻**的横幅，
+ * 直到下次拉取成功才清掉。
+ */
+const loadError = ref('')
 
 /**
  * 达标率配色按处置语义分档，不用渐变色：
@@ -199,12 +223,32 @@ function handleResize() {
   charts.forEach(c => c.resize())
 }
 
+/**
+ * 首屏数据拉取。
+ *
+ * <h3>为什么每个 catch 都要留下痕迹</h3>
+ * 这里原来是一片 `catch { /* empty *\/ }`：接口挂了不发任何提示，卡片上的数字就停在 0，
+ * 和"系统里确实没有资产"在界面上**一模一样**。运维看到"资产总数 0"会去查资产录入，
+ * 而真实原因是接口 500——排查方向被彻底带偏。这属于"界面在演戏"的一种，
+ * 比直接报错更难发现，因为它连红字都没有。
+ *
+ * <p>所以这里改成：失败时收集失败项，全部跑完再一次性提示。
+ * 不逐条弹提示是刻意的——首屏并发 5 个请求，后端整体不可用时会同时失败 3、4 个，
+ * 连弹四个 toast 只会把页面糊住，用户反而看不到真正想看的那个。
+ *
+ * <p>但**不要**把"失败"伪装成"没数据"：失败的卡片不进 statCards 的 0，
+ * 而是保留上一轮的值（首轮就是 0），并在提示里明确说是哪一块没取到。
+ */
 async function fetchData() {
+  const failed: string[] = []
+
   try {
     const assetRes: any = await getAssetStats()
     statCards.value[0]!.value = assetRes.data?.total ?? 0
     statCards.value[1]!.value = assetRes.data?.online ?? 0
-  } catch { /* empty */ }
+  } catch {
+    failed.push('资产统计')
+  }
 
   try {
     const alertRes: any = await getAlertStats()
@@ -212,12 +256,16 @@ async function fetchData() {
     statCards.value[3]!.value = alertRes.data?.total ?? 0
     updateTrendChart(alertRes.data?.trend7d || [])
     updateLevelChart(alertRes.data?.byLevel || [])
-  } catch { /* empty */ }
+  } catch {
+    failed.push('告警统计')
+  }
 
   try {
     const alertListRes: any = await getAlerts({ page: 1, size: 5 })
     recentAlerts.value = alertListRes.data?.records ?? []
-  } catch { /* empty */ }
+  } catch {
+    failed.push('处置任务流')
+  }
 
   // 单位风险排名：监管视角的核心图，来自告警表按一级单位聚合
   loadingUnit.value = true
@@ -227,6 +275,9 @@ async function fetchData() {
     updateTrendChart(unitRank.value)
   } catch {
     unitRank.value = []
+    // 这里必须与"排名为空"分开：空数组是"没有数据"，提示"加载失败"才是故障。
+    // 混在一起的话，图上那句"暂无单位维度的告警数据"会变成一句谎话。
+    failed.push('单位风险排名')
   } finally {
     loadingUnit.value = false
   }
@@ -242,6 +293,22 @@ async function fetchData() {
   } catch {
     complianceRate.value = null
     complianceGap.value = '合规数据获取失败，请稍后刷新'
+    failed.push('合规健康度')
+  }
+
+  if (failed.length) {
+    loadError.value = failed.join('、')
+    /*
+      这里**不再额外弹 toast**。
+      axios 响应拦截器（api/request.ts 的 errorTip）已经在每个失败请求上弹过
+      "网络错误/具体后端 message"了。再弹一条"以下数据加载失败"只会造成两件事：
+        ① 同一件事说两遍，用户不知道哪条才是重点；
+        ② 首屏 5 个请求同时失败时会叠出 6 张卡片，把页面糊住。
+      横幅是常驻的、会一直留到下次成功，比 toast 更适合表达"某个数据块当前不可用"
+      这种**持续状态**——toast 一闪而过，用户晚一步进来就看不到。
+    */
+  } else {
+    loadError.value = ''
   }
 }
 
@@ -383,6 +450,34 @@ function updateLevelChart(byLevel: any[]) {
 </script>
 
 <style scoped>
+/*
+  取数失败横幅。
+  用琥珀色而不是红色：红色在这个页面已经被"待处理威胁""高危"这些业务语义占用了，
+  再拿它表示"某个接口没取到数据"会让运维以为出了安全事故。
+  background 用极浅底 + 左侧竖条，是为了不抢上方统计卡片的注意力。
+*/
+.dashboard-load-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-bottom: var(--space-md, 16px);
+  border-radius: 10px;
+  border-left: 3px solid #F59E0B;
+  background: #FFFBEB;
+  color: #92400E;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.dashboard-load-error .load-error-text {
+  flex: 1;
+}
+
+.dashboard-load-error strong {
+  font-weight: 600;
+}
+
 .hero-header-mesh {
   position: relative;
   background: linear-gradient(135deg, #F8FAFC 0%, #F1F5F9 100%);

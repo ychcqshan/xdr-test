@@ -1070,17 +1070,93 @@ public class AlertService {
      * 按组织机构聚合的威胁排名，供安全概览的监管视角使用。
      *
      * 这是替代"全球威胁情报态势"的核心数据：原来那张图没有任何真实数据源，
-     * 纯粹是装饰；监管视角要回答的是"哪些单位风险最高、谁还没处置"，
-     * 完全可以从告警表按 unit_level1 聚合出来。
+     * 纯粹是装饰；监管视角要回答的是"哪些单位风险最高、谁还没处置"。
+     *
+     * <h3>为什么不在 SQL 里 GROUP BY unit_level1</h3>
+     * {@code alert.unit_level1} 只在告警**入库那一刻**由 {@code applyOwner} 写入。
+     * 存量告警、以及"先出告警后登记单位"的终端，这一列一直是 NULL。SQL 直接按它分组
+     * 会把这些行整行丢掉——于是出现最糟的一种不一致：
+     * **同一屏上，列表里 233 条告警每行都写着"某某单位"，排名图却说"暂无数据"。**
+     * 用户不会认为"数据没填"，只会认为排名图是假的。
+     *
+     * <p>所以这里改为「按终端聚合 → 用资产库当前归属回填 → 再按单位合并」，
+     * 回填直接复用列表/导出同一个 {@code backfillOwners}，口径不可能漂移。
+     * 排序与 TOP10 截断也放到合并之后做：先在 SQL 里 LIMIT 会把
+     * 同一单位拆散在多个终端分组里，截断后合并出来的数是不全的。
      */
     public List<Map<String, Object>> rankByUnit() {
         DataScope scope = DataScope.current();
-        return alertMapper.rankByUnit(
-                scope.isUnrestricted() ? 0 : scope.getLevel(),
-                scope.getUnit1(),
-                scope.getLevel() >= 2 ? scope.getUnit2() : null,
-                scope.getLevel() >= 3 ? scope.getUnit3() : null,
-                scope.getLevel() >= 4 ? scope.getUnit4() : null);
+
+        // 回填的单位信息来自资产库，与告警本身无关，这里只需构造最小的 Alert 承载 agentId。
+        // 单独跑一遍而不是复用列表的 Page：排名要的是全量终端组合（当前数十行），不是某一页。
+        java.util.List<Map<String, Object>> groups = alertMapper.rankByAgentUnit();
+        if (groups == null || groups.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+
+        java.util.List<Alert> carriers = new java.util.ArrayList<>(groups.size());
+        for (Map<String, Object> g : groups) {
+            Alert a = new Alert();
+            a.setAgentId(text(g.get("agentId"), null));
+            a.setUnitLevel1(text(g.get("unitLevel1"), null));
+            carriers.add(a);
+        }
+        // 只补内存对象，不落库：告警入库时的归属是"事件发生那一刻"的快照，
+        // 用今天的归属回写历史会篡改追溯。查询时补齐则永远等于资产库当前状态。
+        backfillOwners(carriers);
+
+        // 合并键是一级单位；单位仍为空的归入"未登记"，
+        // 而不是丢掉——"271 条告警一条单位都没登记"本身就是需要监管看到的事实。
+        java.util.Map<String, long[]> agg = new java.util.LinkedHashMap<>();
+        java.util.Map<String, String> nameOf = new java.util.HashMap<>();
+        for (int i = 0; i < carriers.size(); i++) {
+            Alert a = carriers.get(i);
+            Map<String, Object> g = groups.get(i);
+
+            // 范围裁剪放在回填之后：裁剪要拿补齐后的单位去比，
+            // 在回填前裁会因为存量告警该列为空而把本属于本单位的记录误裁掉。
+            if (!scope.allows(a.getUnitLevel1(), a.getUnitLevel2(),
+                    a.getUnitLevel3(), a.getUnitLevel4())) {
+                continue;
+            }
+
+            String unit = text(a.getUnitLevel1(), null);
+            String key = unit == null ? "\u0000UNREGISTERED" : unit;
+            if (unit != null) {
+                nameOf.putIfAbsent(key, unit);
+            }
+
+            long[] acc = agg.computeIfAbsent(key, k -> new long[3]);
+            acc[0] += nz(asInt(g.get("total")));
+            acc[1] += nz(asInt(g.get("pending")));
+            acc[2] += nz(asInt(g.get("severe")));
+        }
+
+        java.util.List<Map<String, Object>> out = new java.util.ArrayList<>(agg.size());
+        agg.forEach((key, acc) -> {
+            Map<String, Object> row = new HashMap<>();
+            // 未登记的显示为一个明确的名字，前端不必再判断 null
+            row.put("unitName", nameOf.getOrDefault(key, "未登记单位"));
+            row.put("total", acc[0]);
+            row.put("pending", acc[1]);
+            row.put("severe", acc[2]);
+            out.add(row);
+        });
+
+        // 排序口径与前端图的预期一致：先看高危数，再看总量
+        out.sort((x, y) -> {
+            int c = Long.compare(num(y.get("severe")), num(x.get("severe")));
+            return c != 0 ? c : Long.compare(num(y.get("total")), num(x.get("total")));
+        });
+        return out.size() > 10 ? new java.util.ArrayList<>(out.subList(0, 10)) : out;
+    }
+
+    private static long nz(Integer v) {
+        return v == null ? 0L : v.longValue();
+    }
+
+    private static long num(Object v) {
+        return v instanceof Number n ? n.longValue() : 0L;
     }
 
     /**

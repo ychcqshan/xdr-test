@@ -74,21 +74,26 @@ public interface AlertMapper extends BaseMapper<Alert> {
             @Param("u1") String u1, @Param("u2") String u2,
             @Param("u3") String u3, @Param("u4") String u4);
 
-    /** 按组织机构聚合：用于安全概览的监管视角排名 */
-    @Select("<script>"
-            + "SELECT unit_level1 AS unitName, COUNT(*) AS total, "
+    /**
+     * 按「终端 × 入库单位」聚合，供安全概览的单位排名使用。
+     *
+     * <h3>为什么不直接在 SQL 里 GROUP BY unit_level1</h3>
+     * 那样会把 {@code unit_level1} 为空/为占位符的存量告警**整行丢掉**，于是
+     * 一个「233 条告警、列表里每行都写着某单位」的环境，排名图却显示"暂无数据"。
+     * 同一屏上两个数字互相矛盾，用户只会判定排名图是假的。
+     *
+     * <h3>为什么也不在 SQL 里做组织范围裁剪</h3>
+     * 范围条件同样是拿 {@code alert.unit_level1} 比 {@code scope.unit1}。存量告警这一列是空的，
+     * 一旦在 SQL 里先裁，非管理员（level≥1）看到的结果会比管理员更空——
+     * 而且凭据"空单位"这一事实永远补不回来，回填只能发生在回到内存之后。
+     * 所以这里**不带任何范围/过滤条件**，只把「终端 × 单位」的计数完整捞上来，
+     * 回填与裁剪统一在 Service 层按同一口径做。当前数据量（终端级组合数十行）足以支撑。
+     */
+    @Select("SELECT agent_id AS agentId, unit_level1 AS unitLevel1, "
+            + "COUNT(*) AS total, "
             + "SUM(CASE WHEN status='NEW' THEN 1 ELSE 0 END) AS pending, "
             + "SUM(CASE WHEN level IN ('CRITICAL','HIGH') THEN 1 ELSE 0 END) AS severe "
-            + "FROM `alert` WHERE deleted=0 AND unit_level1 IS NOT NULL AND unit_level1 &lt;&gt; '' "
-            + "<if test='level &gt;= 1'> AND unit_level1 = #{u1} </if>"
-            + "<if test='level &gt;= 2'> AND unit_level2 = #{u2} </if>"
-            + "<if test='level &gt;= 3'> AND (unit_level3 = #{u3} OR unit_level3 IS NULL"
-            + " OR unit_level3 = '' OR unit_level3 = '-') </if>"
-            + "<if test='level &gt;= 4'> AND (unit_level4 = #{u4} OR unit_level4 IS NULL"
-            + " OR unit_level4 = '' OR unit_level4 = '-') </if>"
-            + "GROUP BY unit_level1 ORDER BY severe DESC, total DESC LIMIT 10"
-            + "</script>")
-    List<Map<String, Object>> rankByUnit(@Param("level") int level,
-            @Param("u1") String u1, @Param("u2") String u2,
-            @Param("u3") String u3, @Param("u4") String u4);
+            + "FROM `alert` WHERE deleted=0 "
+            + "GROUP BY agent_id, unit_level1")
+    List<Map<String, Object>> rankByAgentUnit();
 }
