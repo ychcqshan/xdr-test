@@ -46,6 +46,20 @@ logging:
   max_bytes: 10485760
   backup_count: 5
 
+detect:
+  # 进程链检测：识别「谁起了谁」——nginx/mysqld/java 派生 shell 这类攻击形态。
+  #
+  # 只检测不告警：结果走 DETECT 事件，落在服务端的「检测发现」里，
+  # 不会进告警列表、不会发通知。研判确认后再决定是否升级成告警规则。
+  #
+  # 依赖 /proc 轮询（复用 command_interval，默认 10s），**与 auditd 是否可用无关**：
+  # auditd 的 EXECVE 只给命令行、不给 ppid，拿不到父子关系。
+  # 因此装了 auditd 的机器同样会跑这一路。
+  #
+  # 关闭后连 /proc 采集循环一起停，不只是不判定——一台明确不检测的机器
+  # 不该每 10 秒白采一次全表。
+  chain_enabled: true
+
 # 终端登记信息（随资产上报；终端登记页可按此归属）
 user_info:
   unit_level1: ''

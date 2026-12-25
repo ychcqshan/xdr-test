@@ -27,6 +27,7 @@ type Agent struct {
 	proc     *ProcessCollector
 	traffic  *TrafficCollector
 	audit    *AuditMonitor
+	chain    *ChainDetector
 	extra    *ExtraCollector
 	forensic *ForensicCollector
 	policy   *PolicyManager
@@ -148,6 +149,9 @@ func newAgent(cfg Config, logger *log.Logger) *Agent {
 	a := &Agent{
 		cfg: cfg, logger: logger, comm: comm, health: health,
 		proc: proc, traffic: newTrafficCollector(), audit: audit, extra: extra,
+		// 链检测必须显式判空处理：cfg.DetectChainEnabled 关闭时为 nil，
+		// 调度处用它决定是否挂 PROC_SCAN 循环（见 startLoops）。
+		chain:       chainOrNil(cfg, comm, logger),
 		forensic:    newForensicCollector(proc, extra),
 		inc:         newIncrementalTracker(cfg.BaseDir),
 		startAt:     time.Now(),
@@ -157,6 +161,27 @@ func newAgent(cfg Config, logger *log.Logger) *Agent {
 	a.policy = newPolicyManager(comm, audit, logger)
 	a.upgrade = newUpgradeManager(cfg, comm, logger)
 	return a
+}
+
+// chainOrNil 按配置决定是否启用进程链检测。
+//
+// 为什么用 nil 而不是一个 enabled=false 的空对象：调度处要靠 nil 判断
+// 是否连 /proc 采集循环都不用起——一台关掉检测的终端不该每 10 秒白采一次全表。
+func chainOrNil(cfg Config, comm *Comm, logger *log.Logger) *ChainDetector {
+	if !cfg.DetectChainEnabled {
+		logger.Printf("进程链检测已在配置中关闭（detect.chain_enabled=false）")
+		return nil
+	}
+	return newChainDetector(comm, logger)
+}
+
+// chainStatus 返回进程链检测状态；未启用时明确返回 enabled=false 而不是空对象。
+// 空对象与"启用了但没命中"在 JSON 上都是 {}，前端分不清是关掉了还是没数据。
+func chainStatus(c *ChainDetector) map[string]any {
+	if c == nil {
+		return map[string]any{"enabled": false, "mode": "disabled", "reason": "配置中已关闭 detect.chain_enabled"}
+	}
+	return c.Status()
 }
 
 func (a *Agent) markSuccess(name string) {
@@ -243,12 +268,38 @@ func (a *Agent) Run(ctx context.Context) {
 	a.startLoop(ctx, "EXTRA", time.Duration(a.cfg.ExtraInterval)*time.Second, 10*time.Second, a.runExtra)
 	a.startLoop(ctx, "FORENSIC", time.Duration(a.cfg.ForensicInterval)*time.Second, 30*time.Second, a.runForensicScheduled)
 	a.startLoop(ctx, "COMMANDS", time.Duration(a.cfg.CommandInterval)*time.Second, 3*time.Second, a.runCommands)
-	// 命令审计兜底：auditd 不可用时靠 /proc 轮询，与资产采集同频（60s）会漏大量短命进程，
-	// 所以单独用一个更密的周期（复用 command_interval，默认 10s），
-	// 且只在 auditd 不可用时启用——否则同一命令会被两条路径各报一次。
-	if !auditSupport.Available {
-		a.startLoop(ctx, "CMD_PROC_SCAN", time.Duration(a.cfg.CommandInterval)*time.Second, 6*time.Second, func(ctx context.Context) {
-			a.audit.ScanProcOnce(ctx, a.proc)
+	// /proc 轮询：命令审计兜底 + 进程链检测，共用同一次采集。
+	//
+	// 周期复用 command_interval（默认 10s 下限 5s）：与资产采集同频（60s）会漏掉
+	// 大量短命进程——反弹 shell 的 `sh -c` 往往只活几秒。
+	//
+	// 关键点：这个循环**不能**只在 auditd 不可用时启动。
+	// 分两件事看：
+	//   - 命令审计（ScanProcOnce）：auditd 可用时不必跑，否则同一命令被两条路径各报一次；
+	//   - 进程链检测（ScanEntries）：与 auditd 毫无关系——auditd 的 EXECVE 只给命令行，
+	//     不给 ppid，拿不到父子关系。所以**有 auditd 的机器也必须跑**。
+	// 早期写法把整个循环包在 `if !auditSupport.Available` 里，一旦这么挂链检测，
+	// 所有装了 auditd 的生产服务器上链检测就是死的，而且不报错——又是"看着在工作"。
+	hasChain := a.chain != nil
+	if !auditSupport.Available || hasChain {
+		a.startLoop(ctx, "PROC_SCAN", time.Duration(a.cfg.CommandInterval)*time.Second, 6*time.Second, func(ctx context.Context) {
+			entries, err := a.proc.Collect()
+			if err != nil {
+				a.health.Record("PROC_SCAN", "failed", 0, err.Error())
+				a.markError("PROC_SCAN", err)
+				return
+			}
+			if !auditSupport.Available {
+				a.audit.ScanProcEntries(ctx, entries)
+			}
+			if hasChain {
+				found := a.chain.ScanEntries(ctx, entries)
+				if len(found) > 0 {
+					a.chain.Report(ctx, found)
+				}
+				a.health.Record("PROC_SCAN", "ok", len(entries), "")
+				a.markSuccess("PROC_SCAN")
+			}
 		})
 	}
 	a.startLoop(ctx, "HEARTBEAT", time.Duration(a.cfg.HeartbeatInterval)*time.Second, 0, a.runHeartbeat)
@@ -276,6 +327,11 @@ func (a *Agent) runProcess(ctx context.Context) {
 		items = append(items, map[string]any{
 			"pid": p.PID, "name": p.Name, "createTime": p.CreateTime,
 			"username": p.Username, "cpuPercent": p.CPUPercent, "path": p.Path,
+			// ppid 必须上报：没有它服务端还原不出进程树，「nginx 派生了 shell」
+			// 这类检测结论在页面上只能是一句话、无法自证。
+			// 采集器一直在读（collect_basic.go parseProcStat 的 rest[1]），
+			// 这里漏了就等于白采——和 cmdline 当初漏报是同一个形态的缺陷。
+			"ppid": p.PPID,
 			// cmdline 必须上报：Linux 没有 4688 进程创建审计，
 			// /proc/<pid>/cmdline 是唯一能拿到完整命令行的来源。
 			// 采集器一直有读（collect_basic.go），只是这里漏了没带上去，
@@ -283,7 +339,8 @@ func (a *Agent) runProcess(ctx context.Context) {
 			// 入侵排查时无法区分 /usr/bin/python3 是业务脚本还是反弹 shell 载荷。
 			// 截断到 500：超长参数（如 java -cp 巨型 classpath）对大字段没意义，
 			// 且会把上报体积顶上去。
-			"cmdline": truncate(p.Cmdline, 500),
+			"cmdline":       truncate(p.Cmdline, 500),
+			"memoryPercent": p.MemoryPct,
 		})
 	}
 	a.reportDiff(ctx, "PROCESS", items, []string{"pid", "name", "createTime"})
@@ -439,6 +496,11 @@ func (a *Agent) runHeartbeat(ctx context.Context) {
 		// 命令审计的数据源与降级原因必须每轮上报：没有 auditd 的机器上
 		// "看不到命令历史"是能力缺失而不是"系统干净"，不告诉前端就会误导研判。
 		"commandAudit": a.audit.Status(),
+		// 进程链检测状态：必须落到前端可见的位置，否则「只检测不告警」等于没有。
+		// 这一路不产生告警，运维在告警列表里永远看不到它，
+		// 唯一能证明"它在工作"的就是这三个计数——matched 涨了说明抓到东西了，
+		// matched=0 而 deduped 也不动，说明这一路根本没跑起来。
+		"processChain": chainStatus(a.chain),
 	}
 	if a.comm.GetAgentID() == "" {
 		return

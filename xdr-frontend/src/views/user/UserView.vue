@@ -151,6 +151,54 @@
         <el-button type="primary" @click="saveOrg">保存修改</el-button>
       </template>
     </el-dialog>
+
+    <!-- 账户信息编辑：只改资料，不含登录名与口令（口令需单独的改密流程） -->
+    <el-dialog v-model="userDialogVisible" title="修改账户信息" width="560px" class="elite-dialog">
+      <el-form :model="editUserForm" label-width="88px">
+        <el-form-item label="账户名">
+          <el-input :model-value="editUserForm.username" disabled />
+          <div class="form-hint">登录名不可修改：历史记录里的操作人以登录名保存，改了会对不上。</div>
+        </el-form-item>
+        <el-form-item label="真实姓名">
+          <el-input v-model="editUserForm.realName" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="角色">
+          <el-select v-model="editUserForm.roleCode" placeholder="选择角色" style="width: 100%">
+            <el-option label="超级管理员" value="ADMIN" />
+            <el-option label="审计员" value="AUDITOR" />
+            <el-option label="运维人员" value="OPERATOR" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="所属部门">
+          <el-input v-model="editUserForm.department" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="岗位">
+          <el-input v-model="editUserForm.post" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="一级单位">
+          <el-input v-model="editUserForm.unitLevel1" placeholder="如：某集团公司" />
+        </el-form-item>
+        <el-form-item label="二级单位">
+          <el-input v-model="editUserForm.unitLevel2" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="三级单位">
+          <el-input v-model="editUserForm.unitLevel3" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="四级单位">
+          <el-input v-model="editUserForm.unitLevel4" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="电话">
+          <el-input v-model="editUserForm.phone" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="邮箱">
+          <el-input v-model="editUserForm.email" placeholder="选填" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="userDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="userSaving" @click="saveUser">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -161,12 +209,43 @@ import {
   EditPen, Delete, MoreFilled, Filter, Edit
 } from '@element-plus/icons-vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
-import { getUsers } from '@/api/auth'
+import { getUsers, updateUser, updateUserStatus, deleteUser } from '@/api/auth'
 import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
 
 const searchQuery = reactive({ keyword: '', role: '', unit: '', status: '' })
 const orgDialogVisible = ref(false)
 const editOrgForm = ref({ label: '', id: '' })
+
+const userDialogVisible = ref(false)
+const userSaving = ref(false)
+const editUserForm = ref({
+  id: '',
+  username: '',
+  realName: '',
+  roleCode: '',
+  department: '',
+  post: '',
+  phone: '',
+  email: '',
+  unitLevel1: '',
+  unitLevel2: '',
+  unitLevel3: '',
+  unitLevel4: ''
+})
+
+/**
+ * 组织架构树 —— **目前是本地占位数据，不对应任何后端接口**。
+ *
+ * 之前这里的「新增/改名/删除部门」三个按钮都会弹成功提示，
+ * 但只改了前端数组，刷新页面就复原（改名/删除是"假成功"，
+ * 新增更直接弹"功能开发中"）。
+ *
+ * 现在改成：树照常展示（它确实反映了产品的单位层级命名习惯），
+ * 但把写操作明确标为不可用——**宁可让按钮变灰，也不要在界面上演戏**。
+ * 需要真正可维护时再引入 organization 表与接口，届时把下面三个函数
+ * 换成真实调用即可，模板不用动。
+ */
+const orgEditable = false
 
 const orgData = ref([
   {
@@ -257,7 +336,16 @@ async function loadUsers() {
       department: u.department || '-',
       unitPath: unitPathOf(u),
       lastLogin: u.lastLogin ? String(u.lastLogin).replace('T', ' ').slice(0, 16) : '-',
-      active: u.status === 1
+      active: u.status === 1,
+      // 编辑弹窗回填要用：这几列不在表格里展示，但保存时要原样带回去，
+      // 否则「只改电话」会把单位/岗位静默清空（updateById 不写 null，但空串会写）
+      post: u.post || '',
+      phone: u.phone || '',
+      email: u.email || '',
+      unitLevel1: u.unitLevel1 || '',
+      unitLevel2: u.unitLevel2 || '',
+      unitLevel3: u.unitLevel3 || '',
+      unitLevel4: u.unitLevel4 || ''
     }))
   } catch {
     /* 拦截器已提示 */
@@ -279,12 +367,21 @@ onMounted(() => {
   loadUsers()
 })
 
-function addOrg() { ElMessage.info('新增部门功能开发中...') }
+const ORG_DISABLED_HINT = '组织架构维护尚未接入后端，当前树为展示用途'
+
+function addOrg() {
+  ElMessage.warning(ORG_DISABLED_HINT)
+}
 function handleEditOrg(data: any) {
+  if (!orgEditable) {
+    ElMessage.warning(ORG_DISABLED_HINT)
+    return
+  }
   editOrgForm.value = { ...data }
   orgDialogVisible.value = true
 }
 function saveOrg() {
+  // 保留原实现但不连通 UI：真接入后把 orgEditable 打开即可
   const updateNode = (data: any[]) => {
     for (let i = 0; i < data.length; i++) {
       if (data[i].id === editOrgForm.value.id) {
@@ -296,12 +393,61 @@ function saveOrg() {
     return false
   }
   updateNode(orgData.value)
-  ElMessage.success(`部门名称已成功修改`)
   orgDialogVisible.value = false
 }
-function deleteOrg(data: any) { ElMessage.warning(`正在删除: ${data.label}`) }
-function addUser() { ElMessage.info('新增账户功能开发中...') }
-function editUser(user: any) { ElMessage.info(`编辑用户: ${user.username}`) }
+function deleteOrg(data: any) {
+  ElMessage.warning(ORG_DISABLED_HINT)
+}
+function addUser() {
+  // 后端有 POST /auth/users，但需要一个"新增账户"表单（账号/口令/角色/单位）。
+  // 当前页面没有这个表单，直接弹"功能开发中"比假装做出来更诚实。
+  ElMessage.warning('新增账户需要填写账号与初始口令，该表单尚未提供，暂不可用')
+}
+function editUser(user: any) {
+  // 编辑走真实接口（不含口令）：把当前行回填到表单
+  editUserForm.value = {
+    id: user.id,
+    username: user.username,
+    realName: user.realName === '-' ? '' : user.realName,
+    roleCode: user.roleCode || '',
+    department: user.department === '-' ? '' : user.department,
+    post: user.post || '',
+    phone: user.phone || '',
+    email: user.email || '',
+    unitLevel1: user.unitLevel1 || '',
+    unitLevel2: user.unitLevel2 || '',
+    unitLevel3: user.unitLevel3 || '',
+    unitLevel4: user.unitLevel4 || ''
+  }
+  userDialogVisible.value = true
+}
+
+async function saveUser() {
+  if (!editUserForm.value.id) return
+  userSaving.value = true
+  try {
+    await updateUser(editUserForm.value.id, {
+      realName: editUserForm.value.realName,
+      role: editUserForm.value.roleCode,
+      department: editUserForm.value.department,
+      post: editUserForm.value.post,
+      phone: editUserForm.value.phone,
+      email: editUserForm.value.email,
+      unitLevel1: editUserForm.value.unitLevel1,
+      unitLevel2: editUserForm.value.unitLevel2,
+      unitLevel3: editUserForm.value.unitLevel3,
+      unitLevel4: editUserForm.value.unitLevel4
+    })
+    ElMessage.success('账户信息已保存')
+    userDialogVisible.value = false
+    // 必须重新拉列表：只改本地行会和服务端不一致（尤其角色标签要按枚举重新映射）
+    await loadUsers()
+  } catch {
+    // 拦截器已提示
+  } finally {
+    userSaving.value = false
+  }
+}
 
 /** 点查询：条件交给后端，不再在前端数组上过滤 */
 function handleFilter() { loadUsers() }
@@ -315,7 +461,22 @@ function handleReset() {
   loadUsers()
 }
 
-function toggleUser(user: any) { ElMessage.success(`${user.active ? '启用' : '禁用'}成功`) }
+/**
+ * 启用/禁用：真实调用后端。
+ *
+ * 这里必须处理"请求失败要把开关拨回去"——el-switch 是 v-model 双向绑定，
+ * 用户一点，UI 就已经变成新状态了。如果请求失败还留在新状态，
+ * 页面显示"已禁用"而实际仍可登录，这比不提示更危险。
+ */
+async function toggleUser(user: any) {
+  const target = user.active ? 1 : 0
+  try {
+    await updateUserStatus(user.id, target)
+    ElMessage.success(`${target === 1 ? '启用' : '禁用'}成功`)
+  } catch {
+    user.active = !user.active // 回滚 UI 到服务端真实状态
+  }
+}
 
 function getRoleType(role: string) {
   if (role.includes('管理')) return 'danger'
@@ -323,13 +484,25 @@ function getRoleType(role: string) {
   return 'info'
 }
 
-function confirmDelete(user: any) {
-  ElMessageBox.confirm(`确定要永久删除用户 ${user.username} 吗？`, '安全警告', {
-    confirmButtonText: '确定删除',
-    cancelButtonText: '取消',
-    type: 'warning',
-    customClass: 'elite-message-box'
-  }).then(() => ElMessage.success('用户已移除'))
+async function confirmDelete(user: any) {
+  try {
+    await ElMessageBox.confirm(`确定要永久删除用户 ${user.username} 吗？`, '安全警告', {
+      confirmButtonText: '确定删除',
+      cancelButtonText: '取消',
+      type: 'warning',
+      customClass: 'elite-message-box'
+    })
+  } catch {
+    // 用户点了取消：ElMessageBox 以 reject 表达取消，这里不该提示错误
+    return
+  }
+  try {
+    await deleteUser(user.id)
+    ElMessage.success('用户已移除')
+    await loadUsers()
+  } catch {
+    // 拦截器已提示
+  }
 }
 </script>
 
@@ -342,6 +515,13 @@ function confirmDelete(user: any) {
   display: flex;
   align-items: center;
   gap: 16px;
+}
+
+.form-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
 }
 
 .elite-search-input-lg :deep(.el-input__wrapper) {

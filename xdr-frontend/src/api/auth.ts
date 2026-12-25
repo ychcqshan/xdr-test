@@ -21,3 +21,18 @@ export function getUsers(params?: Record<string, any>) {
 export function createUser(data: Record<string, any>) {
     return request.post('/auth/users', data)
 }
+
+/** 启用/禁用账户。status: 1 启用 / 0 禁用 */
+export function updateUserStatus(id: string, status: number) {
+    return request.put(`/auth/users/${id}/status`, null, { params: { status } })
+}
+
+/** 修改用户基本信息（不含登录名与口令） */
+export function updateUser(id: string, data: Record<string, any>) {
+    return request.put(`/auth/users/${id}`, data)
+}
+
+/** 删除用户（服务端逻辑删除，历史记录里的处置人仍可回溯） */
+export function deleteUser(id: string) {
+    return request.delete(`/auth/users/${id}`)
+}

@@ -32,6 +32,14 @@ public class AlertService {
     private final EventMapper eventMapper;
     private final ObjectMapper objectMapper;
     private final org.springframework.web.client.RestTemplate restTemplate;
+    /**
+     * 检测发现服务。注意不能构成循环依赖：DetectionService 不依赖 AlertService，
+     * 它只依赖 Mapper / ObjectMapper / RestTemplate / AssetOwnershipGuard。
+     * 若将来 DetectionService 反过来需要 AlertService（例如"确认威胁后一键转告警"），
+     * 必须改成由 DetectionService 发内部事件、AlertService 消费，
+     * 不能直接互相注入——Spring 构造器注入的循环依赖会直接启动失败。
+     */
+    private final DetectionService detectionService;
 
     @org.springframework.beans.factory.annotation.Value("${xdr.services.policy-url:http://localhost:8005}")
     private String policyServiceUrl;
@@ -339,9 +347,45 @@ public class AlertService {
         } else if ("ALERT".equals(event.getEventType())) {
             // Agent 实时检测（命令命中、诱饵文件、PowerShell 脚本块、特征匹配）统一走这里
             generateRuntimeAlert(event, nestedData);
+        } else if ("DETECT".equals(event.getEventType())) {
+            // 「只检测不告警」通道：进程链检测等新能力先只收集数据，
+            // 不落 alert 表、不发通知。用户要的是"先看误报率，再决定要不要告警"，
+            // 所以在确认误报率可接受之前，这条分支**不得**调用任何 generate*Alert。
+            //
+            // 注意 event 表已经插过一条（上面 eventMapper.insert），
+            // 这里再落 detection 表：event 表留原始流水，detection 表留可研判结论。
+            // 两者不合并的原因见 Detection 类的注释。
+            if (nestedData != null) {
+                ingestDetection(event, nestedData);
+            }
         }
 
         return event;
+    }
+
+    /**
+     * 把 DETECT 事件落进 detection 表；同一 (终端, 规则, 父子 pid) 重复上报直接跳过。
+     *
+     * <p>去重放服务端而不是只靠探针：探针重装、容器重建会让 pid 复用，
+     * 断网补发会把同一批事件重放一遍，两种情况下探针侧的 6 小时窗口都失效。
+     * 这里再判一次，代价是一条 SELECT，收益是列表不会出现"同一件事 5 条记录"。
+     */
+    private void ingestDetection(Event event, Map<String, Object> data) {
+        String ruleId = text(data.get("rule_id"), null);
+        Integer parentPid = null;
+        Integer childPid = asInt(data.get("pid"));
+        if (data.get("extra") instanceof Map<?, ?> extra) {
+            parentPid = asInt(extra.get("parentPid"));
+            if (childPid == null) {
+                childPid = asInt(extra.get("childPid"));
+            }
+        }
+        if (ruleId != null && detectionService.isDuplicate(event.getAgentId(), ruleId, parentPid, childPid)) {
+            log.debug("跳重复检测发现: agent={} rule={} parent={} child={}",
+                    event.getAgentId(), ruleId, parentPid, childPid);
+            return;
+        }
+        detectionService.ingest(event.getAgentId(), event.getEventData(), data);
     }
 
     /**

@@ -7,6 +7,7 @@ import com.xdr.auth.dto.LoginResponse;
 import com.xdr.auth.service.AgentEnrollAuthenticator;
 import com.xdr.auth.service.AuthService;
 import com.xdr.common.dto.ApiResponse;
+import com.xdr.common.datascope.DataScopeHeaders;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.beans.factory.annotation.Value;
@@ -104,8 +105,57 @@ public class AuthController {
 
     /** S-AUTH-007: 创建后台管理用户 (Admin) */
     @PostMapping("/users")
-    public ApiResponse<Void> createUser(@RequestBody UserInfo user) {
+    public ApiResponse<Void> createUser(@RequestBody UserInfo user,
+                                        @RequestHeader(value = "X-User-Role", required = false) String role) {
+        requireAdmin(role);
         authService.createUser(user);
         return ApiResponse.ok();
+    }
+
+    /**
+     * S-AUTH-008: 启用/禁用账户 (Admin)。
+     *
+     * <p>path 用 /users/{id}/status 而不是 PUT /users 整体更新：
+     * 启停是一个独立的幂等动作，走整体更新会把"前端回传的整行"当成权威数据，
+     * 一旦页面上有哪列没渲染，就会把那个字段写成 null。
+     */
+    @PutMapping("/users/{id}/status")
+    public ApiResponse<Void> updateStatus(@PathVariable String id,
+                                          @RequestParam Integer status,
+                                          @RequestHeader(value = "X-User-Role", required = false) String role) {
+        requireAdmin(role);
+        authService.updateStatus(id, status);
+        return ApiResponse.ok();
+    }
+
+    /** S-AUTH-009: 删除后台管理用户 (Admin)，逻辑删除 */
+    @DeleteMapping("/users/{id}")
+    public ApiResponse<Void> deleteUser(@PathVariable String id,
+                                        @RequestHeader(value = "X-User-Role", required = false) String role) {
+        requireAdmin(role);
+        authService.deleteUser(id);
+        return ApiResponse.ok();
+    }
+
+    /** S-AUTH-010: 修改用户基本信息 (Admin)，不含登录名与口令 */
+    @PutMapping("/users/{id}")
+    public ApiResponse<Void> updateUser(@PathVariable String id, @RequestBody UserInfo user,
+                                        @RequestHeader(value = "X-User-Role", required = false) String role) {
+        requireAdmin(role);
+        authService.updateProfile(id, user);
+        return ApiResponse.ok();
+    }
+
+    /**
+     * 网关只做身份透传、不做角色鉴权（全仓只有 insight 的 LLM 配置接口自己判了 ADMIN），
+     * 所以用户管理这类高危写接口必须在服务侧自己判。
+     *
+     * <p>直连端口调试时没有 X-User-Role 头 → 一律拒绝：
+     * "取不到角色就放行"等于给出一条绕过路径，而这个接口能删管理员。
+     */
+    private void requireAdmin(String role) {
+        if (role == null || !"ADMIN".equalsIgnoreCase(DataScopeHeaders.decode(role))) {
+            throw new com.xdr.common.exception.BusinessException(403, "仅管理员可管理用户账户");
+        }
     }
 }

@@ -482,7 +482,7 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
 import { getIntrusionReports, triggerForensics } from '@/api/asset'
-import { ElMessage, ElNotification } from 'element-plus'
+import { ElNotification } from 'element-plus'
 import { Pointer, Timer, Management, Connection, FolderOpened, Warning, Cpu, Search, UserFilled, Setting, Document } from '@element-plus/icons-vue'
 
 const props = defineProps({
@@ -610,7 +610,8 @@ const handleTriggerScan = async () => {
       setTimeout(fetchReports, 30000)
     }
   } catch (err) {
-    ElMessage.error('下发扫描指令失败')
+    // 拦截器已提示；这里只记日志，避免同一次失败弹两个提示
+    console.error('下发扫描指令失败', err)
   } finally {
     scanning.value = false
   }

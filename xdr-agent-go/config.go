@@ -12,11 +12,19 @@ import (
 // AgentVersion 探针版本。Linux 侧新增取证维度与命令审计降级能力，升次版本。
 // 3.2.1：修复主网卡识别（旧实现只过滤 FlagUp/Loopback，未排除 APIPA 与虚拟网卡）。
 // 3.2.2：修复 4xx 被当作成功（postWithRetry 对 4xx 曾 return nil，
-//        导致终端登记信息被 403 拒后 userInfoSent 置 true、永久不再重试）；
-//        同时修正心跳失败仍 markSuccess 的谎报。
+//
+//	导致终端登记信息被 403 拒后 userInfoSent 置 true、永久不再重试）；
+//	同时修正心跳失败仍 markSuccess 的谎报。
+//
 // 3.2.3：日志轮转（原实现 O_APPEND 无上限，断网重试时无限增长）；
-//        默认 10MB × 5，可用 config.yaml 的 logging.max_bytes / backup_count 调整。
-const AgentVersion = "3.2.3"
+//
+//	默认 10MB × 5，可用 config.yaml 的 logging.max_bytes / backup_count 调整。
+//
+// 3.2.4：进程链检测（(父,子) 二元组 6 条规则，只检测不告警，走 DETECT 事件）；
+//
+//	进程上报补 ppid + memoryPercent（ppid 一直在采、一直没报，导致服务端
+//	还原不出进程树）；/proc 轮询拆成采集一次喂两条链路，且不再只在无 auditd 时启动。
+const AgentVersion = "3.2.4"
 
 // Config 是 Go 探针的配置，字段与 Python 探针的 config.yaml 保持同名同义，
 // 便于运维沿用同一份配置模板。解析器只实现标量与两级缩进（无列表），
@@ -63,6 +71,10 @@ type Config struct {
 	// Python 探针的 RotatingFileHandler 保持一致。
 	LogMaxBytes    int
 	LogBackupCount int
+	// 进程链检测（只检测不告警）。默认开启：
+	// 它是 Linux 上唯一能看出"谁起了谁"的能力，关掉等于放弃主场景。
+	// 误报靠三层白名单压，而不是靠关功能。
+	DetectChainEnabled bool
 }
 
 func defaultConfig(base string) Config {
@@ -89,6 +101,7 @@ func defaultConfig(base string) Config {
 		VerifyTLS:          true,
 		LogMaxBytes:        defaultLogMaxBytes,
 		LogBackupCount:     defaultLogBackupCount,
+		DetectChainEnabled: true,
 	}
 }
 
@@ -230,6 +243,8 @@ func loadConfig(path string) (Config, error) {
 	if cfg.LogBackupCount < 0 {
 		cfg.LogBackupCount = 0
 	}
+	// 进程链检测：只检测不告警，默认开启。
+	cfg.DetectChainEnabled = getBool("detect.chain_enabled", cfg.DetectChainEnabled)
 
 	cfg.AgentBind = get("user_info.unit_level1")
 	cfg.UnitLevel1 = get("user_info.unit_level1")

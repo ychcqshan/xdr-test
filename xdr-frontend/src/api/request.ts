@@ -1,6 +1,22 @@
 import axios from 'axios'
-import { ElMessage } from 'element-plus'
 import router, { clearSession } from '@/router'
+import { notify } from '@/components/feedback/toastStore'
+
+/**
+ * 全站错误提示的唯一出口。
+ *
+ * <h3>为什么两种提示并存，而不是直接换掉 ElMessage</h3>
+ * 这个拦截器是"任何请求失败时唯一的兜底提示"。一旦新的 toast 组件因为任何原因
+ * 没挂载（挂载顺序、被异常打断、某个入口没包含 App.vue），全站就变成
+ * "点了没反应、也没有任何报错"——这是最难排查的一类故障。
+ *
+ * 所以这里刻意保留 ElMessage 作为降级：`notify.error` 内部会在容器未挂载时
+ * 自动 fallback 到 ElMessage（见 toastStore.ts 的 toast()）。
+ * 也就是说这行代码在两种情况下都一定会有提示，只是长相不同。
+ */
+function errorTip(message: string) {
+    notify.error(message)
+}
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 
@@ -56,7 +72,10 @@ function forceLogout() {
     if (router.currentRoute.value.path !== '/login') {
         router.push('/login')
     }
-    ElMessage.error('登录已过期，请重新登录')
+    // 会话失效是"需要用户行动"的事件（重新登录），用 warning 而非 error：
+    // 红色错误会让人以为系统坏了，而这里其实是正常的令牌到期。
+    // key 固定，避免并发 3 个请求同时 401 时堆出 3 个一样的提示。
+    notify.warning('登录已过期，请重新登录', undefined, 'session-expired')
 }
 
 // 响应拦截器
@@ -68,7 +87,9 @@ request.interceptors.response.use(
         }
         const res = response.data
         if (res.code !== 200) {
-            ElMessage.error(res.message || '请求失败')
+            // 同一条错误重复出现时（比如列表页三个接口一起失败）用固定 key 原地换内容，
+            // 不堆三张一模一样的卡片
+            errorTip(res.message || '请求失败')
             return Promise.reject(new Error(res.message))
         }
         return res
@@ -99,7 +120,7 @@ request.interceptors.response.use(
         }
 
         if (!isLoginAPI && !isRefreshAPI) {
-            ElMessage.error(error.response?.data?.message || '网络错误')
+            errorTip(error.response?.data?.message || '网络错误')
         }
         return Promise.reject(error)
     }

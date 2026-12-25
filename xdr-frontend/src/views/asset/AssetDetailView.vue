@@ -1160,8 +1160,9 @@ async function submitOwner() {
     } else {
       ElMessage.error(res?.message || '保存失败')
     }
-  } catch (e: any) {
-    ElMessage.error(e?.response?.data?.message || '保存失败，请检查权限或网络')
+  } catch {
+    // 拦截器已按服务端 message 弹过错误提示，这里不再二次弹窗
+    // （原来这里又写了一条"保存失败，请检查权限或网络"，同一次失败会连出两个 toast）
   } finally {
     ownerSaving.value = false
   }
@@ -1280,8 +1281,8 @@ async function fetchHistoryData() {
     trafficPage.value = 1
     dnsPage.value = 1
   } catch (e) {
+    // 拦截器已提示，这里只记日志（原来还会再弹一条"获取历史快照失败"）
     console.error('Failed to fetch history', e)
-    ElMessage.error('获取历史快照失败')
   } finally {
     loading.value = false
   }

@@ -248,7 +248,13 @@ async function submitForm() {
 }
 
 function handleDelete(row: any) {
-  ElMessage.info('功能演示：此处将调用物理删除接口')
+  // 后端 /api/v1/policies 没有 DELETE 接口（只有 GET/POST 与命令类接口），
+  // 原来这里写的是「功能演示：此处将调用物理删除接口」——把开发期占位文案
+  // 直接暴露给了监管用户。策略删除的真实影响是"终端侧策略被撤回"，
+  // 不该由一句提示假装完成，所以明确告知不可用并说明替代路径。
+  // 参数保留：将来接上 DELETE 接口时直接用 row.id，模板不用改。
+  void row
+  ElMessage.warning('策略删除尚未提供：如需停用某条策略，请将其编辑为关闭状态后重新下发')
 }
 </script>
 

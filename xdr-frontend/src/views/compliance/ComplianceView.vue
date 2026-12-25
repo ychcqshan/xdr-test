@@ -393,7 +393,11 @@ function startFullAssessment() {
     ElMessage.warning('请先选择评估资产')
     return
   }
-  ElMessage.info('Agent 将在下个检查周期执行，结果自动刷新到本页')
+  // 注意措辞：这里只是把「已发生的检查结果」重新拉一遍，
+  // 并没有触发新的检查任务（合规检查由探针按周期自行执行）。
+  // 原来写"结果自动刷新到本页"是一个做不到的承诺——代码里没有轮询，
+  // 用户等十分钟会发现页面还是旧结果。
+  ElMessage.info('合规检查由 Agent 按检查周期自动执行；已重新拉取当前已有结果')
   loadResults()
 }
 

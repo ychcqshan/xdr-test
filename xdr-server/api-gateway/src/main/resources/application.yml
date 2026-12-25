@@ -41,7 +41,11 @@ spring:
         - id: threat-service
           uri: ${XDR_THREAT_URI:http://localhost:8004}
           predicates:
-            - Path=/api/v1/alerts/**,/api/v1/events/**
+            # detections 是「只检测不告警」的检测发现，落在 threat-service 库；
+            # 独立前缀而不是塞进 /alerts/**，避免被误当成告警走批量处置/导出。
+            # notifications 是派生视图（未处置告警 + 未研判检测发现），数据源同库，
+            # 所以放同一个上游而不是新起服务——单独起只能跨服务回查，白多一跳。
+            - Path=/api/v1/alerts/**,/api/v1/events/**,/api/v1/detections/**,/api/v1/notifications/**
 
         - id: policy-service
           uri: ${XDR_POLICY_URI:http://localhost:8005}

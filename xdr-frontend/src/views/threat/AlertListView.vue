@@ -666,8 +666,8 @@ async function showDetailById(id: string) {
     } else {
       ElMessage.error('该样本告警已不存在')
     }
-  } catch (e: any) {
-    ElMessage.error('加载样本失败：' + (e?.message || '网络异常'))
+  } catch {
+    // 拦截器已按服务端 message 提示（含"告警不存在"这类语义），不再二次弹窗
   } finally {
     detailLoading.value = false
   }
@@ -747,8 +747,8 @@ async function batchStatus(status: string) {
     }
     clearSelection()
     loadData()
-  } catch (e: any) {
-    ElMessage.error(e?.message || '批量操作失败')
+  } catch {
+    // 拦截器已提示（含越权/参数错误的具体原因）
   }
 }
 

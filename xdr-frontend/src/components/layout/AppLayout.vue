@@ -116,9 +116,26 @@
             <div class="kb-shortcut">⌘K</div>
           </div>
 
-          <el-badge :value="5" class="notice-badge" is-dot>
+          <!--
+            通知铃铛：此前是 <el-badge :value="5" is-dot> 纯硬编码，
+            没有点击行为、没有数据源——一个永远亮着却点不动的红点，
+            比不显示更容易让人不信任整个界面。
+            现在接真实未读数（未处置的严重/高危告警 + 未研判的检测发现）。
+          -->
+          <button
+            type="button"
+            class="notice-bell"
+            :class="{ 'has-unread': noticeStore.hasUnread }"
+            :aria-label="noticeStore.hasUnread ? `通知，${noticeStore.unread} 条待处理` : '通知'"
+            @click="noticeOpen = true"
+          >
             <el-icon><Bell /></el-icon>
-          </el-badge>
+            <span v-if="noticeStore.hasUnread" class="bell-badge">
+              {{ noticeStore.unread > 99 ? '99+' : noticeStore.unread }}
+            </span>
+          </button>
+
+          <NoticeCenter v-model:open="noticeOpen" />
           
           <div class="divider"></div>
           
@@ -156,10 +173,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { useNoticeStore } from '@/stores/notice'
 import { isSessionValid, clearSession } from '@/router'
+import NoticeCenter from '@/components/feedback/NoticeCenter.vue'
 import { 
   Menu as IconMenu, Platform, Warning, User, Monitor, SetUp, Search,
   Stamp, Upload, Memo, Checked, Bell, ArrowDown, Download, ChatDotRound
@@ -168,6 +187,8 @@ import {
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+const noticeStore = useNoticeStore()
+const noticeOpen = ref(false)
 
 /** 侧边栏折叠：只影响菜单自身宽度，右侧内容区自适应，不参与页面滚动 */
 const collapsed = ref(false)
@@ -189,8 +210,28 @@ onMounted(() => {
   if (!isSessionValid()) {
     clearSession()
     router.replace({ path: '/login', query: { redirect: route.fullPath } })
+    return
   }
+  // 只有会话有效才启动轮询：否则每 60 秒都会打一次 401，
+  // 拦截器随即触发 refresh → 失败 → 强制登出，形成"刚登录就被踢"的错觉
+  noticeStore.startPolling()
 })
+
+onBeforeUnmount(() => {
+  // 布局卸载（登出 / 跳登录页）时必须停：store 是单例，
+  // 不停的话定时器会一直跑，且下次登录再叠加一个
+  noticeStore.stopPolling()
+})
+
+// 登出时清掉未读，避免下一个账号登录瞬间看到上一个账号的红点
+watch(
+  () => authStore.token,
+  (t) => {
+    if (!t) {
+      noticeStore.reset()
+    }
+  }
+)
 
 const activeMenu = computed(() => route.path)
 const currentTitle = computed(() => (route.meta.title as string) || '')
@@ -451,10 +492,51 @@ function openSearch() {
   box-shadow: 0 2px 4px rgba(0,0,0,0.05);
 }
 
-.notice-badge {
-  cursor: pointer;
+/* 铃铛：32 高与用户头像同高，保持顶栏右侧视觉基线一致 */
+.notice-bell {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
   color: var(--text-secondary);
-  font-size: 20px;
+  font-size: 18px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.notice-bell:hover {
+  background: #F1F5F9;
+  border-color: rgba(226, 232, 240, 0.9);
+  color: var(--text-primary);
+}
+
+.notice-bell.has-unread {
+  color: var(--tone-red, #dc2626);
+}
+
+/* 数字徽标：贴右上角但不压住铃铛本体 */
+.bell-badge {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  background: var(--tone-red, #dc2626);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  border: 1.5px solid #F8FAFC;
 }
 
 .divider {

@@ -245,6 +245,80 @@ public class AuthService {
     }
 
     /**
+     * 启用/禁用账户 - S-AUTH-008 (Admin Only)。
+     *
+     * <p>禁用后该账号的登录会被 status=1 条件挡掉，下次登录即失败；
+     * 已签发的令牌不会立刻失效（无状态 JWT 的固有代价）。
+     * 要立即踢下线需要把令牌进黑名单——目前登出接口就是那个机制，
+     * 但枚举某用户的所有活跃令牌成本很高，这里不做，改为在页面上明确告诉运维
+     * "禁用后新登录立即失效，已登录会话在令牌过期前（最长 2 小时）仍可操作"。
+     */
+    public void updateStatus(String id, Integer status) {
+        if (status == null || (status != 0 && status != 1)) {
+            throw new com.xdr.common.exception.BusinessException(400, "状态只能是 0（禁用）或 1（启用）");
+        }
+        UserInfo user = userMapper.selectById(id);
+        if (user == null) {
+            throw new com.xdr.common.exception.BusinessException(404, "用户不存在");
+        }
+        // 不允许把自己锁死：运维误点自己那条禁用会让整个系统再也登不进去
+        if (status == 0 && "admin".equalsIgnoreCase(user.getLoginName())) {
+            throw new com.xdr.common.exception.BusinessException(400, "内置管理员账号不允许禁用");
+        }
+        UserInfo patch = new UserInfo();
+        patch.setId(id);
+        patch.setStatus(status);
+        userMapper.updateById(patch);
+    }
+
+    /**
+     * 删除后台用户 - S-AUTH-009 (Admin Only)。
+     *
+     * <p>走 MyBatis-Plus 逻辑删除（user_info 继承 BaseEntity 的 @TableLogic deleted），
+     * 而不是物理 DELETE：用户可能已在告警/检测记录里作为 handled_by 出现，
+     * 物理删除会让历史记录里的处置人变成一个查不到的名字。
+     * 逻辑删除后登录查询自动带 deleted=0，所以该账号再也登不进来。
+     */
+    public void deleteUser(String id) {
+        UserInfo user = userMapper.selectById(id);
+        if (user == null) {
+            throw new com.xdr.common.exception.BusinessException(404, "用户不存在");
+        }
+        if ("admin".equalsIgnoreCase(user.getLoginName())) {
+            throw new com.xdr.common.exception.BusinessException(400, "内置管理员账号不允许删除");
+        }
+        userMapper.deleteById(id);
+    }
+
+    /**
+     * 更新用户基本信息（不含口令）- S-AUTH-010 (Admin Only)。
+     *
+     * <p>只接受姓名/角色/单位/部门/岗位/联系方式，**不接受 loginName 与 password**：
+     * 改登录名会让历史记录里的操作人对不上；改口令必须走单独的改密流程
+     * （需要校验旧口令或重置确认），不能由一个"编辑资料"接口顺带完成。
+     */
+    public void updateProfile(String id, UserInfo patch) {
+        UserInfo user = userMapper.selectById(id);
+        if (user == null) {
+            throw new com.xdr.common.exception.BusinessException(404, "用户不存在");
+        }
+        UserInfo upd = new UserInfo();
+        upd.setId(id);
+        upd.setRealName(patch.getRealName());
+        upd.setRole(patch.getRole());
+        upd.setUnitLevel1(patch.getUnitLevel1());
+        upd.setUnitLevel2(patch.getUnitLevel2());
+        upd.setUnitLevel3(patch.getUnitLevel3());
+        upd.setUnitLevel4(patch.getUnitLevel4());
+        upd.setDepartment(patch.getDepartment());
+        upd.setPost(patch.getPost());
+        upd.setPhone(patch.getPhone());
+        upd.setEmail(patch.getEmail());
+        // updateById 会跳过 null 字段，"清空某个单位"必须写空串而不是 null
+        userMapper.updateById(upd);
+    }
+
+    /**
      * 验证Token是否在黑名单中
      */
     public boolean isTokenBlacklisted(String token) {

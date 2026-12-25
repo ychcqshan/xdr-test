@@ -533,7 +533,7 @@ async function viewDiff(row: any) {
     latestDiff.value = diffs.length ? diffs[0] : null
     diffVisible.value = true
   } catch {
-    ElMessage.error('获取基线明细失败')
+    // 拦截器已提示
   }
 }
 
@@ -543,7 +543,7 @@ async function viewItems(row: any) {
     itemRows.value = res.data || []
     itemsVisible.value = true
   } catch {
-    ElMessage.error('获取基线明细失败')
+    // 拦截器已提示
   }
 }
 

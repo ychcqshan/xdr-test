@@ -357,6 +357,15 @@ func (m *AuditMonitor) ScanProcOnce(ctx context.Context, proc *ProcessCollector)
 		m.mu.Unlock()
 		return
 	}
+	m.ScanProcEntries(ctx, entries)
+}
+
+// ScanProcEntries 对一份已采集好的进程列表做命令审计。
+//
+// 与 ScanProcOnce 分开是为了让调用方能**只采集一次 /proc** 同时喂给命令审计与进程链检测：
+// 两次 Collect() 会在两次之间插入进程生灭，导致两条链路看到互不一致的进程快照
+// （实际影响是链检测看到父进程、命令审计看不到子进程，表现为随机漏报）。
+func (m *AuditMonitor) ScanProcEntries(ctx context.Context, entries []processEntry) {
 	alive := make(map[string]bool, len(entries))
 	procScan.mu.Lock()
 	defer procScan.mu.Unlock()
