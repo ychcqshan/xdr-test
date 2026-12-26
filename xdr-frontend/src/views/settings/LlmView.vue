@@ -165,7 +165,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 import { CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import { getLlmConfig, saveLlmConfig, testLlm, type LlmConfigView, type LlmTestResult } from '@/api/llm'
 
@@ -271,11 +271,11 @@ function applyPreset(p: Preset) {
 
 async function doTest() {
   if (!form.baseUrl.trim()) {
-    ElMessage.warning('请先填接口地址')
+    notify.warning('请先填接口地址')
     return
   }
   if (!form.apiKey.trim() && !cfg.value?.hasApiKey) {
-    ElMessage.warning('请先填 API Key')
+    notify.warning('请先填 API Key')
     return
   }
   testing.value = true
@@ -288,7 +288,7 @@ async function doTest() {
     }
     if (form.apiKey.trim()) payload.apiKey = form.apiKey.trim()
     testResult.value = await testLlm(payload)
-    if (testResult.value.ok) ElMessage.success('连通正常')
+    if (testResult.value.ok) notify.success('连通正常', undefined, 'llm-test')
   } catch {
     // 拦截器已提示
   } finally {
@@ -299,11 +299,11 @@ async function doTest() {
 
 async function doSave() {
   if (form.enabled && (!form.baseUrl.trim() || !form.model.trim())) {
-    ElMessage.warning('启用前请填完整地址与模型名')
+    notify.warning('启用前请填完整地址与模型名')
     return
   }
   if (form.enabled && !form.apiKey.trim() && !cfg.value?.hasApiKey) {
-    ElMessage.warning('启用前请填 API Key')
+    notify.warning('启用前请填 API Key')
     return
   }
   saving.value = true
@@ -321,7 +321,7 @@ async function doSave() {
     const data = await saveLlmConfig(payload)
     cfg.value = data
     form.apiKey = ''
-    ElMessage.success(data.enabled ? '已保存并生效，问答将按新配置调用模型' : '已保存（模型当前为关闭状态）')
+    notify.success(data.enabled ? '已保存并生效' : '已保存', data.enabled ? '问答将按新配置调用模型' : '模型当前为关闭状态')
   } catch {
     // 拦截器已提示
   } finally {
@@ -334,7 +334,7 @@ async function quickDisable() {
   try {
     cfg.value = await saveLlmConfig({ enabled: false })
     form.enabled = false
-    ElMessage.success('已关闭模型，问答回到规则模式')
+    notify.success('已关闭模型', '问答回到规则模式')
   } finally {
     saving.value = false
   }

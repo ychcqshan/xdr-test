@@ -47,7 +47,7 @@
           :placeholder="f.placeholder || ''"
           :clearable="f.clearable !== false"
           :style="{ width: (f.width || 160) + 'px' }"
-          class="filter-control"
+          :class="['filter-control', f.key === 'keyword' ? 'filter-keyword' : '']"
           @keyup.enter="emitSearch()"
         />
       </el-form-item>

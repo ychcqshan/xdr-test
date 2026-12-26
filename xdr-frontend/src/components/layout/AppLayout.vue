@@ -110,11 +110,20 @@
         </div>
         
         <div class="nav-right">
-          <div class="search-trigger" @click="openSearch">
+          <!--
+            搜索入口。文案改成"搜索告警与终端"：它现在真的会跳到能搜的地方，
+            所以不该再写"功能与命令"——那是在承诺一个还不存在的命令面板。
+          -->
+          <button
+            type="button"
+            class="search-trigger"
+            aria-label="搜索告警与终端，快捷键 Ctrl 加 K"
+            @click="openSearch"
+          >
             <el-icon><Search /></el-icon>
-            <span>搜索功能与命令...</span>
-            <div class="kb-shortcut">⌘K</div>
-          </div>
+            <span>搜索告警与终端...</span>
+            <span class="kb-shortcut" aria-hidden="true">⌘K</span>
+          </button>
 
           <!--
             通知铃铛：此前是 <el-badge :value="5" is-dot> 纯硬编码，
@@ -217,10 +226,34 @@ onMounted(() => {
   noticeStore.startPolling()
 })
 
+/** 顶栏不受路由 meta 控制的那部分固定前缀 */
+const BASE_TITLE = 'XDR 终端安全检测平台'
+
+/**
+ * 页面标题带上待处理数。
+ *
+ * <p>轮询 60 秒一次，而用户大部分时间不在这个标签页上。铃铛上的数字
+ * 只有在切回来时才看得见，标签页标题才是"后台也能看到"的那个位置。
+ * 变成 `(6) XDR 终端安全检测平台` 之后，扫一眼任务栏就知道要不要回来。
+ *
+ * <p>为 0 时去掉前缀、恢复原名：留一个 `(0)` 会让标题变长又没信息，
+ * 而且和"没有通知"这件事在视觉上没法区分。
+ */
+watch(
+  () => noticeStore.unread,
+  (n) => {
+    if (typeof document === 'undefined') return
+    document.title = n > 0 ? `(${n > 99 ? '99+' : n}) ${BASE_TITLE}` : BASE_TITLE
+  },
+  { immediate: true }
+)
+
 onBeforeUnmount(() => {
   // 布局卸载（登出 / 跳登录页）时必须停：store 是单例，
   // 不停的话定时器会一直跑，且下次登录再叠加一个
   noticeStore.stopPolling()
+  // 标题也要复原：否则登录页会一直挂着上一个账号的 "(6)"
+  if (typeof document !== 'undefined') document.title = BASE_TITLE
 })
 
 // 登出时清掉未读，避免下一个账号登录瞬间看到上一个账号的红点
@@ -244,9 +277,69 @@ function handleCommand(cmd: string) {
   }
 }
 
+/**
+ * 顶栏搜索。
+ *
+ * <h3>为什么这里是"跳过去并聚焦"，而不是就地弹命令面板</h3>
+ * 本页此前是 `console.log('Open Command Palette')` —— 一个点了永远没反应的
+ * 搜索框，比不显示更伤信任（用户会以为是自己不会用）。
+ *
+ * <p>要做成真正的命令面板（跨告警/资产即时搜索、键盘上下选择），
+ * 需要一份能跨模块取数的索引，以及 5–8 个交互状态的处理，
+ * 那是独立一件事，不该混在"修提示与通知"里一起塞进来。
+ * 所以这一版先做真正有用的那部分：把你送到能搜的地方，并把光标放进去。
+ * 这样"点搜索"有了确定的结果，而不是一句日志。
+ *
+ * <p>⌘K / Ctrl+K 也走同一条：快捷键按下去有反应，比按下去毫无动静好。
+ */
 function openSearch() {
-  console.log('Open Command Palette')
+  // 告警是"事件"的主入口，关键词框就是本页的筛选条件
+  router.push({ path: '/alerts' })
+  focusSearchAfterNav()
 }
+
+/**
+ * 跳转后把焦点交给告警页的关键词框。
+ *
+ * <p>导航是异步的：立刻查 DOM 拿到的是上一页。
+ *
+ * <p><b>按时间重试，不按帧数。</b>踩过的坑：原来写
+ * `if (tries < 20) requestAnimationFrame(tick)` —— 20 帧在 60fps 下只有 330ms，
+ * 而列表页要挂载组件 + 首屏请求，往往 1 秒以后才把输入框渲染出来。
+ * 于是这个函数在元素还不存在时就把自己放弃了，
+ * 表现成"点了搜索、跳过去了、但光标没落进去"，而且不报任何错。
+ * 改成 2.5 秒上限、每 120ms 试一次，覆盖首屏慢的情况。
+ */
+function focusSearchAfterNav() {
+  const deadline = Date.now() + 2500
+  const tick = () => {
+    // 优先按类名找：FilterBar 给关键词框挂的就是 filter-keyword。
+    // 兜底再用 placeholder 匹配，这样将来换列表页（字段名不同）也还能聚焦。
+    const el = document.querySelector(
+      '.filter-keyword input, .filter-item-wide input, input[placeholder*="关键词"]'
+    ) as HTMLInputElement | null
+    if (el) {
+      el.focus()
+      el.select?.()
+      return
+    }
+    if (Date.now() < deadline) window.setTimeout(tick, 120)
+  }
+  // 先等一帧让路由切换开始，再进入轮询
+  requestAnimationFrame(() => window.setTimeout(tick, 60))
+}
+
+/** ⌘K / Ctrl+K：与点击搜索框等价。只在布局挂载期间生效 */
+function onGlobalKey(e: KeyboardEvent) {
+  const k = e.key.toLowerCase()
+  if ((e.metaKey || e.ctrlKey) && k === 'k') {
+    e.preventDefault()
+    openSearch()
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', onGlobalKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey))
 </script>
 
 <style scoped>
@@ -471,15 +564,24 @@ function openSearch() {
   height: 40px;
   padding: 0 16px;
   background: #F1F5F9;
+  /* 改成 button 之后要显式清掉浏览器默认外观，否则会多出一圈边框与内阴影 */
+  border: 1px solid transparent;
   border-radius: 12px;
   color: var(--text-muted);
+  font-family: inherit;
   font-size: 13px;
+  text-align: left;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background 0.2s, border-color 0.2s;
 }
 
 .search-trigger:hover {
   background: #E2E8F0;
+}
+
+.search-trigger:focus-visible {
+  outline: 2px solid var(--tone-indigo, #4f46e5);
+  outline-offset: 2px;
 }
 
 .kb-shortcut {

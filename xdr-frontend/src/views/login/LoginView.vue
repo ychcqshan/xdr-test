@@ -55,7 +55,8 @@
 import { ref, reactive } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { ElMessage, type FormInstance } from 'element-plus'
+import { type FormInstance } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 import { User, Lock, Checked } from '@element-plus/icons-vue'
 
 const router = useRouter()
@@ -77,11 +78,7 @@ async function handleLogin() {
   loading.value = true
   try {
     await authStore.login(form.username, form.password)
-    ElMessage({
-      message: '认证成功，正在进入工作台',
-      type: 'success',
-      duration: 2000
-    })
+    notify.success('认证成功', '正在进入工作台')
     // 被守卫拦下来的访问带上 redirect，登录后回原页，避免每次都掉到概览页
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
     router.push(redirect && redirect.startsWith('/') ? redirect : '/dashboard')
@@ -89,7 +86,9 @@ async function handleLogin() {
     // 后端把"用户名或密码错误"和"账号被禁用"都走 401，
     // 具体文案在响应体 message 里，优先透出真实原因，不要一律盖成"凭据不准确"
     const msg = e?.response?.data?.message || e?.message || '身份验证失败，请检查凭据'
-    ElMessage.error(msg)
+    // 登录接口是拦截器**不弹**的唯一例外（它把 401 留给页面自己解释），
+    // 所以这里必须自己提示，但用同一套外观。
+    notify.error(msg, undefined, 'login-fail')
   } finally {
     loading.value = false
   }

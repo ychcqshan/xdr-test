@@ -208,7 +208,7 @@ import { useRouter } from 'vue-router'
 import dayjs from 'dayjs'
 import { getAssets, exportAssets } from '@/api/asset'
 import { Platform, Search } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 // 统一查询条：各列表共用同一套布局与交互，避免"每个列表查询体验都不一样"
 import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
 
@@ -369,6 +369,12 @@ function onSelectionChange(rows: any[]) {
  */
 async function downloadCsv(params: Record<string, any>, fileName: string) {
   exporting.value = true
+  /*
+    导出是耗时工作：5000 条要等几秒。所以用 progress 形态占住那个位置，
+    在**同一张卡**上变成结果 —— 而不是点完按钮什么都不说、几秒后才冒出一句"已导出"。
+    离开这个页面时卡还在，用户能看见它到底成没成。
+  */
+  const key = notify.progress('正在导出资产台账…', '导出完成后可直接在浏览器下载列表中取用')
   try {
     const res: any = await exportAssets(params)
     const contentType = res.headers?.['content-type'] || ''
@@ -376,7 +382,8 @@ async function downloadCsv(params: Record<string, any>, fileName: string) {
     if (contentType.includes('application/json')) {
       const text = await (res.data as Blob).text()
       const err = JSON.parse(text || '{}')
-      ElMessage.error(err.message || '导出失败')
+      // 服务端明确拒绝（权限/参数）：这不是"网络抖动"，把原话给人看
+      notify.settle(key, 'error', err.message || '导出失败')
       return
     }
 
@@ -389,9 +396,10 @@ async function downloadCsv(params: Record<string, any>, fileName: string) {
     link.click()
     link.remove()
     URL.revokeObjectURL(url)
-    ElMessage.success('台账已导出')
+    notify.settle(key, 'success', '台账已导出', fileName)
   } catch (e: any) {
-    ElMessage.error('导出失败：' + (e?.message || '网络异常'))
+    // 拦截器已弹过网络层错误，这里只把这张 progress 卡收尾，不再叠第二个提示
+    notify.settle(key, 'error', '导出失败', e?.message || '网络异常')
   } finally {
     exporting.value = false
   }
@@ -404,7 +412,7 @@ function handleExportAll() {
 
 function handleExportSelected() {
   if (!selectedIds.value.length) {
-    ElMessage.warning('请先勾选需要导出的资产')
+    notify.warning('请先勾选需要导出的资产')
     return
   }
   downloadCsv({ ids: selectedIds.value.join(',') }, `资产台账-选中${selectedIds.value.length}台.csv`)

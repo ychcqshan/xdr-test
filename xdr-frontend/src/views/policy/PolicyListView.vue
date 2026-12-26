@@ -132,7 +132,7 @@ import { ref, reactive, onMounted } from 'vue'
 import { getPolicies, savePolicy } from '@/api/policy'
 import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
 import { Plus } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 
 const policies = ref<any[]>([])
 const loading = ref(false)
@@ -241,10 +241,20 @@ function handleEdit(row: any) {
 
 async function submitForm() {
   if (form.value.scope === 'GLOBAL') form.value.targetId = ''
-  await savePolicy(form.value)
-  ElMessage.success('策略已更新并推送至相关Agent')
-  dialogVisible.value = false
-  loadData()
+  /*
+    下发是"派发出去等终端来取"，不是"已经生效"。
+    离线终端要等它下次上线，所以这里用带补充说明的成功提示，
+    不让"已推送"读成"全网点都改好了"。
+  */
+  const key = notify.progress('正在保存并下发策略…', '终端将在下次拉取周期应用')
+  try {
+    await savePolicy(form.value)
+    notify.settle(key, 'success', '策略已更新并下发', '在线终端会在下个拉取周期生效，离线终端上线后生效')
+    dialogVisible.value = false
+    loadData()
+  } catch (e: any) {
+    notify.settle(key, 'error', '策略下发失败', e?.message || undefined)
+  }
 }
 
 function handleDelete(row: any) {
@@ -254,7 +264,7 @@ function handleDelete(row: any) {
   // 不该由一句提示假装完成，所以明确告知不可用并说明替代路径。
   // 参数保留：将来接上 DELETE 接口时直接用 row.id，模板不用改。
   void row
-  ElMessage.warning('策略删除尚未提供：如需停用某条策略，请将其编辑为关闭状态后重新下发')
+  notify.warning('策略删除暂不可用', '如需停用某条策略，请把它编辑为关闭状态后重新下发')
 }
 </script>
 

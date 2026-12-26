@@ -838,7 +838,7 @@
 import { ref, onMounted, computed, watch, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { getAssetDetail, getAssetDetails, getAssetTimeline, getAssetEvents, saveAssetUser } from '@/api/asset'
-import { ElMessage } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 import { 
   Platform, Refresh, ArrowLeft, UserFilled,
   InfoFilled, Calendar, Connection, Monitor,
@@ -1146,19 +1146,19 @@ function openOwnerDialog() {
 
 async function submitOwner() {
   if (!agentId) {
-    ElMessage.error('缺少终端标识，无法保存')
+    notify.error('缺少终端标识，无法保存')
     return
   }
   ownerSaving.value = true
   try {
     const res: any = await saveAssetUser(agentId, { ...ownerForm.value })
     if (res?.code === 200) {
-      ElMessage.success('登记信息已保存')
+      notify.success('登记信息已保存')
       ownerDialogVisible.value = false
       // 重新拉详情：归属会影响侧边栏与列表，只改本地态会和服务端不一致
       await fetchData()
     } else {
-      ElMessage.error(res?.message || '保存失败')
+      notify.error(res?.message || '保存失败')
     }
   } catch {
     // 拦截器已按服务端 message 弹过错误提示，这里不再二次弹窗
@@ -1239,7 +1239,7 @@ async function fetchHistoryData() {
     // Convert HostAssetRecord list to details format
     const historyRecords = res.data
     if (!historyRecords || historyRecords.length === 0) {
-      ElMessage.info('该时间点暂无历史快照数据')
+      notify.info('该时间点暂无历史快照数据')
       return
     }
     const newDetails = {

@@ -179,7 +179,8 @@ import {
   Refresh, Download, Search, CircleCheckFilled,
   CircleCloseFilled, InfoFilled
 } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 import { getComplianceStandards, getComplianceResults } from '@/api/compliance'
 import { getAssets } from '@/api/asset'
 import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
@@ -372,7 +373,7 @@ async function loadResults() {
 
 function exportReport() {
   if (!findings.value.length) {
-    ElMessage.warning('当前没有可导出的检查结果')
+    notify.warning('当前没有可导出的检查结果')
     return
   }
   const header = '检查项,结论,说明\n'
@@ -390,14 +391,14 @@ function exportReport() {
 
 function startFullAssessment() {
   if (!agentId.value) {
-    ElMessage.warning('请先选择评估资产')
+    notify.warning('请先选择评估资产')
     return
   }
   // 注意措辞：这里只是把「已发生的检查结果」重新拉一遍，
   // 并没有触发新的检查任务（合规检查由探针按周期自行执行）。
   // 原来写"结果自动刷新到本页"是一个做不到的承诺——代码里没有轮询，
   // 用户等十分钟会发现页面还是旧结果。
-  ElMessage.info('合规检查由 Agent 按检查周期自动执行；已重新拉取当前已有结果')
+  notify.info('已重新拉取当前已有结果', '合规检查由 Agent 按检查周期自动执行，本页不会实时刷新')
   loadResults()
 }
 

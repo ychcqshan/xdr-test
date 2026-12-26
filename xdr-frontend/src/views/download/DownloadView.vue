@@ -74,7 +74,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 import { Download, Monitor, Platform } from '@element-plus/icons-vue'
 import { getAgentDownloadTicket } from '@/api/upgrade'
 
@@ -104,9 +104,9 @@ const downloadAgent = async (os: 'windows' | 'win7' | 'linux') => {
     document.body.appendChild(link)
     link.click()
     link.remove()
-    ElMessage.success('已开始下载，可在浏览器下载列表中查看进度')
+    notify.success('已开始下载', '可在浏览器下载列表中查看进度')
   } catch (e: any) {
-    ElMessage.error('下载失败：' + (e?.message || '网络异常'))
+    notify.error('下载失败', e?.message || '网络异常')
   } finally {
     downloading.value = ''
   }
@@ -128,9 +128,9 @@ const copyCommand = (os: string) => {
   const cmd = `curl -L -o ${fileName} "${base}/api/v1/upgrades/agent/${platform}" -H "Authorization: Bearer ${token}"`
 
   navigator.clipboard.writeText(cmd).then(() => {
-    ElMessage.success('下载命令已复制（已带上当前登录凭证）')
+    notify.success('下载命令已复制', '已带上当前登录凭证', 'copy-cmd')
   }).catch(() => {
-    ElMessage.error('复制失败，请手动选择复制')
+    notify.error('复制失败', '请手动选中命令复制', 'copy-cmd')
   })
 }
 </script>

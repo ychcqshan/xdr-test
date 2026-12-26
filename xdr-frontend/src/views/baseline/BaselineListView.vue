@@ -272,7 +272,8 @@ import {
 import { getAssets } from '@/api/asset'
 import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
 import { Plus, Compass, Connection, Switch } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 
 const activeType = ref('PROCESS')
 const tabs = [
@@ -571,7 +572,7 @@ async function handleBatchLearning() {
     .filter((id: string) => id && !existing.has(id))
 
   if (!targets.length) {
-    ElMessage.warning(
+    notify.warning(
       terminals.value.length
         ? `全部 ${terminals.value.length} 台终端都已有${typeLabel(activeType.value)}基线，无需学习`
         : '还没有终端上报，先确认探针已安装并在线'
@@ -582,6 +583,8 @@ async function handleBatchLearning() {
   batchLoading.value = true
   let ok = 0
   let fail = 0
+  // 逐台下发是串行网络请求，50 台要十几秒 —— 用 progress 占位，别让点完就静默
+  const key = notify.progress('正在下发基线学习指令…', `目标 ${Math.min(targets.length, 50)} 台终端`)
   for (const agentId of targets.slice(0, 50)) {
     try {
       await startLearning(agentId, activeType.value, 24)
@@ -591,7 +594,12 @@ async function handleBatchLearning() {
     }
   }
   batchLoading.value = false
-  ElMessage.success(`已对 ${ok} 台终端发起学习（24 小时采样）${fail ? `，${fail} 台失败` : ''}`)
+  // 有失败就用 warning 色：这不是全成功，不能拿绿色勾盖过去
+  notify.settle(
+    key,
+    fail ? 'warning' : 'success',
+    `已对 ${ok} 台终端发起学习（24 小时采样）${fail ? `，${fail} 台失败` : ''}`
+  )
   await fetchBaselines()
 }
 
@@ -604,14 +612,15 @@ function handleCreate() {
 
 async function submitCreate() {
   if (!createForm.agentId) {
-    ElMessage.warning('请选择要建立基线的终端')
+    notify.warning('请选择要建立基线的终端')
     return
   }
   creating.value = true
   try {
     await startLearning(createForm.agentId, activeType.value, createForm.durationHours)
-    ElMessage.success(
-      `已启动${typeLabel(activeType.value)}基线学习，采样 ${createForm.durationHours} 小时，期间探针每轮上报都会被计入`
+    notify.success(
+      `已启动${typeLabel(activeType.value)}基线学习，采样 ${createForm.durationHours} 小时`,
+      '期间探针每轮上报都会被计入，到期自动成稿'
     )
     createVisible.value = false
     await fetchBaselines()
@@ -636,12 +645,14 @@ async function handleCompleteLearning(row: any) {
     const res: any = await completeLearning(row.agentId, row.type)
     const d = res.data || {}
     if (d.finished) {
-      ElMessage.success(
-        `成稿 ${d.kept} 条（采样 ${d.rounds} 轮、共 ${d.sampled} 项），状态：${statusLabel(d.status)}`
+      notify.success(
+        `成稿 ${d.kept} 条，状态：${statusLabel(d.status)}`,
+        `采样 ${d.rounds} 轮、共 ${d.sampled} 项`
       )
       await fetchBaselines()
     } else {
-      ElMessage.warning(`未成稿：${d.reason || '采样不足'}`)
+      // 未成稿不是"操作错了"，是采样不够 —— 具体原因必须给出来，否则用户只会反复重试
+      notify.warning('未成稿', `原因：${d.reason || '采样不足'}`)
     }
   } catch (e: any) {
     if (e !== 'cancel' && e !== 'close') { /* 拦截器已提示 */ }
@@ -660,7 +671,7 @@ async function handleCopy(row: any) {
     const value = result?.value
     if (!value) return
     await copyBaseline(row.agentId, String(value).trim(), row.type)
-    ElMessage.success('基线已克隆，目标终端需审核后生效')
+    notify.success('基线已克隆', '目标终端需审核后生效')
     await fetchBaselines()
   } catch (e: any) {
     if (e !== 'cancel' && e !== 'close') { /* 拦截器已提示 */ }
@@ -675,7 +686,7 @@ async function handleCopy(row: any) {
 async function handlePromote(row: any) {
   if (!row) return
   if (row.status !== 'ACTIVE') {
-    ElMessage.warning('只有已固化（ACTIVE）的基线才能设为模板，请先固化为基线')
+    notify.warning('只有已固化（ACTIVE）的基线才能设为模板', '请先固化为基线')
     return
   }
   try {
@@ -686,7 +697,7 @@ async function handlePromote(row: any) {
       { confirmButtonText: '设为模板', cancelButtonText: '取消', type: 'warning', customClass: 'elite-message-box' }
     )
     await promoteToTemplate(row.id || row.baselineId)
-    ElMessage.success('已设为全网模板，终端下次上报时自动按模板建档')
+    notify.success('已设为全网模板', '终端下次上报时自动按模板建档')
     await fetchBaselines()
   } catch (e: any) {
     if (e !== 'cancel' && e !== 'close') { /* 拦截器已提示 */ }
@@ -702,7 +713,7 @@ async function handleApprove(row: any) {
       { confirmButtonText: '立即固化', cancelButtonText: '取消', type: 'warning', customClass: 'elite-message-box' }
     )
     await approveBaseline(row.agentId, row.type)
-    ElMessage.success('基线已固化')
+    notify.success('基线已固化')
     diffVisible.value = false
     await fetchBaselines()
   } catch (e: any) {

@@ -70,14 +70,19 @@
           class="elite-table no-border-table"
           row-key="id"
           @selection-change="onSelectionChange"
-        >
-          <!-- 多选列固定左侧：列表可横向滚动时勾选框始终可见 -->
+        >          <!-- 多选列固定左侧：列表可横向滚动时勾选框始终可见 -->
           <el-table-column type="selection" width="46" fixed="left" reserve-selection />
           <!-- show-overflow-tooltip 让标题单行省略、悬浮看全文：
                允许折行会让每行高度随标题长度参差，十几行列表扫读时很费眼。 -->
-          <el-table-column prop="title" label="威胁事件名称" min-width="260" show-overflow-tooltip>
+          <el-table-column prop="title" label="威胁事件名称" min-width="150" show-overflow-tooltip>
             <template #default="{ row }">
-              <div class="event-title-cell">
+              <!--
+                标题本身就是"查看详情"的入口。
+                此前详情只能从右侧一个没有文字的显示器图标进入，tooltip 还叫
+                「情报详情分析」——没人会想到去点它。列表里最想点的东西就是标题，
+                让它可点，是最符合直觉的做法；右侧按钮保留给"明确知道要干什么"的人。
+              -->
+              <div class="event-title-cell is-clickable" @click="showDetail(row)">
                 <span class="event-title-text">{{ row.title }}</span>
                 <span class="event-id-sub">
                   <el-tag size="small" effect="plain" class="type-tag">{{ threatLabel(row.threatType) }}</el-tag>
@@ -87,7 +92,15 @@
             </template>
           </el-table-column>
           
-          <el-table-column prop="level" label="危险指数" width="120">
+          <!--
+            危险指数 / 响应状态各只需放下「高危」「待处理」这类 3-5 字短词（实测内容宽 22 / 33，
+            加内边距 24 后 68 就够），此前各占 120，两条加起来白占了 104px。
+            而表格 9 列总宽一度到 1314，容器只有 1058，于是在默认滚动位置（scrollLeft=0）
+            固定右列会盖住「发现时间」，看起来像"列被挤没了"——实际是横向滚不动的错觉，
+            滚动条在 1058 宽里要滑 256px 才看得到时间。把短词列的余量收回来喂给表格总宽，
+            才是不让固定列遮挡的正解；单纯调「管理操作」的 120/128/150 只会在别处挤出新问题。
+          -->
+          <el-table-column prop="level" label="危险指数" min-width="86">
             <template #default="{ row }">
               <div class="severity-pill" :class="row.level.toLowerCase()">
                 <span class="severity-indicator"></span>
@@ -96,7 +109,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column prop="status" label="响应状态" width="120">
+          <el-table-column prop="status" label="响应状态" min-width="92">
             <template #default="{ row }">
               <el-tag :type="statusTagType(row.status)" effect="light" class="elite-tag">
                 {{ statusLabel(row.status) }}
@@ -104,7 +117,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="受影响终端" min-width="200">
+          <el-table-column label="受影响终端" min-width="116">
             <template #default="{ row }">
               <div class="endpoint-cell">
                 <span class="endpoint-ip">{{ row.ipAddress || '—' }}</span>
@@ -113,30 +126,44 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="所属单位" min-width="160" show-overflow-tooltip>
+          <!-- 单位路径允许折行（两行：86 / 78px），比单行串 166px 省 54px。
+               原来挂 show-overflow-tooltip 单行省略，用户必须悬停才知道上级单位，
+               而单位恰恰是"这条告警该找谁"的关键信息，宁可让它占两行。 -->
+          <el-table-column label="所属单位" min-width="108">
             <template #default="{ row }">
-              <span>{{ unitPath(row) }}</span>
+              <span class="unit-cell">{{ unitPath(row) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="责任人" width="100">
+          <!-- 104 而不是 100：真实文本「人工填写用户」量到 78px，
+               单元格两侧各 12px 内边距后只剩 76px，差 2px 就折成人/工…这种最难看的样子。
+               多给 4px 换回一整行，代价从「所属单位」的余量里出。 -->
+          <el-table-column label="责任人" min-width="102">
             <template #default="{ row }">
               <span>{{ row.responsiblePerson || '未登记' }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column prop="createdAt" label="发现时间" width="180" />
+          <el-table-column prop="createdAt" label="发现时间" min-width="104">
+            <!-- 日期与时间分两行：单行串「2026-12-26T15:03:02」实测 121px，
+                 折成 66px + 61px 两行后 110px 就放得下，省出来的宽度还给标题列。 -->
+            <template #default="{ row }">
+              <div class="time-cell">
+                <span class="time-date">{{ fmtDate(row.createdAt) }}</span>
+                <span class="time-clock">{{ fmtClock(row.createdAt) }}</span>
+              </div>
+            </template>
+          </el-table-column>
 
-          <el-table-column label="管理操作" width="120" fixed="right" align="center">
+          <el-table-column label="管理操作" width="112" fixed="right" align="center">
             <template #default="{ row }">
               <div class="action-icons">
-                <el-tooltip content="情报详情分析" placement="top">
-                  <el-button circle size="small" @click="showDetail(row)">
-                    <el-icon><Monitor /></el-icon>
-                  </el-button>
-                </el-tooltip>
+                <!-- 入口改成有文字的主按钮：显示器图标 +「情报详情分析」这两个词都不指向"详情" -->
+                <el-button size="small" text class="detail-btn" @click="showDetail(row)">
+                  <el-icon><Document /></el-icon>详情
+                </el-button>
                 <el-dropdown trigger="click" class="ml-2">
                   <el-tooltip content="更多处置动作" placement="top">
-                    <el-button circle size="small">
+                    <el-button circle size="small" aria-label="更多处置动作">
                       <el-icon><MoreFilled /></el-icon>
                     </el-button>
                   </el-tooltip>
@@ -173,7 +200,7 @@
         >
           <el-table-column label="事件（终端 + 类型 + 标题）" min-width="300" show-overflow-tooltip>
             <template #default="{ row }">
-              <div class="event-title-cell">
+              <div class="event-title-cell is-clickable" @click="showDetailById(row.sampleId)">
                 <span class="event-title-text">{{ row.title }}</span>
                 <span class="event-id-sub">
                   <el-tag size="small" effect="plain" class="type-tag">{{ threatLabel(row.threatType) }}</el-tag>
@@ -225,8 +252,13 @@
 
           <el-table-column label="操作" width="110" fixed="right" align="center">
             <template #default="{ row }">
+              <!--
+                「查看样本」改成「详情」：归并行打开的是这组事件里的一条代表告警，
+                它展示的仍是那条告警的完整情报，不是"样本"这种分析术语。
+                两个视图用同一个词，才不会让人以为这里是另一个东西。
+              -->
               <el-button size="small" text class="elite-button" @click="showDetailById(row.sampleId)">
-                查看样本
+                详情
               </el-button>
             </template>
           </el-table-column>
@@ -382,7 +414,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { getAlerts, getAlertDetail, updateAlertStatus, exportAlerts, batchUpdateAlertStatus, getAlertGroups } from '@/api/alert'
 import { triggerForensics } from '@/api/asset'
 import {
@@ -392,10 +425,13 @@ import {
 } from '@/utils/alertEvidence'
 import { 
   Refresh, ArrowDown, Check, Select, Warning, 
-  WarningFilled, Monitor, MoreFilled, Document, Aim, Download
+  WarningFilled, MoreFilled, Document, Aim, Download
 } from '@element-plus/icons-vue'
-import { ElMessage, ElNotification } from 'element-plus'
+import { ElMessageBox, ElNotification } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
+
+const route = useRoute()
 
 const alerts = ref<any[]>([])
 const total = ref(0)
@@ -480,7 +516,7 @@ function showDetail(row: any) {
 async function handleForensics() {
   const agentId = currentAlert.value?.agentId
   if (!agentId) {
-    ElMessage.warning('该告警缺少终端标识，无法下发取证指令')
+    notify.warning('该告警缺少终端标识', '无法下发取证指令')
     return
   }
   triggering.value = true
@@ -589,7 +625,56 @@ const filterFields: FilterField[] = [
  * 天然满足"回显必须与结果一致"的要求。
  */
 
-onMounted(() => loadData())
+/**
+ * 从 URL 上取初始筛选条件。
+ *
+ * <h3>为什么必须有这一步</h3>
+ * 通知中心里点一条「某终端高危告警」，跳的是 `/alerts?keyword=AGENT-xxx`。
+ * 但本页此前从不读 `route.query`——于是"点了通知想去看那条告警"的实际结果是
+ * 跳到告警列表第一页、筛选条件全空。用户看到的是一整张他没筛过的表，
+ * 要么自己再去翻二十页，要么以为通知里的内容不存在。
+ * 「点了能落到那条东西上」是通知可用的前提，比样式重要。
+ *
+ * <p>只认 `keyword`：这是后端 NotificationService 唯一会拼进 route 的参数。
+ * 其余筛选条件（level/status/…）不在此处解析，避免出现"URL 里写了但没人读"的
+ * 假接口——需要时再按同样方式扩展。
+ */
+function applyQueryFilters() {
+  const kw = route.query.keyword
+  if (typeof kw === 'string' && kw.trim()) {
+    filters.keyword = kw.trim()
+    return true
+  }
+  return false
+}
+
+onMounted(() => {
+  const fromQuery = applyQueryFilters()
+  loadData()
+  if (fromQuery) {
+    // 从通知点进来：说明一下"这张表是被筛过的"，否则用户会以为系统只剩这几条
+    notify.info(
+      `已按「${filters.keyword}」筛选`,
+      '这是从通知点进来时带入的条件，点「重置」可看全部告警',
+      'alert-deeplink'
+    )
+  }
+})
+
+/**
+ * 同一页面内再点另一条通知：组件不会重新 mount，只变 query。
+ * 不监听的话第二次点击看起来就是"没反应"。
+ */
+watch(
+  () => route.query.keyword,
+  (kw) => {
+    const next = typeof kw === 'string' ? kw.trim() : ''
+    if (!next || next === filters.keyword) return
+    filters.keyword = next
+    page.value = 1
+    loadData()
+  }
+)
 
 /** 点"查询"：回到第一页再取数，否则在第 5 页筛选后可能落在空页 */
 function search() {
@@ -664,7 +749,7 @@ async function showDetailById(id: string) {
       currentAlert.value = res.data
       dialogVisible.value = true
     } else {
-      ElMessage.error('该样本告警已不存在')
+      notify.error('该样本告警已不存在', '可能已被其他分析人员删改')
     }
   } catch {
     // 拦截器已按服务端 message 提示（含"告警不存在"这类语义），不再二次弹窗
@@ -678,6 +763,23 @@ function fmtTime(v: string) {
   return String(v).replace('T', ' ').slice(0, 19)
 }
 
+/*
+  发现时间拆成日期 / 时刻两个字段，供表格两行展示。
+  单行串「2026-12-26T15:03:02」实测 121px 宽，而两行最宽的一行只有 66px，
+  所以列宽可以从 180 收到 110，把 70px 让给「威胁事件名称」——
+  那张表 9 列合计一度 1314px，塞进 1058px 的容器里，
+  默认滚动位置（scrollLeft=0）时固定右列会直接盖住时间列。
+*/
+function fmtDate(v: string) {
+  if (!v) return '—'
+  return String(v).replace('T', ' ').slice(0, 10)
+}
+
+function fmtClock(v: string) {
+  if (!v) return ''
+  return String(v).replace('T', ' ').slice(11, 19)
+}
+
 /**
  * 导出当前筛选结果。
  *
@@ -686,6 +788,7 @@ function fmtTime(v: string) {
  */
 async function exportCsv() {
   exporting.value = true
+  const key = notify.progress('正在导出告警台账…', '导出完成后可直接在浏览器下载列表中取用')
   try {
     const res: any = await exportAlerts(buildParams(false))
     const contentType = res.headers?.['content-type'] || ''
@@ -693,7 +796,7 @@ async function exportCsv() {
     if (contentType.includes('application/json')) {
       const text = await (res.data as Blob).text()
       const err = JSON.parse(text || '{}')
-      ElMessage.error(err.message || '导出失败')
+      notify.settle(key, 'error', err.message || '导出失败')
       return
     }
 
@@ -706,9 +809,9 @@ async function exportCsv() {
     link.click()
     link.remove()
     URL.revokeObjectURL(url)
-    ElMessage.success('告警台账已导出')
+    notify.settle(key, 'success', '告警台账已导出')
   } catch (e: any) {
-    ElMessage.error('导出失败：' + (e?.message || '网络异常'))
+    notify.settle(key, 'error', '导出失败', e?.message || '网络异常')
   } finally {
     exporting.value = false
   }
@@ -727,10 +830,40 @@ function clearSelection() {
  *
  * 必须把 skipped 告诉用户：越权或不存在的 id 会被后端静默跳过，
  * 只说"操作成功"会让用户以为 100 条全改了。
+ *
+ * <p><b>「误报忽略」要事前确认，其余两种不用。</b>
+ * 判据不是"哪个更严重"，而是"错了之后怎么回来"：
+ * 「标记已确认」「标记已解决」错了可以再点一次改回去，成本一次点击；
+ * 而忽略是把告警从待处理队列里整体抹掉——它恰恰是唯一一个
+ * "批量做完之后你再也看不见这批告警"的操作，逐条翻回去的成本
+ * 和误点一次的成本完全不对等。这种不对称才需要拦住。
+ * <p>不做事后 Undo：忽略 200 条之后逐条撤回不现实，
+ * 给出一个点了也撤不干净的撤销按钮，比确认框更糟。
  */
 async function batchStatus(status: string) {
   if (!selectedIds.value.length) return
   const label = statusLabel(status)
+
+  if (status === 'IGNORED') {
+    const n = selectedIds.value.length
+    try {
+      await ElMessageBox.confirm(
+        `把这 ${n} 条告警标记为「误报忽略」？` +
+        '忽略后它们会从待处理列表中移除，只能到「已忽略」筛选下逐条找回。',
+        '批量忽略',
+        {
+          confirmButtonText: `忽略 ${n} 条`,
+          cancelButtonText: '取消',
+          type: 'warning',
+          customClass: 'elite-message-box',
+        }
+      )
+    } catch {
+      // 用户取消：ElMessageBox 以 reject 表达取消，不该弹错误
+      return
+    }
+  }
+
   try {
     const res = await batchUpdateAlertStatus({
       ids: selectedIds.value,
@@ -741,9 +874,9 @@ async function batchStatus(status: string) {
     const updated = res.data?.updated ?? 0
     const skipped = res.data?.skipped ?? 0
     if (skipped > 0) {
-      ElMessage.warning(`${label} ${updated} 条，${skipped} 条跳过（无权或不存在的记录）`)
+      notify.warning(`${label} ${updated} 条，${skipped} 条跳过`, '跳过的记录无权修改或已不存在', 'alert-batch')
     } else {
-      ElMessage.success(`已将 ${updated} 条告警标记为${label}`)
+      notify.success(`已将 ${updated} 条告警标记为${label}`, undefined, 'alert-batch')
     }
     clearSelection()
     loadData()
@@ -769,7 +902,7 @@ function resetFilters() {
 async function handleAlert(id: string, status: string) {
   try {
     await updateAlertStatus(id, { status, operator: localStorage.getItem('username') || '' })
-    ElMessage.success('状态已成功更新')
+    notify.success('状态已更新', undefined, 'alert-status')
     loadData()
   } catch { /* error handled by interceptor */ }
 }
@@ -925,9 +1058,76 @@ function unitPath(row: any) {
   padding: 0 16px;
 }
 
+/*
+  窄屏保护：9 列的最小宽度加起来约 1010px。
+  视口 ≥1366 时容器够宽，各列按 min-width 等比拉伸，一张表刚好铺满，不需要滚动。
+  但 1280 的笔记本（容器只有 924px）装不下，El-Table 会把 min-width 列继续压缩，
+  导致「高危」被挤成竖排两字、IP 被折成 192.168.43.10 / 2 —— 比滚动难看得多。
+  这里给表格一个硬下限：装不下时宁可横向滚动（勾选框与操作列都已 fixed），
+  也不许把单元格压成竖排。
+*/
+.table-wrapper-elite :deep(.el-table__body),
+.table-wrapper-elite :deep(.el-table__header) {
+  min-width: 1010px;
+}
+
 .event-title-cell {
   display: flex;
   flex-direction: column;
+}
+
+/*
+  标题可点：整块是"查看详情"的入口。
+  悬停时标题变 accent 色 + 出现下划线，让人知道这里能点；
+  光标改成手型，否则鼠标停在文字上没有任何反馈。
+*/
+.event-title-cell.is-clickable {
+  cursor: pointer;
+}
+
+.event-title-cell.is-clickable:hover .event-title-text {
+  color: var(--tone-indigo);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/*
+  详情按钮：有文字，才有人知道它是详情。
+  用 text 变体而不是带边框的按钮：这一列固定在最右侧，加边框会吃掉宽度，
+  把「发现时间」挤出可视区（宽度从 120 涨到 150 时就这样挤过一次）。
+  文字 + 图标已经足够表达"可点"，不需要再加一圈框。
+*/
+.detail-btn {
+  border-radius: 8px;
+  padding: 0 6px;
+  height: 24px;
+  font-size: 12.5px;
+}
+
+/* 时间两行：日期在上、时刻在下，等宽数字让整列左沿对齐 */
+.time-cell {
+  display: flex;
+  flex-direction: column;
+  line-height: 16px;
+}
+
+/* 单位路径折行显示，不在中间断词 */
+.unit-cell {
+  display: block;
+  line-height: 16px;
+  word-break: break-word;
+}
+
+.time-date {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.time-clock {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
 }
 
 .event-title-text {

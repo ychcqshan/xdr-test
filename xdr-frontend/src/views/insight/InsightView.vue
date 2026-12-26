@@ -488,7 +488,8 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 import {
   Plus, Search, Link, SetUp, EditPen, Delete, DocumentCopy, ArrowDown, ArrowRight,
   MagicStick, WarningFilled
@@ -780,7 +781,7 @@ function startNewSession() {
 
 async function removeSession(id: string) {
   await deleteSession(id)
-  ElMessage.success('会话已删除')
+  notify.success('会话已删除')
   if (currentId.value === id) startNewSession()
   await loadSessions()
 }
@@ -798,7 +799,7 @@ async function renameSession(s: ChatSession) {
     const resp: any = await updateSession(s.id, { title: nextTitle })
     s.title = resp?.data?.title || nextTitle
     if (currentSession.value?.id === s.id) currentSession.value = resp?.data || currentSession.value
-    ElMessage.success('已重命名')
+    notify.success('已重命名')
   } catch { /* 取消 */ }
 }
 
@@ -887,9 +888,9 @@ async function copyMessage(m: MessageView) {
   const text = [m.content, m.answer || ''].filter(Boolean).join('\n\n')
   try {
     await navigator.clipboard.writeText(text)
-    ElMessage.success('已复制这条回答')
+    notify.success('已复制这条回答', undefined, 'copy-answer')
   } catch {
-    ElMessage.warning('浏览器拒绝了剪贴板访问，可手动选中复制')
+    notify.warning('浏览器拒绝了剪贴板访问', '可手动选中文字复制', 'copy-answer')
   }
 }
 
@@ -901,7 +902,7 @@ async function switchPerspective(id: string) {
   localStorage.setItem(LS_PERSPECTIVE, id)
   const first = perspectiveRoles.value[0]
   if (first) await switchRole(first.id, true)
-  ElMessage.success(`已切换到「${currentPerspectiveVo.value?.name || id}」`)
+  notify.success(`已切换到「${currentPerspectiveVo.value?.name || id}」`, undefined, 'switch-scope')
 }
 
 async function switchRole(id: string, silent = false) {
@@ -912,14 +913,14 @@ async function switchRole(id: string, silent = false) {
       currentSession.value = resp?.data || currentSession.value
     } catch { /* 拦截器已提示 */ }
   }
-  if (!silent) ElMessage.success(`已切换到「${roleName(id)}」，会话上下文保留`)
+  if (!silent) notify.success(`已切换到「${roleName(id)}」`, '会话上下文保留', 'switch-scope')
 }
 
 async function switchSkill(sk: SkillVo, enabled: boolean) {
   try {
     await toggleSkill(sk.id, enabled)
     sk.enabled = enabled
-    ElMessage.success(`已${enabled ? '启用' : '关闭'} Skill「${sk.name}」`)
+    notify.success(`已${enabled ? '启用' : '关闭'} Skill「${sk.name}」`, undefined, 'toggle-skill')
   } catch { /* 拦截器已提示 */ }
 }
 
@@ -950,12 +951,12 @@ function onTargetChange(v: string) {
 async function applyBind() {
   const f = bindForm.value
   if (f.type && !f.id) {
-    ElMessage.warning('请先选择一台终端')
+    notify.warning('请先选择一台终端')
     return
   }
   if (!currentId.value) {
     bindVisible.value = false
-    ElMessage.success(f.type ? '已记录关联对象，创建会话时生效' : '已取消绑定')
+    notify.success(f.type ? '已记录关联对象，创建会话时生效' : '已取消绑定')
     return
   }
   const resp: any = await updateSession(currentId.value, {
@@ -965,7 +966,7 @@ async function applyBind() {
   })
   currentSession.value = resp?.data || currentSession.value
   bindVisible.value = false
-  ElMessage.success(f.type ? '已关联对象，下一次提问将按该对象取数' : '已解除绑定')
+  notify.success(f.type ? '已关联对象，下一次提问将按该对象取数' : '已解除绑定')
 }
 
 async function clearBound() {
@@ -975,7 +976,7 @@ async function clearBound() {
   }
   const resp: any = await updateSession(currentId.value, { boundType: '', boundId: null, boundLabel: null })
   currentSession.value = resp?.data || currentSession.value
-  ElMessage.success('已解除绑定')
+  notify.success('已解除绑定')
 }
 
 function confirmAction(a: ActionItem) {

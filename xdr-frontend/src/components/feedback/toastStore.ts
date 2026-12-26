@@ -15,12 +15,26 @@ import { ref } from 'vue'
  * 所以 toast 必须在**容器未挂载时自动退回 ElMessage**，见 toast()。
  */
 
-export type ToastType = 'success' | 'error' | 'warning' | 'info'
+/**
+ * 四种形态。
+ *
+ * <p>`progress` 是"耗时工作正在进行中"：它不是一次通知，而是一个**会变成结果的占位**。
+ * 所以它默认不自动关闭（duration=0），必须由调用方用同一个 key 调 settle()/notify 收尾。
+ * 忘了收尾的 progress 会一直挂着——这是刻意的：一挂着就能看见漏了，
+ * 比"3 秒后自己消失、用户以为成功了"安全得多。
+ */
+export type ToastType = 'success' | 'error' | 'warning' | 'info' | 'progress'
 
 export interface ToastAction {
     label: string
     /** 点击后执行；执行完自动关闭 */
     run: () => void
+    /**
+     * 是否显示"排空环 + 中心秒数"的倒计时。
+     * <p>只有 Undo 这类"可用窗口正在流逝"的按钮需要。普通按钮（去看看、重试）
+     * 没有时间压力，画个环只会让人以为它马上要消失。
+     */
+    countdown?: boolean
 }
 
 export interface ToastOptions {
@@ -35,6 +49,14 @@ export interface ToastOptions {
     action?: ToastAction
     /** 同一 key 的 toast 原地换内容，而不是再堆一个 */
     key?: string
+    /**
+     * 入场后是否扫一次光。
+     * <p><b>不能按 type 推断</b>：扫光是"这件事已经完成了"的信号，
+     * 而一个 warning 色的 toast 也可能是完成态（"部分成功，3 条被跳过"）；
+     * 反过来，一个还在等用户点「撤销」的 action toast 是 info/success 色但**尚未定局**，
+     * 扫光会误导成"已经结束了，不用管了"。所以由调用方显式声明。
+     */
+    sheen?: boolean
 }
 
 export interface ToastItem extends Required<Pick<ToastOptions, 'message'>> {
@@ -48,15 +70,28 @@ export interface ToastItem extends Required<Pick<ToastOptions, 'message'>> {
     remain: number
     /** 计时起始时间戳 */
     startedAt: number
+    /** 入场/换内容后是否扫光 */
+    sheen: boolean
+    /**
+     * 原地换内容的版本号。每次同 key 覆写 +1。
+     * <p>模板拿它当动画触发器：值变了就播一次"旧内容模糊上移出、新内容从下方进来"。
+     * 不用布尔标志是因为连续换两次时布尔值不变，动画不会重播。
+     */
+    swapSeq: number
+    /** 扫光的版本号，让同一张卡第二次完成时扫光能重播 */
+    sheenSeq: number
+    /** 是否处于悬停/聚焦暂停态（排空环据此停下） */
+    paused: boolean
 }
 
 const MAX_VISIBLE = 3
-/** Status 3–5s；带 Action 至少 5s；Progress 由调用方传 0 */
+/** Status 3–5s；带 Action 至少 5s；progress 0 = 不自动关闭 */
 const DEFAULT_DURATION: Record<ToastType, number> = {
     success: 3200,
     info: 3600,
     warning: 4500,
     error: 5000,
+    progress: 0,
 }
 
 /**
@@ -109,6 +144,7 @@ export function remove(id: number) {
 export function pause(id: number) {
     const item = toasts.value.find((t) => t.id === id)
     if (!item) return
+    item.paused = true
     const t = timers.get(id)
     if (t === undefined) return
     clearTimer(id)
@@ -118,7 +154,9 @@ export function pause(id: number) {
 /** 移开指针：按剩余时间继续 */
 export function resume(id: number) {
     const item = toasts.value.find((t) => t.id === id)
-    if (!item || item.duration <= 0) return
+    if (!item) return
+    item.paused = false
+    if (item.duration <= 0) return
     if (item.remain <= 0) {
         remove(id)
         return
@@ -216,17 +254,27 @@ function push(opts: ToastOptions, type?: ToastType, duration?: number): number {
                 ? Math.max(DEFAULT_DURATION[t], 5000)
                 : DEFAULT_DURATION[t]
 
-    // 同 key 原地换内容：连续点两次"导出"不该堆两个一模一样的提示
+    // 同 key 原地换内容：连续点两次"导出"不该堆两个一模一样的提示；
+    // progress → result 也必须落在同一张卡上，否则"在此处变成结果"就变成"另开一张"。
     if (opts.key) {
         const exist = toasts.value.find((x) => x.key === opts.key)
         if (exist) {
             clearTimer(exist.id)
+            const typeChanged = exist.type !== t
+            const textChanged =
+                exist.message !== opts.message || (opts.detail || '') !== exist.detail
             exist.type = t
             exist.message = opts.message
             exist.detail = opts.detail || ''
             exist.action = opts.action
             exist.duration = d
             exist.remain = d
+            exist.paused = false
+            // 只在内容/形态真的变了时推进版本号，避免"设为同样的文案"白播一次动画
+            if (typeChanged || textChanged) exist.swapSeq++
+            // 扫光由调用方声明；未声明时按"这已经是结果了"判断（progress 不是结果）
+            exist.sheen = opts.sheen !== undefined ? opts.sheen : t !== 'progress'
+            if (exist.sheen) exist.sheenSeq++
             schedule(exist, d)
             return exist.id
         }
@@ -242,6 +290,11 @@ function push(opts: ToastOptions, type?: ToastType, duration?: number): number {
         key: opts.key || '',
         remain: d,
         startedAt: Date.now(),
+        // 新建时的默认：progress 是"正在进行"，扫光代表"完成"，所以它不扫
+        sheen: opts.sheen !== undefined ? opts.sheen : t !== 'progress',
+        swapSeq: 0,
+        sheenSeq: 0,
+        paused: false,
     }
     toasts.value.push(item)
 
@@ -265,7 +318,10 @@ async function fallback(opts: ToastOptions, type: ToastType) {
     try {
         const { ElMessage } = await import('element-plus')
         const text = opts.detail ? `${opts.message}（${opts.detail}）` : opts.message
-        ElMessage({ message: text, type: type === 'info' ? 'info' : type, duration: 3000 })
+        // Element 没有 progress 类型。降级路径下最接近的语义是 info：
+        // 它本来就是"告诉你一件事正在进行（或刚发生）"，颜色不该在降级时突然变成错误色。
+        const elType = type === 'progress' ? 'info' : type
+        ElMessage({ message: text, type: elType, duration: 3000 })
     } catch {
         // 连 Element 都拿不到：至少进控制台，别静默吞掉
         // eslint-disable-next-line no-console
@@ -285,6 +341,63 @@ export const notify = {
         toast({ type: 'info', message, detail, key }),
     /** 需要撤销等操作时用 */
     action: (opts: ToastOptions) => toast(opts),
+
+    /**
+     * 耗时工作开始。返回 key，调用方**必须**在结束时用同一个 key 调 settle()。
+     *
+     * <p>为什么不让调用方自己记 key：漏了 key 就变成两张卡（"进行中"永远挂着 +
+     * 一张"完成"），这正是规范里要避免的"另开一张"。所以 key 由这里生成并返回。
+     */
+    progress(message: string, detail?: string, key?: string): string {
+        const k = key || `progress:${++seq}`
+        toast({ type: 'progress', message, detail, key: k, duration: 0, sheen: false })
+        return k
+    },
+
+    /**
+     * progress 收尾：在**同一张卡**上变成结果，约 3 秒后离开。
+     * <p>失败时不扫光——扫光是"完成"的信号，失败该让人停下来看。
+     */
+    settle(k: string, type: 'success' | 'error' | 'warning', message: string, detail?: string) {
+        toast({ type, message, detail, key: k, duration: 3000, sheen: type === 'success' })
+    },
+
+    /**
+     * 可撤销操作的标准形态。
+     *
+     * <p>停 6 秒：Undo 的价值全在"来得及"，3 秒来不及看清写的是什么。
+     * 按钮带倒计时环，让"还剩下多久"是看得见的，而不是靠猜。
+     * <p>执行 Undo 后卡片不立刻消失，而是换成"已恢复"约 1.5 秒——
+     * 点完就没了会让人不确定到底撤没撤。
+     */
+    undo(message: string, opts: { run: () => void; detail?: string; key?: string }) {
+        const k = opts.key || `undo:${++seq}`
+        toast({
+            type: 'info',
+            message,
+            detail: opts.detail,
+            key: k,
+            duration: 6000,
+            // 等待用户选择，尚未定局 —— 不扫光
+            sheen: false,
+            action: {
+                label: '撤销',
+                countdown: true,
+                run: () => {
+                    opts.run()
+                    // 覆写同一张卡：变更已回滚，别再让「撤销」还挂在那里
+                    toast({
+                        type: 'success',
+                        message: '已撤销',
+                        key: k,
+                        duration: 1500,
+                        sheen: true,
+                    })
+                },
+            },
+        })
+        return k
+    },
 }
 
 /** 供测试与登出时清理。排队项也要清：否则登出后残留的「撤销」会在下一个弹窗关闭时冒出来 */

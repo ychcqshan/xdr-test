@@ -189,7 +189,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 import {
   getTriageQueue,
   getTriageStats,
@@ -244,7 +244,7 @@ async function load() {
     total.value = d?.total ?? items.value.length
     pending.value = d?.pending ?? 0
   } catch (e: any) {
-    ElMessage.error(e?.message || '加载研判队列失败')
+    notify.error(e?.message || '加载研判队列失败')
   } finally {
     loading.value = false
   }
@@ -265,14 +265,16 @@ async function loadStats() {
 
 async function onScan() {
   scanning.value = true
+  // 扫描要遍历所有终端再算分，实测十几秒：占位 → 同卡变结果
+  const key = notify.progress('正在扫描终端并计算研判分…', '完成后自动入队')
   try {
     const res: any = await triggerTriageScan()
     const n = (res?.data ?? res)?.scanned ?? 0
-    ElMessage.success(n > 0 ? `扫描完成，入队/更新 ${n} 条` : '扫描完成，没有新的终端需要入队')
+    notify.settle(key, 'success', n > 0 ? `扫描完成，入队/更新 ${n} 条` : '扫描完成，没有新的终端需要入队')
     await load()
     await loadStats()
   } catch (e: any) {
-    ElMessage.error(e?.message || '扫描失败')
+    notify.settle(key, 'error', '扫描失败', e?.message || undefined)
   } finally {
     scanning.value = false
   }
@@ -280,13 +282,14 @@ async function onScan() {
 
 async function onRun() {
   running.value = true
+  const key = notify.progress('正在逐条研判…', '这一步会调用模型，慢的时候要几十秒')
   try {
     const res: any = await triggerTriageRun()
     const n = (res?.data ?? res)?.triaged ?? 0
-    ElMessage.success(n > 0 ? `已研判 ${n} 条` : '没有待研判的项（可能队列里都已研判过）')
+    notify.settle(key, 'success', n > 0 ? `已研判 ${n} 条` : '没有待研判的项（可能队列里都已研判过）')
     await load()
   } catch (e: any) {
-    ElMessage.error(e?.message || '研判失败')
+    notify.settle(key, 'error', '研判失败', e?.message || undefined)
   } finally {
     running.value = false
   }
@@ -301,10 +304,10 @@ async function onDispose(it: TriageItemVo, disposition: string) {
     it.disposition = disposition
     it.dispositionAt = new Date().toISOString()
     pending.value = Math.max(0, pending.value - 1)
-    ElMessage.success('已记录处置')
+    notify.success('已记录处置')
     await loadStats()
   } catch (e: any) {
-    ElMessage.error(e?.message || '处置失败')
+    notify.error(e?.message || '处置失败')
   } finally {
     disposing.value = null
   }

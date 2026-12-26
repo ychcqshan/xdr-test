@@ -208,7 +208,8 @@ import {
   Share, Plus, User, Search, Folder, FolderOpened,
   EditPen, Delete, MoreFilled, Filter, Edit
 } from '@element-plus/icons-vue'
-import { ElMessageBox, ElMessage } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 import { getUsers, updateUser, updateUserStatus, deleteUser } from '@/api/auth'
 import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
 
@@ -370,11 +371,11 @@ onMounted(() => {
 const ORG_DISABLED_HINT = '组织架构维护尚未接入后端，当前树为展示用途'
 
 function addOrg() {
-  ElMessage.warning(ORG_DISABLED_HINT)
+  notify.warning('组织架构暂不可维护', ORG_DISABLED_HINT, 'org-disabled')
 }
 function handleEditOrg(data: any) {
   if (!orgEditable) {
-    ElMessage.warning(ORG_DISABLED_HINT)
+    notify.warning('组织架构暂不可维护', ORG_DISABLED_HINT, 'org-disabled')
     return
   }
   editOrgForm.value = { ...data }
@@ -396,12 +397,12 @@ function saveOrg() {
   orgDialogVisible.value = false
 }
 function deleteOrg(data: any) {
-  ElMessage.warning(ORG_DISABLED_HINT)
+  notify.warning('组织架构暂不可维护', ORG_DISABLED_HINT, 'org-disabled')
 }
 function addUser() {
   // 后端有 POST /auth/users，但需要一个"新增账户"表单（账号/口令/角色/单位）。
   // 当前页面没有这个表单，直接弹"功能开发中"比假装做出来更诚实。
-  ElMessage.warning('新增账户需要填写账号与初始口令，该表单尚未提供，暂不可用')
+  notify.warning('新增账户暂不可用', '需要填写账号与初始口令的表单尚未提供')
 }
 function editUser(user: any) {
   // 编辑走真实接口（不含口令）：把当前行回填到表单
@@ -438,7 +439,7 @@ async function saveUser() {
       unitLevel3: editUserForm.value.unitLevel3,
       unitLevel4: editUserForm.value.unitLevel4
     })
-    ElMessage.success('账户信息已保存')
+    notify.success('账户信息已保存')
     userDialogVisible.value = false
     // 必须重新拉列表：只改本地行会和服务端不一致（尤其角色标签要按枚举重新映射）
     await loadUsers()
@@ -472,7 +473,7 @@ async function toggleUser(user: any) {
   const target = user.active ? 1 : 0
   try {
     await updateUserStatus(user.id, target)
-    ElMessage.success(`${target === 1 ? '启用' : '禁用'}成功`)
+    notify.success(target === 1 ? '已启用该账户' : '已禁用该账户', undefined, 'user-status')
   } catch {
     user.active = !user.active // 回滚 UI 到服务端真实状态
   }
@@ -498,7 +499,7 @@ async function confirmDelete(user: any) {
   }
   try {
     await deleteUser(user.id)
-    ElMessage.success('用户已移除')
+    notify.success('用户已移除')
     await loadUsers()
   } catch {
     // 拦截器已提示

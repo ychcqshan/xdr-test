@@ -186,7 +186,8 @@ import {
   rolloutUpgrade, getUpgradeTasks
 } from '@/api/upgrade'
 import { Upload, Refresh } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessageBox } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 
 const packages = ref<any[]>([])
 const tasks = ref<any[]>([])
@@ -244,11 +245,11 @@ function resetUploadForm() {
 
 async function submitUpload() {
   if (!uploadFile.value) {
-    ElMessage.warning('请选择升级包文件')
+    notify.warning('请选择升级包文件')
     return
   }
   if (!uploadForm.version.trim()) {
-    ElMessage.warning('请填写版本号')
+    notify.warning('请填写版本号')
     return
   }
 
@@ -262,7 +263,7 @@ async function submitUpload() {
   uploading.value = true
   try {
     await uploadUpgradePackage(form)
-    ElMessage.success('上传成功，已计算 SHA-256')
+    notify.success('上传成功，已计算 SHA-256')
     uploadVisible.value = false
     resetUploadForm()
     await loadPackages()
@@ -276,11 +277,11 @@ async function handleVerify(row: any) {
     const res: any = await verifyUpgradePackage(row.id)
     const data = res.data || {}
     if (!data.exists) {
-      ElMessage.error('磁盘上找不到该升级包，请重新上传')
+      notify.error('磁盘上找不到该升级包', '请重新上传')
     } else if (data.match) {
-      ElMessage.success(`校验通过：${String(data.actual).slice(0, 16)}...`)
+      notify.success(`校验通过：${String(data.actual).slice(0, 16)}…`)
     } else {
-      ElMessage.error(`校验不通过，期望 ${String(data.expected).slice(0, 12)}... 实际 ${String(data.actual).slice(0, 12)}...`)
+      notify.error('校验不通过', `期望 ${String(data.expected).slice(0, 12)}… 实际 ${String(data.actual).slice(0, 12)}…`)
     }
     await loadPackages()
   } catch { /* 拦截器已提示 */ }
@@ -295,12 +296,12 @@ async function handleRollout(row: any) {
     )
     const agentIds = String(result?.value || '').split(/[,，\s]+/).map((s: string) => s.trim()).filter(Boolean)
     if (!agentIds.length) {
-      ElMessage.warning('至少填写一个 Agent ID')
+      notify.warning('至少填写一个 Agent ID')
       return
     }
     const res: any = await rolloutUpgrade(row.id, agentIds, 100)
     const data = res.data || {}
-    ElMessage.success(`已创建 ${data.created ?? 0} 个任务，跳过 ${data.skipped ?? 0} 个重复任务`)
+    notify.success(`已创建 ${data.created ?? 0} 个下发任务`, `跳过 ${data.skipped ?? 0} 个重复任务`)
     await loadTasks()
   } catch (e: any) {
     if (e !== 'cancel' && e !== 'close') { /* 拦截器已提示 */ }

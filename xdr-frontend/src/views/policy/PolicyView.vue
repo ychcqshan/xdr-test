@@ -199,7 +199,7 @@ import {
   Lock, Refresh, Check, Warning, Setting,
   Delete, Plus, SetUp, Search, Connection, Monitor
 } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { notify } from '@/components/feedback/toastStore'
 import { getPolicies, savePolicy } from '@/api/policy'
 import FilterBar, { type FilterField } from '@/components/common/FilterBar.vue'
 
@@ -305,7 +305,7 @@ function loadIntoForm(row: any) {
   currentName.value = row.name || '终端安全默认策略'
   currentVersion.value = row.version || 0
   applyContent(row.content)
-  ElMessage.success(`已载入「${row.name}」，修改后点右上角保存并下发`)
+  notify.success(`已载入「${row.name}」`, '修改后点右上角保存并下发')
 }
 
 const policyState = reactive({
@@ -364,7 +364,7 @@ function applyContent(content?: string) {
     if (c.alert) Object.assign(policyState.alert, c.alert)
     if (c.commands?.rules) policyState.commands.rules = c.commands.rules
   } catch {
-    ElMessage.warning('策略内容解析失败，已回退到默认值')
+    notify.warning('策略内容解析失败', '已回退到默认值')
   }
 }
 
@@ -380,7 +380,7 @@ async function saveAllPolicies() {
       content: JSON.stringify(policyState),
       status: 1
     })
-    ElMessage.success('策略已保存，Agent 将在下个拉取周期应用')
+    notify.success('策略已保存', 'Agent 将在下个拉取周期应用')
     await loadPolicy()
     // 清单同步刷新：否则刚存完还显示旧版本号，看起来像"没保存成功"
     await loadList()
