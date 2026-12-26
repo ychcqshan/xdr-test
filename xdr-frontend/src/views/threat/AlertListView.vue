@@ -573,6 +573,18 @@ const THREAT_TYPES = [
  *
  * display 用来把枚举还原成中文：条件回显里出现 "level：HIGH" 运维还得再翻译一次。
  */
+/**
+ * 查询条件。
+ *
+ * <h3>顺序即重要性</h3>
+ * FilterBar 的规则是"按声明顺序取前 3 个进主行，其余收进「更多条件」"。
+ * 所以这里把安全运营最常用的三个维度排在最前：威胁级别 → 处理状态 → 发现时间。
+ * 「多严重、处理到哪一步、哪个时间窗」是值班人员每天开盘要回答的三个问题；
+ * 而告警类型、终端、单位、责任人属于"已经知道要找什么"时才用的收窄条件。
+ *
+ * <p>若把时间留在最后，主行就会变成「级别 + 状态 + 告警类型」——
+ * 类型有 10 来个枚举，扫读成本比时间窗高得多，不适合放在每天要看几十次的位置。
+ */
 const filterFields: FilterField[] = [
   { key: 'keyword', label: '关键词', placeholder: '标题 / 描述 / 终端 / IP', width: 200 },
   {
@@ -603,6 +615,7 @@ const filterFields: FilterField[] = [
     ],
     display: (v: any) => statusLabel(String(v)),
   },
+  { key: 'startTime', label: '发现时间', type: 'datetimerange' },
   {
     key: 'threatType',
     label: '告警类型',
@@ -615,7 +628,6 @@ const filterFields: FilterField[] = [
   { key: 'ipAddress', label: '受影响终端', placeholder: 'IP 或网段', width: 150 },
   { key: 'unit', label: '所属单位', placeholder: '任一级单位名称', width: 160 },
   { key: 'responsiblePerson', label: '责任人', placeholder: '搜索责任人', width: 130 },
-  { key: 'startTime', label: '发现时间', type: 'datetimerange' },
 ]
 
 /**

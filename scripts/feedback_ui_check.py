@@ -618,6 +618,185 @@ def main():
     # ------------------------------------------------------------------
     print()
     print('=' * 78)
+    print('10. 查询区：三行对齐、标签等宽、收起不藏条件、chips 可清除')
+    print('=' * 78)
+    # 回归背景：这一块此前是 8 个 el-form-item 自由折行，实测 154px 高、3 行，
+    # 标签宽 47/60/73 三种，同一行控件左沿能拉出 654px 的锯齿，
+    # 第 3 行只剩「发现时间」加一片 380px 空白。
+    # 这类"看不出来的排版错"vue-tsc 和 vite build 都验不出来，只能量像素。
+    cdp.navigate(base + '/alerts')
+    for _ in range(40):
+        n = js(cdp, "document.querySelectorAll('.filter-bar').length")
+        if isinstance(n, int) and n > 0:
+            break
+        time.sleep(0.4)
+    time.sleep(0.8)
+
+    geo = js(cdp, """
+        (() => {
+          const b = document.querySelector('.filter-bar');
+          if (!b) return {err: 'no filter-bar'};
+          const br = b.getBoundingClientRect();
+          const rows = [...b.querySelectorAll('.filter-row')].map(row => {
+            const rr = row.getBoundingClientRect();
+            const cells = [...row.querySelectorAll('.filter-cell')].map(el => {
+              const r = el.getBoundingClientRect();
+              const lbl = el.querySelector('.filter-label');
+              const ctl = el.querySelector('.el-input, .el-select, .el-date-editor, button');
+              const cr = ctl ? ctl.getBoundingClientRect() : null;
+              return {
+                label: lbl ? lbl.innerText.trim() : (ctl ? (ctl.innerText||'').trim() : ''),
+                l: Math.round(r.left), r: Math.round(r.right), top: Math.round(r.top),
+                lblW: lbl ? Math.round(lbl.getBoundingClientRect().width) : null,
+                ctlL: cr ? Math.round(cr.left) : null,
+              };
+            });
+            return {cls: row.className.replace('filter-row', '').trim(),
+                    h: Math.round(rr.height), l: Math.round(rr.left), r: Math.round(rr.right),
+                    cells};
+          });
+          const sec = b.querySelector('.filter-secondary');
+          return {
+            barH: Math.round(br.height), barR: Math.round(br.right), barL: Math.round(br.left),
+            rows,
+            labelWidths: [...new Set([...b.querySelectorAll('.filter-label')]
+              .map(x => Math.round(x.getBoundingClientRect().width)))],
+            secH: sec ? Math.round(sec.getBoundingClientRect().height) : null,
+            hasMore: !!b.querySelector('.btn-more'),
+          };
+        })()
+    """)
+    if not isinstance(geo, dict) or geo.get('err'):
+        check(False, '能取到查询区的几何信息', str(geo))
+    else:
+        print(f"  总高={geo['barH']} 左沿={geo['barL']} 右沿={geo['barR']} 标签宽={geo['labelWidths']}")
+
+        # 1) 收起态总高：改造前 154，现在两行应为 ~94。给上限 120 留出字体差异余量。
+        check(geo['barH'] <= 120, '收起态总高 <= 120（改造前 154）', f"{geo['barH']}px")
+
+        # 2) 标签等宽：三种宽度就是三种视觉锯齿
+        lw = geo.get('labelWidths') or []
+        check(len(lw) == 1, '所有标签宽度一致（控件左沿才对得齐）', str(lw))
+
+        # 3) 每行不许折行：行内所有 cell 的 top 必须一致
+        bad_rows = []
+        for row in geo.get('rows') or []:
+            if row['cls'] == 'filter-row-secondary':
+                continue
+            tops = {c['top'] for c in row['cells']}
+            # 按钮比输入框矮，top 会差 1~2px；差 >3px 才算真的换行
+            if tops and (max(tops) - min(tops)) > 3:
+                bad_rows.append(f"{row['cls']}:{sorted(tops)}")
+        print(f"  折行的行={bad_rows}")
+        check(len(bad_rows) == 0, '各条件行内部没有折行', str(bad_rows))
+
+        # 4) 三行右沿对齐：搜索行的查询按钮、条件行的更多条件都在容器右沿上
+        misaligned = []
+        for row in geo.get('rows') or []:
+            if row['cls'] == 'filter-row-secondary':
+                continue
+            if abs(row['r'] - geo['barR']) > 1:
+                misaligned.append(f"{row['cls']}={row['r']}")
+        print(f"  右沿不一致的行={misaligned}")
+        check(len(misaligned) == 0, '各行右沿与容器右沿对齐', str(misaligned))
+
+        # 5) 主行必须包含 级别 / 状态 / 时间（这是本产品的运营高频三件套）
+        primary = next((r for r in geo.get('rows') or [] if r['cls'] == 'filter-row-conditions'), None)
+        plabels = [c['label'] for c in (primary or {}).get('cells', [])]
+        print(f"  主行条件={plabels}")
+        for need in ('威胁级别', '处理状态', '发现时间'):
+            check(need in plabels, f'主行包含「{need}」', str(plabels))
+
+        # 6) 收起态：次级行高度必须是 0（真收起，不是藏一半）
+        if geo.get('hasMore'):
+            check(geo.get('secH') == 0, '「更多条件」默认收起（高度 0）', f"secH={geo.get('secH')}")
+
+            # 7) 收起后已选条件必须仍可见 —— 这是本次改造最关键的一条：
+            #    如果用户设了「责任人=张三」后收起，只看到 397 条结果，
+            #    会以为筛选坏了，因为生效条件在视觉上消失了。
+            js(cdp, "document.querySelector('.btn-more').click()")
+            time.sleep(0.9)
+            # 必须按标签定位到「责任人」这个纯文本输入框。
+            # 踩过的坑：`cells.find(el => el.querySelector('input'))` 会先命中「告警类型」——
+            # el-select 内部也有一个 input（用于展示与搜索），往它里面塞值不会同步到 v-model，
+            # 于是 chips 永远为空，看起来像产品没实现，其实是测试选错了元素。
+            filled = js(cdp, """
+                (() => {
+                  const cells = [...document.querySelectorAll('.filter-secondary .filter-cell')];
+                  const cell = cells.find(el => {
+                    const lbl = el.querySelector('.filter-label');
+                    if (!lbl || lbl.innerText.trim() !== '责任人') return false;
+                    const inp = el.querySelector('input');
+                    // el-select 的根节点带 el-select 类，排掉它
+                    return inp && !el.querySelector('.el-select');
+                  });
+                  if (!cell) return 'no-input-cell';
+                  const inp = cell.querySelector('input');
+                  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+                  setter.call(inp, '张三');
+                  inp.dispatchEvent(new Event('input', {bubbles: true}));
+                  return 'filled';
+                })()
+            """)
+            print(f"  填入次级条件={filled}")
+            time.sleep(0.5)
+            js(cdp, "document.querySelector('.btn-more').click()")   # 再收起
+            time.sleep(0.9)
+            after = js(cdp, """
+                (() => {
+                  const chips = [...document.querySelectorAll('.active-chip')].map(x => x.innerText.trim());
+                  const badge = document.querySelector('.more-badge')?.innerText || null;
+                  const sec = document.querySelector('.filter-secondary');
+                  const aria = document.querySelector('.btn-more')?.getAttribute('aria-expanded');
+                  return {chips, badge,
+                          secH: sec ? Math.round(sec.getBoundingClientRect().height) : null,
+                          aria};
+                })()
+            """)
+            print(f"  收起后 chips={after.get('chips')} 角标={after.get('badge')} 次级高度={after.get('secH')}")
+            check(bool(after.get('chips')), '收起后已选条件仍以 chip 可见', str(after.get('chips')))
+            check(after.get('secH') == 0, '再次收起后次级行高度归 0', f"secH={after.get('secH')}")
+            check(str(after.get('aria')) == 'false', '收起时 aria-expanded=false', str(after.get('aria')))
+            check(str(after.get('badge')) == '1', '收起时按钮角标提示隐藏了 1 个条件',
+                  str(after.get('badge')))
+
+            # 8) 点 chip 的 × 能真的清掉条件
+            cleared = js(cdp, """
+                (() => {
+                  const chip = document.querySelector('.active-chip');
+                  if (!chip) return 'no-chip';
+                  chip.click();
+                  return 'clicked';
+                })()
+            """)
+            time.sleep(0.9)
+            chips_after = js(cdp, "[...document.querySelectorAll('.active-chip')].map(x=>x.innerText.trim())")
+            print(f"  点 × 后剩余 chips={chips_after}")
+            check(cleared == 'clicked' and not chips_after,
+                  '点 chip 的 × 能清掉该条件', f"{chips_after}")
+    shot(cdp, 'feedback-09-filter-bar')
+
+    # 9) 字段少的页面不该折叠：合规/策略/用户 只有 3~4 个条件，
+    #    收起等于让用户每次多点一次才能看到本来一眼能看完的东西。
+    for p, name in (('/compliance', '合规'), ('/policy', '策略'), ('/users', '用户')):
+        cdp.navigate(base + p)
+        time.sleep(2.6)
+        d = js(cdp, """
+            (() => {
+              const b = document.querySelector('.filter-bar');
+              if (!b) return {err: 'none'};
+              return {hasMore: !!b.querySelector('.btn-more'),
+                      barH: Math.round(b.getBoundingClientRect().height),
+                      n: b.querySelectorAll('.filter-label').length};
+            })()
+        """)
+        print(f"  {name}: {d}")
+        if isinstance(d, dict) and not d.get('err'):
+            check(d.get('hasMore') is False, f'{name}页字段少，不出现「更多条件」', str(d.get('hasMore')))
+
+    # ------------------------------------------------------------------
+    print()
+    print('=' * 78)
     print(f'结果：{PASS} 通过 / {FAIL} 失败')
     if FAILURES:
         for f in FAILURES:
