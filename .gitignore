@@ -96,6 +96,11 @@ docs/ppt/**/.cache/
 
 # 探针运行期状态（增量采集位点等），不入库
 xdr-agent/cache/
+# 根目录 cache/ 是早期版本用相对路径 "cache" 写出的遗留副本
+# （见 incremental_manager.py 里"不能用相对路径 cache"的注释）。
+# 现在运行时只写 xdr-agent/cache/，这份不再更新，但曾被 git 跟踪，
+# 每跑一次探针就产生上千行 diff，把真实改动淹没。
+/cache/
 
 # TLS 证书与私钥（本地生成，绝不入库）
 deploy/frontend/certs/
