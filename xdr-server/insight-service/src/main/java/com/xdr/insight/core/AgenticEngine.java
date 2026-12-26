@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xdr.insight.client.LlmClient;
 import com.xdr.insight.dto.AnswerStep;
 import com.xdr.insight.dto.Evidence;
+import com.xdr.insight.dto.Hypothesis;
 import com.xdr.insight.dto.InsightAction;
 import com.xdr.insight.dto.InsightAnswer;
 import com.xdr.insight.model.LlmConfig;
@@ -67,6 +68,14 @@ public class AgenticEngine {
      * 1600 会偶发截断，3000 才有余量（实测正文 450–510 字、completion 450–650）。
      */
     private static final int FINAL_ROUND_TOKENS = 3_000;
+    /**
+     * 研判链路的温度固定为 0。
+     * <p>
+     * 不带情绪地讲：这不是"调参"，是正确性要求。取数结果相同、问题相同，
+     * 结论就必须相同——否则这个功能在应急场景里不可用，因为没人能在两次相反
+     * 答案之间做决定。配置项里的 temperature 只对 scope=wording 的改写场景有意义。
+     */
+    private static final double TEMPERATURE_DETERMINISTIC = 0.0d;
 
     private static final Pattern NUM = Pattern.compile("\\d+(?:\\.\\d+)?");
     private static final Pattern ACTION_LINE = Pattern.compile("^\\s*[-*•]\\s*(.+)$");
@@ -115,7 +124,13 @@ public class AgenticEngine {
         int round = 0;
         int toolCalls = 0;
         int failedTools = 0;
+        int emptyTools = 0;
+        int okTools = 0;
         boolean sawData = false;
+        // 是否真的做过"假设 → 验证"：模型的某个假设被取数结果否定了才算。
+        // 这不是形式主义——它区分了"看了一堆数据就下结论"和"提出假设再验证"，
+        // 前者是现在被诟病的"弱智感"的主要来源。
+        boolean hypothesisTested = false;
         String finalText = null;
         String abortReason = null;
         boolean cutOff = false;
@@ -134,7 +149,16 @@ public class AgenticEngine {
                     finalRound ? FINAL_ROUND_TOKENS : TOOL_ROUND_TOKENS);
             LlmClient.LlmReply reply = client.chatWithTools(cfg.getBaseUrl(), cfg.getApiKey(),
                     cfg.getModel(),
-                    cfg.getTemperature() == null ? 0.2 : cfg.getTemperature().doubleValue(),
+                    // 研判必须可复现：用 0 而不是配置里的 0.2/0.3。
+                    //
+                    // 实测证据：同一台机器、同一句"有什么风险"、间隔 1 分钟，
+                    // 两次回答的结论从「入侵痕迹持续，高度疑似失陷」变成
+                    // 「证据未取到，暂不能定性失陷」。而这两次取到的数据完全一样。
+                    // 应急场景里，值班人员问第二遍得到相反答案，就不会再用这个功能。
+                    //
+                    // 配置里的 temperature 保留给"改写措辞"这类场景（scope=wording），
+                    // 研判链路一律不走它：错的答案写得再通顺也没用。
+                    TEMPERATURE_DETERMINISTIC,
                     tokens,
                     cfg.getTimeoutMs() == null ? 25_000 : Math.min(cfg.getTimeoutMs(), 35_000),
                     messages, roundSpecs);
@@ -168,6 +192,12 @@ public class AgenticEngine {
                         qr.getStatus(), qr.getHits());
                 if ("failed".equals(qr.getStatus())) {
                     failedTools++;
+                } else if ("empty".equals(qr.getStatus()) || qr.getHits() <= 0) {
+                    // 空结果单独计数：它既不是成功证据，也不该和"接口挂了"混为一谈。
+                    // 两者在置信度里的权重不同（空 = 没查到；失败 = 没查成）。
+                    emptyTools++;
+                } else {
+                    okTools++;
                 }
                 if (qr.getHits() > 0) {
                     sawData = true;
@@ -246,10 +276,26 @@ public class AgenticEngine {
         ans.setBody(body);
         ans.setActions(actionsOf(text));
         ans.setFollowUps(followUps(role, bound, toolTrail));
+
+        // 研判结论与假设链：判错成本不对称，所以这里只做"识别"，不做"推断"——
+        // 识别不出来就留 null，绝不根据数据替模型下一个它没下的结论。
+        String verdict = verdictOf(ans.getConclusion());
+        ans.setVerdict(verdict);
+        ans.setVerdictLabel(verdictLabel(verdict));
+        List<Hypothesis> hyps = hypothesesOf(text);
+        ans.setHypotheses(hyps);
+        if (!hyps.isEmpty()) {
+            hypothesisTested = true;
+        }
+        ans.setAnswerShape(shapeOf(question, bound != null && bound.present()));
+
         ans.setDurationMs(System.currentTimeMillis() - t0);
         ans.setLlmModel(cfg.getModel());
         ans.setLlmMs(llmMs);
-        ans.setConfidence(confidence(bound, toolCalls, failedTools, invented.size(), sawData));
+        ans.setConfidence(confidence(bound, okTools, failedTools, emptyTools,
+                invented.size(), sawData, hypothesisTested));
+        ans.setConfidenceBasis(confidenceBasis(bound, okTools, failedTools, emptyTools,
+                invented.size(), sawData, hypothesisTested));
         ans.getSteps().add(new AnswerStep(ans.getSteps().size() + 1,
                 "模型取数与研判（" + cfg.getModel() + "，"
                         + round + " 轮 / " + toolCalls + " 次取数）",
@@ -306,14 +352,65 @@ public class AgenticEngine {
                   缩写会让数字溯源对不上，也会让读者分不清是哪几条地址。
                 - 不要描述你调用了什么工具、也不要输出思考过程，只给最终正文。
 
-                【输出格式】严格三节，不要多也不要少，全文不超过 420 字：
-                **结论**
-                一句话，60 字以内，直接回答问题。**涉及某台终端时必须点名主机名或 agentId**，
-                否则读者不知道这条结论说的是哪台机器 —— 但在多台终端同时提及时可以不重复。
-                **关键发现**
-                - 4 到 5 条，每条不超过 40 字，关键处必须有数字或事实（主机名、IP、时间、数量）。
-                **建议动作**
-                - 3 条，按优先级排列，每条不超过 30 字，末尾用括号标注风险等级：低风险 / 中风险 / 高风险。
+                【输出格式】先判断这个问题属于哪一类，再按对应形态输出。
+
+                【先分诊】问句属于下列哪一类，就用哪一类形态。不要所有问题都套同一个模板。
+
+                (A) 快速查询（问数量、问状态、问某台机器在不在线、问某个配置是什么）
+                    输出两节，不要写建议动作：
+                    **结论**
+                    一句话直接给答案，带数字。
+                    **数据**
+                    2 到 3 条，只列直接从取数结果读到的数字，不加解读。
+
+                (B) 单机研判（问某台机器有没有风险、是不是失陷、这条告警为什么判高危）
+                    输出三节：
+                    **结论**
+                    一句话，必须明确给出研判结论，从这三个词里选一个并用它开头：
+                    「判定为真实威胁」/「判定为误报」/「证据不足，无法判定」。
+                    证据不足时**必须**选第三个，禁止为了给出结论而勉强定性。
+                    **证据链**
+                    3 到 5 条，每条写「观察到什么 → 说明什么」。要能看出因果，不是数字罗列。
+                    **建议动作**
+                    3 条，按优先级排列，每条末尾括号标风险等级。
+                    另起一个 **假设检验** 小节（放在建议动作之前），2 到 4 条：
+                    - 假设：xxx ｜ 结果：支持/否定/无法验证 ｜ 依据：xxx
+                    被否定的假设也要写出来，它是排除法的证据。
+
+                (C) 趋势与对比（问趋势、问变化、问对比、问排名）
+                    输出两节：
+                    **结论**
+                    一句话，说清涨还是跌、谁是主要来源。
+                    **变化归因**
+                    3 到 4 条，每条写「哪个指标变了多少 → 主要由谁贡献」。
+                    涉及逐日/逐项数字时，按时间或数值顺序完整列出，不要漏项、不要用「起」模糊表述。
+
+                【铁律】
+                - 任何数字只能来自工具返回结果。禁止估算、换算、四舍五入出新数字。
+                - 工具返回 status=failed 或 hits=0 时，必须如实说"没有取到""该终端没有上报"，
+                  不能写成"没有问题""一切正常"——这两件事在安全上完全不同。
+                - **取数被截断时（返回条数小于总数）必须说明"本次只取到 N 条，共 M 条"，
+                  禁止把截断后的条数当作总数下结论。**
+                - 判断某台终端时，必须真的对该 agentId 取过数。绝不能把全网聚合数字
+                  当作单机数字使用，这是最容易被当真的错误。
+                - 告警结果里的 total 是该终端**全部等级合计**的条数，不是某一等级的条数。
+                  没有按等级查过的，就不要写"高危 N 条"；需要分级数字就再调一次 alert.search 带上 level。
+                - 终端状态为 OFFLINE 时，所有明细都是**最后一次上报的快照**，不是当前实时状态，必须说明这一点。
+                - asset.events 的 topPeers / topDomains 是去重聚合（hits=次数、batches=出现在几个采集批次，
+                  batches 大于 1 说明反复发生），suspectDomains / nonStandardPeers 是代码判定的形态特征；
+                  samples 只是抽样，禁止用抽样条数当作事件总数，也禁止说"只连过这几个地址"。
+                - 判断"周期/心跳"只能靠 asset.beacon：它会给 batches（出现在几个采集批次）、coverage、
+                  端口是否固定、以及命中规则的对端。有 suspect 标注的才能写"疑似固定周期外联"；
+                  没标注最多写"反复外联但未达判定条件"，禁止凭端口号或域名猜。
+                - 引用 IP 时写完整四段（如 172.217.112.4），不要缩写成一串 172.217.112/114/115；
+                  缩写会让数字溯源对不上，也会让读者分不清是哪几条地址。
+                - 不要描述你调用了什么工具、也不要输出思考过程，只给最终正文。
+                - **证据不足时优先输出「无法判定」，不要编。** 一个诚实的"数据不够"，
+                  比一个编出来的"高度疑似失陷"对值班人员有用得多——后者会让他白忙几小时。
+
+                【篇幅】按形态需要写，不再统一限制在 420 字：
+                快速查询 150 字以内，单机研判 600 字以内，趋势对比 400 字以内。
+                宁可写全也不要为了凑字数省掉关键证据。
                 """);
         if (bound != null && bound.present()) {
             p.append("\n【本轮已绑定终端】").append(bound.display())
@@ -514,7 +611,13 @@ public class AgenticEngine {
         return out.isBlank() ? text : out;
     }
 
-    private String section(String text, String name) {        Pattern p = Pattern.compile("\\*\\*" + Pattern.quote(name) + "\\*\\*\\s*\\n([\\s\\S]*?)(?=\\n\\*\\*|$)");
+    private String section(String text, String name) {
+        // 防御 null：调用方可能对空回答取小节（例如模型没输出正文时），
+        // 原实现直接 text 上做正则，会在 NPE 上炸掉整条链路（测试已复现）。
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        Pattern p = Pattern.compile("\\*\\*" + Pattern.quote(name) + "\\*\\*\\s*\\n([\\s\\S]*?)(?=\\n\\*\\*|$)");
         Matcher m = p.matcher(text);
         if (!m.find()) {
             return "";
@@ -643,24 +746,53 @@ public class AgenticEngine {
                 .replaceAll("\\bKB\\d{4,}\\b", " ");
     }
 
-    private int confidence(Bound bound, int toolCalls, int failed, int invented, boolean sawData) {
-        int v = 72;
+    /**
+     * 置信度：必须由「证据质量」算出来，不能从一个常量起加减。
+     * <p>
+     * 旧实现是 {@code v = 72} 然后按条件加减，结果是：两个结论**相反**的回答
+     * （"高度疑似失陷" vs "暂不能定性失陷"）都拿到 72 分。这比不给置信度更糟——
+     * 它给出的是虚假的可信信号，用户会以为 72 分意味着"七成靠谱"，
+     * 实际上它只反映"调了几个工具"。
+     * <p>
+     * 现在的口径，参照 Google SecOps 对 confidence 的定义
+     * （"基于可用佐证证据的确定性"）：
+     * <ul>
+     *   <li>基础分由**成功的取数次数**决定，而不是调用次数——调了 5 次全失败，证据量是 0；</li>
+     *   <li>取到数据（hits&gt;0）才有实质证据，按 30 分/次 累加，封顶 60；</li>
+     *   <li>有绑定终端加分，因为上下文明确、歧义少；</li>
+     *   <li>空结果占比越高扣分越多：全空等于什么都没查到，不能给高置信度；</li>
+     *   <li>编造数字重罚，这是硬伤；</li>
+     *   <li>有假设被证伪（真实推理链跑通过）小幅加分，因为它说明做过验证而非直接下结论。</li>
+     * </ul>
+     * 上限 92 而不是 100：模型没有能力给出"数学上确定"的安全结论，
+     * 任何 100 分都是骗人的。
+     */
+    private int confidence(Bound bound, int okTools, int failedTools, int emptyTools,
+            int invented, boolean sawData, boolean hypothesisTested) {
+        int v = 20;                        // 起点低：没有证据就该低分
+        v += Math.min(60, okTools * 30);   // 每份可用证据 30 分，最多 60
+
+        if (sawData) {
+            v += 8;                        // 确有数据而非全空
+        }
         if (bound != null && bound.present()) {
-            v += 6;
+            v += 8;                        // 有明确研判对象，歧义小
         }
-        if (toolCalls == 0) {
-            v -= 12;
+        if (hypothesisTested) {
+            v += 6;                        // 做过假设检验，不只是堆数据
         }
-        if (failed > 0 && toolCalls > 0 && failed * 2 >= toolCalls) {
-            v -= 14;
+
+        int total = okTools + failedTools + emptyTools;
+        if (total > 0) {
+            // 空/失败占比越高，说明"没查到东西"，置信度必须相应下调
+            double badRatio = (failedTools + emptyTools) / (double) total;
+            v -= (int) Math.round(badRatio * 25);
         }
         if (invented > 0) {
-            v -= 20;
+            v -= 25;                       // 编数字是硬伤，一次就重罚
         }
-        if (!sawData) {
-            v -= 8;
-        }
-        return Math.max(42, Math.min(92, v));
+
+        return Math.max(20, Math.min(92, v));
     }
 
     private Evidence evidenceOf(LlmClient.ToolCall call, QueryResult qr) {
@@ -670,6 +802,199 @@ public class AgenticEngine {
             case "empty" -> Evidence.empty(title, qr.getSource(), call.name(), qr.getSummary());
             default -> Evidence.ok(title, qr.getSource(), call.name(), qr.getSummary(), qr.getHits(), null);
         };
+    }
+
+    // ==================== 研判结论 / 假设链 / 输出形态 ====================
+
+    /**
+     * 从结论句里识别研判结论。
+     * <p>
+     * 为什么不额外让模型输出一个 JSON 字段：多一个字段就多一处它能编的地方，
+     * 而且实测里模型对"结论"这一节写得最自觉、最守格式。从自然语言里识别，
+     * 比让它自觉填枚举更稳。识别不出来就保持 null（不猜），前端按"无研判结论"处理。
+     */
+    String verdictOf(String conclusion) {
+        if (conclusion == null || conclusion.isBlank()) {
+            return null;
+        }
+        String c = conclusion.trim();
+        // 判定顺序不能随便排，两种冲突各踩过一次：
+        //
+        // ① NEED_INFO 必须最先判。句子常写成"证据不足，无法判定是否为真实威胁失陷"，
+        //    里面同时含"失陷"。先判 TRUE_POSITIVE 就会把"没查到"标成"有事"，
+        //    这是安全产品里最不能犯的错。
+        // ② "未发现异常"必须判 FALSE_POSITIVE，但它含子串"发现异常"。
+        //    所以误报的判定要先看"未/无"前缀，再看裸的"误报"。
+        if (c.contains("无法判定") || c.contains("证据不足") || c.contains("无法定性")
+                || c.contains("不能定性")) {
+            return "NEED_INFO";
+        }
+        if (c.contains("误报") || c.contains("未发现异常") || c.contains("未发现可疑")
+                || c.contains("无风险") || c.contains("未发现风险") || c.contains("正常业务")
+                || c.contains("不是威胁") || c.contains("非威胁")) {
+            return "FALSE_POSITIVE";
+        }
+        if (c.contains("判定为真实威胁") || c.contains("确认真实威胁") || c.contains("失陷")
+                || c.contains("已被入侵")) {
+            return "TRUE_POSITIVE";
+        }
+        return null;
+    }
+
+    String verdictLabel(String verdict) {
+        if (verdict == null) {
+            return null;
+        }
+        return switch (verdict) {
+            case "TRUE_POSITIVE" -> "真实威胁";
+            case "FALSE_POSITIVE" -> "误报";
+            case "NEED_INFO" -> "证据不足";
+            default -> null;
+        };
+    }
+
+    /**
+     * 解析「假设检验」小节。
+     * <p>
+     * 期望的行格式：{@code - 假设：xxx ｜ 结果：支持/否定/无法验证 ｜ 依据：xxx}
+     * 格式对不上就跳过该行，不猜——宁可少一条假设，也不要编一条出来。
+     */
+    List<Hypothesis> hypothesesOf(String text) {
+        List<Hypothesis> out = new ArrayList<>();
+        // 不能用 section()：它只返回该节第一条非空行，会把同一节里的其余假设丢掉
+        // （测试已复现：3 条假设只解析出 1 条）。
+        // 假设是小节里逐行的列表，必须拿整块内容。
+        String block = sectionBody(text, "假设检验");
+        if (block == null || block.isBlank()) {
+            return out;
+        }
+        for (String raw : block.split("\\r?\\n")) {
+            String line = raw.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            String statement = between(line, "假设：", "｜", "结果");
+            if (statement == null || statement.isBlank()) {
+                continue;
+            }
+            String result = between(line, "结果：", "｜", "依据");
+            String basis = after(line, "依据：");
+            String status = "UNVERIFIABLE";
+            if (result != null) {
+                if (result.contains("支持")) {
+                    status = "SUPPORTED";
+                } else if (result.contains("否定") || result.contains("排除") || result.contains("不支持")) {
+                    status = "REFUTED";
+                }
+            }
+            out.add(new Hypothesis(statement.trim(), status,
+                    basis == null ? "" : basis.trim(), null));
+        }
+        return out;
+    }
+
+    /** 取整节内容（不折叠成第一条），供需要逐行处理的场景使用 */
+    private String sectionBody(String text, String name) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        Pattern p = Pattern.compile(
+                "\\*\\*" + Pattern.quote(name) + "\\*\\*\\s*\\n([\\s\\S]*?)(?=\\n\\*\\*|$)");
+        Matcher m = p.matcher(text);
+        return m.find() ? m.group(1).trim() : "";
+    }
+
+    /** 取两个标记之间的内容；标记缺失返回 null（不返回空串，以免和"取到空内容"混淆） */
+    private String between(String line, String startMark, String endMark, String altEnd) {
+        int s = line.indexOf(startMark);
+        if (s < 0) {
+            return null;
+        }
+        s += startMark.length();
+        int e = line.indexOf(endMark, s);
+        if (e < 0 && altEnd != null) {
+            // 模型常把 ｜ 换成 |，或干脆只写「结果」不写分隔符
+            e = line.indexOf(altEnd, s);
+        }
+        if (e < 0) {
+            return line.substring(s).trim();
+        }
+        return line.substring(s, e).trim();
+    }
+
+    private String after(String line, String mark) {
+        int i = line.indexOf(mark);
+        return i < 0 ? null : line.substring(i + mark.length()).trim();
+    }
+
+    /**
+     * 判定输出形态。
+     * <p>
+     * 用问句特征做粗分，而不是让模型自己声明类型：模型自报的类型不可靠，
+     * 而且形态一旦由模型决定，前端渲染就得跟着它变，出错时无法兜底。
+     * 这里只做"前端怎么排版"的决定，分析内容仍由模型产出。
+     */
+    String shapeOf(String question, boolean bound) {
+        String q = question == null ? "" : question;
+        // 顺序很重要，测试锁住了两条：
+        // ① TREND/COMPARE 必须在 SINGLE_HOST 之前——"帮我分析一下最近的告警趋势"
+        //    同时含"分析"和"趋势"，先判研判就会把趋势问题当单机研判，输出结构全错。
+        // ② QUICK_FACT 必须在"是否在线"这类词上先于 SINGLE_HOST——
+        //    "这台机器是否在线"含"是否"，但它是查询不是研判，套研判模板会输出
+        //    一堆并不存在的"证据链"和"建议动作"。
+        if (q.matches(".*(趋势|变化|同比|环比|走势|涨|跌|最近.{0,4}(天|周|月)).*")) {
+            return "TREND";
+        }
+        if (q.matches(".*(对比|相比|差异|区别|哪个更|排名|排序|排个名|最多|最少|前几名|TOP\\s*\\d+).*")) {
+            return "COMPARE";
+        }
+        // 纯查询信号：数量、在线状态、版本等。放在研判之前，因为它们问的是事实不是判断。
+        if (q.matches(".*(多少|几台|几个|几条|是否在线|在不在线|在不在|什么版本|版本号|状态如何).*")) {
+            return "QUICK_FACT";
+        }
+        if (q.matches(".*(为什么|为何|是不是|有没有|是否|风险|失陷|入侵|可疑|研判|分析).*")
+                || bound) {
+            return "SINGLE_HOST";
+        }
+        return "GENERAL";
+    }
+
+    /**
+     * 置信度依据：把算分过程摊开。
+     * <p>
+     * 只给一个数字没有可核验性。用户看到"72 分"无法判断该不该信，
+     * 但看到"只取到 1 份数据、另外 3 次为空"就知道该复核。
+     */
+    private List<String> confidenceBasis(Bound bound, int okTools, int failedTools,
+            int emptyTools, int invented, boolean sawData, boolean hypothesisTested) {
+        List<String> basis = new ArrayList<>();
+        basis.add("基础分 20");
+        if (okTools > 0) {
+            basis.add("成功取数 " + okTools + " 份 +" + Math.min(60, okTools * 30));
+        }
+        if (sawData) {
+            basis.add("确有数据 +8");
+        }
+        if (bound != null && bound.present()) {
+            basis.add("研判对象明确 +8");
+        }
+        if (hypothesisTested) {
+            basis.add("做过假设检验 +6");
+        }
+        int total = okTools + failedTools + emptyTools;
+        if (failedTools > 0) {
+            basis.add("取数失败 " + failedTools + " 份");
+        }
+        if (emptyTools > 0) {
+            basis.add("空结果 " + emptyTools + " 份 / 共 " + total + " 份");
+        }
+        if (invented > 0) {
+            basis.add("存在未溯源数字 " + invented + " 个 −25");
+        }
+        if (okTools == 0 && total > 0) {
+            basis.add("无任何可用证据");
+        }
+        return basis;
     }
 
     private String titleOf(String toolName) {

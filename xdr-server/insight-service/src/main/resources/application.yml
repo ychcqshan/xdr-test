@@ -42,6 +42,18 @@ xdr:
       api-key: ${XDR_LLM_API_KEY:}
       model: ${XDR_LLM_MODEL:}
       timeout-ms: ${XDR_LLM_TIMEOUT_MS:15000}
+    # 主动研判（定时扫描 + 定时调用模型出结论）
+    #
+    # 默认关闭是刻意的：打开它就意味着系统会自己消耗模型预算、自己往队列里写结论。
+    # 这种"系统主动做事"的开关不应该在没人知道的情况下默认打开。
+    # 线上部署时用环境变量 XDR_TRIAGE_ENABLED=true 显式开启。
+    triage:
+      enabled: ${XDR_TRIAGE_ENABLED:false}
+      # 扫描只做 SQL/HTTP 聚合，不调模型，所以跑得勤一些 ——
+      # 高危项要能尽快出现在队列顶部，而不是等半小时。
+      scan-cron: ${XDR_TRIAGE_SCAN_CRON:0 */10 * * * ?}
+      # 研判每批 3 条、每次约 8~16 秒，15 分钟一批 ≈ 一天上限 288 条。
+      run-cron: ${XDR_TRIAGE_RUN_CRON:0 */15 * * * ?}
 
 logging:
   level:

@@ -279,6 +279,44 @@ public class InsightQueryClient {
         return QueryResult.ok("t.asset.search", "asset-service", out.size(), cost, summary, out);
     }
 
+    /**
+     * 全量终端的 agentId → 主机名/IP/单位映射。
+     *
+     * <p>为什么需要这个：告警表里<b>只有 agentId，没有主机名</b>。研判队列如果只显示
+     * {@code AGENT-C5A18802691D425F}，值班人员得先去资产页搜一遍才知道是哪台机器——
+     * 而他打开队列的目的就是"快速决定看哪条"，多这一步等于把效率还回去了。
+     *
+     * <p>一次拉全量（实测 36 台、单页可取完）比逐台查详情便宜得多：
+     * 逐台查是 N 次往返，这里固定 1 次。
+     */
+    public QueryResult assetDirectory() {
+        long t0 = System.currentTimeMillis();
+        // size 取 500：覆盖当前规模且留出增长余量；真超了也只是映射表少几台，
+        // 页面会退回显示 agentId，不影响研判本身。
+        Map<String, Object> data = getMap(assetUrl + "/api/v1/assets?page=1&size=500");
+        long cost = System.currentTimeMillis() - t0;
+        if (data == null) {
+            return QueryResult.failed("t.asset.directory", "asset-service", cost, "取终端目录失败");
+        }
+        List<Map<String, Object>> records = castList(data.get("records"));
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : records) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("agentId", r.get("agentId"));
+            m.put("hostname", r.get("hostname"));
+            m.put("ipAddress", r.get("ipAddress"));
+            m.put("osType", r.get("osType"));
+            m.put("status", r.get("status"));
+            m.put("unitLevel1", r.get("unitLevel1"));
+            m.put("unitLevel2", r.get("unitLevel2"));
+            m.put("unitLevel3", r.get("unitLevel3"));
+            m.put("unitLevel4", r.get("unitLevel4"));
+            out.add(m);
+        }
+        return QueryResult.ok("t.asset.directory", "asset-service", out.size(), cost,
+                "共 " + out.size() + " 台终端", out);
+    }
+
     /** 单类型资产明细：PROCESS / NETWORK / SOFTWARE / USB / LOGIN / SCHEDULED_TASK … */
     public QueryResult assetInventory(String agentId, String type, int limit) {
         long t0 = System.currentTimeMillis();
@@ -870,8 +908,21 @@ public class InsightQueryClient {
 
     /** 告警检索：可按终端、等级、状态过滤 */
     public QueryResult alertPage(String agentId, String level, String status, int size) {
+        return alertPage(agentId, level, status, 1, size);
+    }
+
+    /**
+     * 分页版告警检索。
+     *
+     * <p>为什么需要 page 参数：接口把 size 夹在 50 以内，而主动扫描是按终端聚合的。
+     * 如果只能取第一页，一旦全网待处置告警超过 50 条（线上是常态），
+     * 扫描就只能看见"createdAt 最新的那一批"，队列会系统性漏掉其他终端 ——
+     * 而且不报错，表现为"今天需要研判的机器特别少"，极难发现。
+     */
+    public QueryResult alertPage(String agentId, String level, String status, int page, int size) {
         long t0 = System.currentTimeMillis();
-        StringBuilder url = new StringBuilder(threatUrl).append("/api/v1/alerts?page=1&size=")
+        StringBuilder url = new StringBuilder(threatUrl).append("/api/v1/alerts?page=")
+                .append(Math.max(1, page)).append("&size=")
                 .append(clamp(size, 1, 50));
         if (agentId != null && !agentId.isBlank()) {
             url.append("&agentId=").append(agentId);

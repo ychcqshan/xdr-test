@@ -1,5 +1,29 @@
 <template>
-  <div class="insight-page">
+  <div class="insight-shell">
+    <!-- 视图切换：队列 / 问答。两个视图共用同一个页面入口，避免值班人员记两个菜单。 -->
+    <div class="view-tabs">
+      <button
+        class="view-tab"
+        :class="{ on: view === 'triage' }"
+        @click="view = 'triage'"
+      >
+        研判队列
+        <span v-if="triagePending" class="tab-badge">{{ triagePending }}</span>
+      </button>
+      <button
+        class="view-tab"
+        :class="{ on: view === 'chat' }"
+        @click="view = 'chat'"
+      >
+        智能问答
+      </button>
+    </div>
+
+    <div v-if="view === 'triage'" class="triage-wrap">
+      <TriageBoard ref="boardRef" @pending="onTriagePending" />
+    </div>
+
+  <div v-show="view === 'chat'" class="insight-page">
     <!-- ============ 左：会话列表 ============ -->
     <aside class="pane sessions">
       <div class="pane-head">
@@ -459,10 +483,11 @@
       </template>
     </el-dialog>
   </div>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Plus, Search, Link, SetUp, EditPen, Delete, DocumentCopy, ArrowDown, ArrowRight,
@@ -473,11 +498,26 @@ import {
   getAgents, getPerspectives, getSkills, toggleSkill, getTargets
 } from '@/api/insight'
 import { getLlmStatus } from '@/api/llm'
+import TriageBoard from './TriageBoard.vue'
 import type {
   AgentRoleVo, PerspectiveVo, ChatSession, MessageView, SkillVo, ActionItem, TargetVo
 } from '@/api/insight'
 
 const LS_PERSPECTIVE = 'xdr.insight.perspective'
+const LS_VIEW = 'xdr.insight.view'
+
+/** 视图：triage（研判队列）/ chat（智能问答） */
+const view = ref<'triage' | 'chat'>((localStorage.getItem(LS_VIEW) as any) || 'triage')
+const triagePending = ref(0)
+const boardRef = ref<any>(null)
+
+function onTriagePending(n: number) {
+  triagePending.value = n
+}
+
+watch(view, (v) => {
+  localStorage.setItem(LS_VIEW, v)
+})
 
 const sessions = ref<ChatSession[]>([])
 const messages = ref<MessageView[]>([])
@@ -970,6 +1010,85 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* 外层容器：Tab 在上，内容区在下。高度必须撑满，否则内部的 100% 高度会塌成 0 */
+.insight-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  background: var(--bg-color);
+}
+
+.view-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 18px;
+  flex-shrink: 0;
+  background: #fff;
+  border-bottom: 1px solid var(--card-border);
+}
+
+.view-tab {
+  position: relative;
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 12px 14px 11px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  transition: color 0.15s, border-color 0.15s;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.view-tab:hover {
+  color: var(--text-secondary);
+}
+
+.view-tab.on {
+  color: var(--tone-indigo);
+  border-bottom-color: var(--tone-indigo);
+}
+
+.view-tab:focus-visible {
+  outline: 2px solid var(--tone-indigo);
+  outline-offset: -2px;
+}
+
+.tab-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: var(--tone-amber-soft);
+  color: var(--tone-amber);
+  border: 1px solid var(--tone-amber-line);
+}
+
+/* 队列视图占满整宽：研判卡片需要横向空间放分数、结论、置信度和展开区 */
+.triage-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 14px;
+  box-sizing: border-box;
+}
+
+.triage-wrap > * {
+  height: 100%;
+  background: #fff;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-soft);
+}
+
 .insight-page {
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr) 320px;
