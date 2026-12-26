@@ -58,9 +58,37 @@ if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Forc
 # 切到项目根：main.py 用相对路径 xdr-agent/... 定位配置与缓存
 Set-Location $Root
 
-# 用 & 直接调用并让输出流到 stdout：
-# 计划任务会把 stdout 收走，同时 main.py 自己也写 logs/stdout.log。
-# 不要用 *> 或 | Out-File —— 管道读满会关掉写入端，长驻进程收到 SIGPIPE 般的中断
-# （之前 `| head -50` 就是这样把探针杀掉的，表面还显示 exit 0）。
-& $Python 'xdr-agent/main.py'
-exit $LASTEXITCODE
+# 用 Start-Process 而不是 `& $Python` 前台调用。
+#
+# 为什么必须改：前台调用会让 python 与 powershell 共享同一个 console。
+# console 关闭或所属会话被清理时，Windows 会给 console 组内**所有**进程发 Ctrl+C，
+# python 随即以 0xC000013A (STATUS_CONTROL_C_EXIT) 退出——日志上既没有"优雅退出"
+# 也没有 Watchdog 报错，看起来像凭空消失。计划任务的历史结果码正是 3221225786。
+# 这与 `exec java` 被 TaskStop 连坐（坑 79）是同一类问题：进程树没脱开。
+#
+# 环境变量不需要额外传参：$env: 已在本进程设置，Start-Process 默认继承。
+$Stdout = Join-Path $LogDir 'agent-stdout.log'
+$Stderr = Join-Path $LogDir 'agent-stderr.log'
+
+$proc = Start-Process -FilePath $Python `
+    -ArgumentList 'xdr-agent/main.py' `
+    -WorkingDirectory $Root `
+    -RedirectStandardOutput $Stdout `
+    -RedirectStandardError $Stderr `
+    -WindowStyle Hidden `
+    -PassThru
+
+Write-Output "XDR 探针已启动 PID=$($proc.Id)"
+Write-Output "  标准输出: $Stdout"
+Write-Output "  标准错误: $Stderr"
+
+# 做一次真实存活校验：不能只看 Start-Process 返回了对象就宣布成功。
+# 探针启动初期就会打印日志，等几秒后确认进程还在、且日志有新内容。
+Start-Sleep -Seconds 8
+$alive = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+if (-not $alive) {
+    Write-Error "探针启动后立即退出（PID=$($proc.Id)），请查看 $Stderr"
+    exit 1
+}
+Write-Output "探针存活确认（PID=$($proc.Id)）"
+exit 0
