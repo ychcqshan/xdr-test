@@ -62,6 +62,8 @@ class AgentWatchdog(threading.Thread):
         self._config_hash = _normalized_config_hash(config_path)
         self.config_changed = False
         self._health_check_registry = {}
+        # 各模块自报的执行周期（秒）。判定僵死时用它换算阈值，见 _threshold_for
+        self._module_intervals = {}
         self._stale_counts = {}
         # 已告警过的模块，避免同一个僵死模块每 30 秒刷一条 ERROR
         self._stale_reported = set()
@@ -102,12 +104,18 @@ class AgentWatchdog(threading.Thread):
         now = time.time()
         with self._lock:
             items = list(self._health_check_registry.items())
+            # 连周期一起取快照：循环里不能持锁（要打日志、可能触发退出回调），
+            # 但阈值必须与 last_seen 来自同一时刻，否则判断会漂移
+            intervals = dict(self._module_intervals)
         for name, last_seen in items:
-            if now - last_seen > self.stale_after:
+            limit = self._threshold_for(name, intervals.get(name))
+            if now - last_seen > limit:
                 count = self._stale_counts.get(name, 0) + 1
                 self._stale_counts[name] = count
                 if name not in self._stale_reported:
-                    logger.error(f"Watchdog: 模块 [{name}] 疑似僵死 (最后活跃: {time.ctime(last_seen)})")
+                    logger.error(
+                        f"Watchdog: 模块 [{name}] 疑似僵死 "
+                        f"(最后活跃: {time.ctime(last_seen)}, 判定阈值: {limit:.0f}s)")
                     self._stale_reported.add(name)
                 if count >= self._max_stale_cycles:
                     self._fatal(f"模块 [{name}] 连续 {count} 轮未恢复心跳，主动退出等待系统拉起")
@@ -115,6 +123,22 @@ class AgentWatchdog(threading.Thread):
             else:
                 self._stale_counts.pop(name, None)
                 self._stale_reported.discard(name)
+
+    def _threshold_for(self, module_name: str, interval) -> float:
+        """该模块的僵死判定阈值。
+
+        <p>不能所有模块共用一个固定值。历史上这个值是 90s，采集周期 300s 导致
+        "启动 90 秒后所有采集器被批量判死"；后来改成 max(180, 采集周期×1.5)=450s，
+        只对上了采集周期，取证（3600s 一轮）依然每 8 分钟被误杀一次——
+        批处理任务两次执行之间本来就没有任何东西活着，用常驻线程的尺子量它必然误判。
+
+        <p>所以按模块自己声明的周期换算：取 max(全局兜底, 周期×1.5)。乘 1.5 是给
+        单轮执行留出超过半个周期的宽限，避免正常抖动被判僵死。
+        </p>
+        """
+        if interval and interval > 0:
+            return max(self.stale_after, interval * 1.5)
+        return self.stale_after
 
     def _check_memory(self):
         try:
@@ -151,19 +175,37 @@ class AgentWatchdog(threading.Thread):
         # 没有回调（例如未进入调度循环前）时只停止自身，由主流程兜底
         self.running = False
 
-    def heartbeat(self, module_name):
-        """由各模块调用以表明存活"""
+    def heartbeat(self, module_name, interval=None):
+        """由各模块调用以表明存活。
+
+        <p>{@code interval} 是该模块的**预期执行周期**（秒）。常驻线程（每 10s 轮询的
+        指令处理器）不必传，沿用全局阈值；周期性任务（取证默认 3600s 一轮）必须传，
+        否则会被当成"每 450 秒就该报活一次"的常驻线程误杀。
+
+        <p>只在首次或周期变化时更新时间戳之外的信息——每次心跳都重算没有意义，
+        数值不变。传 None 表示"本模块周期未变"，保留上一次声明的值。
+        """
         with self._lock:
             self._health_check_registry[module_name] = time.time()
+            if interval and interval > 0:
+                self._module_intervals[module_name] = interval
             self._stale_counts.pop(module_name, None)
             self._stale_reported.discard(module_name)
 
     def health(self) -> dict:
         with self._lock:
+            now = time.time()
             return {
                 'configChanged': self.config_changed,
                 'staleAfterSec': self.stale_after,
-                'modules': {k: round(time.time() - v, 1) for k, v in self._health_check_registry.items()},
+                # 每个模块的实际阈值：排查"为什么它没被判僵死"时，光看全局值会误判
+                'modules': {
+                    k: {
+                        'idleSec': round(now - v, 1),
+                        'staleAfterSec': self._threshold_for(k, self._module_intervals.get(k)),
+                    }
+                    for k, v in self._health_check_registry.items()
+                },
             }
 
     def stop(self):

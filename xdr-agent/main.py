@@ -339,7 +339,11 @@ def collect_and_report():
             logger.error(f"采集器名称读取异常: {e}")
             continue
         if watchdog:
-            watchdog.heartbeat(f"Collector_{name}")
+            # 带上本模块的执行周期：采集间隔由配置决定，不能假定等于全局 450s 阈值。
+            # 这里必须现读配置——collect_and_report 定义在 main() 之前，而 collect_interval
+            # 是 main() 内的局部变量，直接引用会 NameError（首次上报就炸过）。
+            watchdog.heartbeat(f"Collector_{name}",
+                               get_int('collector.asset_interval', minimum=10))
         try:
             data = collector.collect()
             if not data:
@@ -439,7 +443,8 @@ def collect_and_report():
 
 def poll_and_execute_commands():
     """轮询并执行后端下发的处置指令"""
-    if watchdog: watchdog.heartbeat("CommandHandler")
+    # 常驻线程，两轮之间只隔 command_interval（默认 10s），沿用全局阈值即可
+    if watchdog: watchdog.heartbeat("CommandHandler", get_int('agent.command_interval', minimum=5))
     try:
         commands = comm.get_pending_commands()
         for cmd in commands:
@@ -916,7 +921,10 @@ def main():
         def periodic_forensic():
             if forensic_collector:
                 if watchdog:
-                    watchdog.heartbeat("Forensic")
+                    # 必须带 forensic_interval（默认 3600s）。此模块是批处理任务：
+                    # 两轮之间 3600 秒内没有任何东西活着，用常驻线程的 450s 阈值衡量
+                    # 会让它在每轮取证结束后约 8 分钟被判"僵死"并杀掉整个探针。
+                    watchdog.heartbeat("Forensic", forensic_interval)
                 res = forensic_collector.collect()
                 comm.report_event(event_type="INTRUSION_REPORT", event_data=res, priority="LOW")
 
