@@ -43,6 +43,20 @@ export function getAlertGroups(params: any) {
     return request.get('/alerts/groups', { params })
 }
 
+/**
+ * 某个事件下的全部明细告警。
+ *
+ * 归并键是 agent + threatType + title 三列组合，库里没有"事件 id"这种东西，
+ * 所以三个参数平铺传，不做自制分隔符拼接 —— 标题里的逗号、竖线、中文标点
+ * 会让任何分隔符方案都有歧义。
+ *
+ * 必须把当前筛选条件一起带上：列表上写"出现 193 次"是在某组筛选条件下的计数，
+ * 详情若不受同一条件约束，条数就对不上，用户会认为归并是假的。
+ */
+export function getGroupMembers(params: any) {
+    return request.get('/alerts/groups/members', { params })
+}
+
 /** 按组织机构聚合的威胁排名，用于安全概览的监管视角 */
 export function getAlertRankByUnit() {
     return request.get('/alerts/stats/by-unit')

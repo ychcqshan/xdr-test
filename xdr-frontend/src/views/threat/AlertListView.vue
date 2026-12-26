@@ -200,7 +200,7 @@
         >
           <el-table-column label="事件（终端 + 类型 + 标题）" min-width="300" show-overflow-tooltip>
             <template #default="{ row }">
-              <div class="event-title-cell is-clickable" @click="showDetailById(row.sampleId)">
+              <div class="event-title-cell is-clickable" @click="showEventDetail(row)">
                 <span class="event-title-text">{{ row.title }}</span>
                 <span class="event-id-sub">
                   <el-tag size="small" effect="plain" class="type-tag">{{ threatLabel(row.threatType) }}</el-tag>
@@ -253,11 +253,11 @@
           <el-table-column label="操作" width="110" fixed="right" align="center">
             <template #default="{ row }">
               <!--
-                「查看样本」改成「详情」：归并行打开的是这组事件里的一条代表告警，
-                它展示的仍是那条告警的完整情报，不是"样本"这种分析术语。
-                两个视图用同一个词，才不会让人以为这里是另一个东西。
+                「详情」在归并视图里打开的是**事件**详情（含全部明细），
+                不是组内某一条样本 —— 用户在这里问的是"这个事件究竟发生了多少次"。
+                单条告警的完整情报从事件详情里再往里点。
               -->
-              <el-button size="small" text class="elite-button" @click="showDetailById(row.sampleId)">
+              <el-button size="small" text class="elite-button" @click="showEventDetail(row)">
                 详情
               </el-button>
             </template>
@@ -277,6 +277,142 @@
         />
       </div>
     </div>
+
+    <!-- ===================== 事件详情：一个事件 → 它的全部明细 =====================
+         归并视图的每一行代表"同一个问题发生了 N 次"。点进来必须能看到这 N 次
+         分别是哪几次、各在什么时候、处理到哪一步，否则归并就只是一张统计表。 -->
+    <el-dialog v-model="eventDialogVisible" title="事件详情" width="1000px" class="elite-dialog" top="6vh">
+      <template v-if="currentEvent">
+        <div class="elite-detail-content event-dialog-body">
+          <!-- 事件头：标题 + 归属终端。颜色沿用该事件的最高级别 -->
+          <div class="detail-hero" :class="String(currentEvent.maxLevel || '').toLowerCase()">
+            <el-icon size="40"><WarningFilled /></el-icon>
+            <div class="hero-info">
+              <h4>{{ currentEvent.title }}</h4>
+              <p>
+                {{ threatLabel(currentEvent.threatType) }} ·
+                {{ currentEvent.agentId }}
+              </p>
+            </div>
+          </div>
+
+          <!-- 汇总条：这几个数字就是列表行上的那几个，进来必须一致 -->
+          <div class="event-summary">
+            <div class="summary-cell">
+              <span class="summary-num">{{ currentEvent.occurrences }}</span>
+              <span class="summary-label">累计发生</span>
+            </div>
+            <div class="summary-cell">
+              <span class="summary-num" :class="{ 'pending-warn': currentEvent.pendingCount > 0 }">
+                {{ currentEvent.pendingCount }}
+              </span>
+              <span class="summary-label">待处理</span>
+            </div>
+            <div class="summary-cell">
+              <span class="summary-num">{{ currentEvent.activeDays }}</span>
+              <span class="summary-label">活跃天数</span>
+            </div>
+            <div class="summary-cell wide">
+              <span class="summary-num">{{ levelLabel(currentEvent.maxLevel) }}</span>
+              <span class="summary-label">最高级别</span>
+            </div>
+            <div class="summary-cell wide">
+              <span class="summary-num">{{ fmtTime(currentEvent.firstSeen) }}</span>
+              <span class="summary-label">首次出现</span>
+            </div>
+            <div class="summary-cell wide">
+              <span class="summary-num">{{ fmtTime(currentEvent.lastSeen) }}</span>
+              <span class="summary-label">最近出现</span>
+            </div>
+          </div>
+
+          <!-- 明细清单：这个事件下的每一次发生 -->
+          <div class="evidence-block mt-6">
+            <div class="evidence-title">
+              <el-icon><Document /></el-icon>
+              <span>事件明细</span>
+              <el-tag v-if="eventTotal" size="small" effect="plain">
+                共 {{ eventTotal }} 条
+              </el-tag>
+              <!-- 条数与汇总不一致时明确指出：这可能真的发生（归并行是打开瞬间的快照，
+                   期间又有新告警落库），但也可能是筛选口径不一致的 bug。
+                   与其让用户自己发现数字对不上，不如在这里讲明白。 -->
+              <span
+                v-if="eventTotal && eventTotal !== currentEvent.occurrences"
+                class="sum-diff"
+                :title="`归并行显示 ${currentEvent.occurrences} 次，明细 ${eventTotal} 条。打开事件期间可能有新告警写入。`"
+              >
+                与汇总的 {{ currentEvent.occurrences }} 次不一致
+              </span>
+            </div>
+
+            <el-table
+              :data="eventMembers"
+              v-loading="eventLoading"
+              size="small"
+              class="event-member-table"
+              :max-height="360"
+            >
+              <el-table-column label="发现时间" width="150">
+                <template #default="{ row }">
+                  <span class="time-mono">{{ fmtTime(row.createdAt) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="级别" width="86">
+                <template #default="{ row }">
+                  <div class="severity-pill mini" :class="row.level.toLowerCase()">
+                    {{ levelLabel(row.level) }}
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column label="状态" width="92">
+                <template #default="{ row }">
+                  <el-tag :type="statusTagType(row.status)" effect="light" class="elite-tag">
+                    {{ statusLabel(row.status) }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="description" label="描述" min-width="220" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <span class="member-desc">{{ row.description || '—' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="" width="86" align="right">
+                <template #default="{ row }">
+                  <!-- 每条明细都能钻进它自己的完整情报（证据链、原始 JSON、取证） -->
+                  <el-button size="small" text class="detail-btn" @click="openMemberDetail(row)">
+                    证据
+                  </el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+
+            <div v-if="eventTotal > eventPageSize" class="pagination-container in-dialog">
+              <el-pagination
+                v-model:current-page="eventPage"
+                v-model:page-size="eventPageSize"
+                :total="eventTotal"
+                :page-sizes="[10, 20, 50]"
+                layout="total, sizes, prev, pager, next"
+                class="elite-pagination"
+                small
+                @change="loadEventMembers"
+              />
+            </div>
+
+            <!-- 空态必须说清原因：是"这个事件被筛没了"还是"接口没返回"，含义完全不同 -->
+            <div v-if="!eventLoading && !eventMembers.length" class="evidence-empty">
+              当前筛选条件下没有该事件的明细记录。
+            </div>
+          </div>
+        </div>
+      </template>
+      <template #footer>
+        <div class="dialog-footer">
+          <el-button @click="eventDialogVisible = false">关闭</el-button>
+        </div>
+      </template>
+    </el-dialog>
 
     <!-- Alert Detail (Elite) -->
     <el-dialog v-model="dialogVisible" title="告警情报详情" width="860px" class="elite-dialog">
@@ -416,7 +552,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { getAlerts, getAlertDetail, updateAlertStatus, exportAlerts, batchUpdateAlertStatus, getAlertGroups } from '@/api/alert'
+import { getAlerts, getAlertDetail, updateAlertStatus, exportAlerts, batchUpdateAlertStatus, getAlertGroups, getGroupMembers } from '@/api/alert'
 import { triggerForensics } from '@/api/asset'
 import {
   parseAlertEvent, extractEventFacts, extractForensicsFindings, extractBaselineDiff,
@@ -448,6 +584,31 @@ const dialogVisible = ref(false)
 const currentAlert = ref<any>(null)
 const detailLoading = ref(false)
 const triggering = ref(false)
+
+/*
+  ===================== 事件详情（归并行的展开） =====================
+
+  归并视图回答"这个问题出现了多少次"，但只有次数没有明细，用户点进去看到的
+  是"一条代表告警" —— 数字写 193、详情里 1 条，对不上账，就会判定归并是假的。
+  所以归并行必须能展开成「这个事件的每一次发生」。
+*/
+const eventDialogVisible = ref(false)
+/** 当前打开的事件（归并行的原样数据，用于顶部汇总） */
+const currentEvent = ref<any>(null)
+/** 该事件下的全部明细告警（分页） */
+const eventMembers = ref<any[]>([])
+const eventTotal = ref(0)
+const eventPage = ref(1)
+const eventPageSize = ref(10)
+const eventLoading = ref(false)
+/**
+ * 打开事件时冻结的筛选条件。
+ *
+ * 不能在翻页时重新 buildParams()：用户可能在事件详情开着的时候修改了背后的
+ * 筛选框（虽然概率低），那样翻到第 2 页就换了口径，条数会飘。
+ * 冻结一份快照，保证这次事件详情从第 1 页翻到最后一页都是同一个集合。
+ */
+const eventParams = ref<Record<string, any>>({})
 
 /** 解析逻辑集中在 utils/alertEvidence，这里只负责取值；eventData 已解包 */
 const alertEvent = computed<AlertEvent | null>(() => parseAlertEvent(currentAlert.value?.rawEvent))
@@ -747,27 +908,60 @@ function onViewChange() {
 }
 
 /**
- * 归并行只带 sampleId（组内代表告警），点开看它的详情。
+ * 打开「事件详情」：该事件下的全部明细。
  *
- * 不能直接 showDetail({ id })：那会让弹窗立刻打开并显示一个只有 id 的空壳，
- * 详情请求回来前用户看到的是大面积"—"。这里先取详情，拿到数据再开弹窗。
+ * <h3>为什么不再直接打开一条代表告警</h3>
+ * 原实现是 {@code getAlertDetail(sampleId)} —— 打开组内 MIN(id) 那条。
+ * 于是列表显示"出现 193 次"，点进去只有 1 条完整情报，用户看不到其余 192 次。
+ * 「归并」在用户眼里就等于"把 193 条藏起来只给我看 1 条"。
+ *
+ * <h3>为什么先取汇总再取明细</h3>
+ * 汇总（次数/首末时间/活跃天数）来自归并行本身，已经是准的，先开弹窗、
+ * 顶部立即有内容，明细列表再加载——避免点一下之后整屏空白等接口。
  */
-async function showDetailById(id: string) {
-  if (!id) return
-  detailLoading.value = true
-  try {
-    const res: any = await getAlertDetail(id)
-    if (res?.code === 200 && res.data) {
-      currentAlert.value = res.data
-      dialogVisible.value = true
-    } else {
-      notify.error('该样本告警已不存在', '可能已被其他分析人员删改')
-    }
-  } catch {
-    // 拦截器已按服务端 message 提示（含"告警不存在"这类语义），不再二次弹窗
-  } finally {
-    detailLoading.value = false
+async function showEventDetail(row: any) {
+  if (!row?.agentId || !row?.threatType || !row?.title) {
+    notify.error('事件标识不完整', '缺少终端、类型或标题，无法定位明细')
+    return
   }
+  currentEvent.value = row
+  eventMembers.value = []
+  eventTotal.value = 0
+  eventPage.value = 1
+  // 冻结当前筛选条件，翻页时复用同一份（见 eventParams 注释）
+  const { page: _p, size: _s, ...rest } = buildParams(false)
+  eventParams.value = rest
+  eventDialogVisible.value = true
+  await loadEventMembers()
+}
+
+/** 取当前事件某一页的明细。条件 = 打开时的筛选快照 + 三元归并键 */
+async function loadEventMembers() {
+  const ev = currentEvent.value
+  if (!ev) return
+  eventLoading.value = true
+  try {
+    const res: any = await getGroupMembers({
+      ...eventParams.value,
+      agentId: ev.agentId,
+      threatType: ev.threatType,
+      title: ev.title,
+      page: eventPage.value,
+      size: eventPageSize.value,
+    })
+    eventMembers.value = res.data?.records || []
+    eventTotal.value = res.data?.total || 0
+  } catch {
+    // 拦截器已提示
+  } finally {
+    eventLoading.value = false
+  }
+}
+
+/** 从事件明细里再点开某一条的完整情报：叠在事件详情之上，关闭后回到明细列表 */
+function openMemberDetail(row: any) {
+  eventDialogVisible.value = false
+  showDetail(row)
 }
 
 function fmtTime(v: string) {
@@ -1055,6 +1249,95 @@ function unitPath(row: any) {
 .time-mono {
   font-variant-numeric: tabular-nums;
   font-size: 12px;
+}
+
+/* ===================== 事件详情 ===================== */
+
+/*
+  弹窗正文限高。
+  内容总高约 950px（头部 100 + 汇总 180 + 明细表 380 + 分页 60），
+  而 1366×768 的笔记本视口只有 ~700px 可用。不限高的话弹窗会超出屏幕，
+  底部分页看不见，用户以为"只有这 10 条"。
+  限高后由正文自己滚动：事件头与汇总始终在视野内，明细在内部滚。
+
+  260 = 弹窗 header/footer 内边距（约 130px）+ top 偏移留白（约 130px）。
+  取 260 而不是 220，是因为 220 时弹窗底部仍会超出 900px 视口约 28px，
+  "差一点点被切掉"比明显超出去更难受——用户不知道该不该滚。
+*/
+.event-dialog-body {
+  max-height: calc(100vh - 260px);
+  overflow-y: auto;
+  /* 滚动条不要压住内容 */
+  padding-right: 4px;
+}
+
+/*
+  汇总条：进入事件详情第一眼要回答"这个事件有多严重、发生了几次、还在不在发生"。
+  用等分网格而不是描述列表：描述列表把标签放左边，6 项会拉成很长一列，
+  数字被挤到右边不齐，扫读时要左右来回跳。
+  数字在上、标签在下，纵向对齐成一排，眼睛只需平移一次。
+*/
+.event-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.summary-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  background: var(--bg-pale);
+  border-radius: 12px;
+  min-width: 0;
+}
+
+/* 时间这类长文本需要更多横向空间，给 1.4 份 */
+.summary-cell.wide {
+  grid-column: span 1;
+}
+
+.summary-num {
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  /* 时间字符串比纯数字长，允许在极端窄屏下缩字号而不是溢出 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* 条数与汇总不一致的提示：常驻显示，不给 tooltip 才看得到的弱化处理 —— 
+   数字对不上是用户最先怀疑"系统坏了"的地方，必须直接说 */
+.sum-diff {
+  font-size: 12px;
+  color: var(--warning, #B45309);
+  background: var(--warning-pale, #FFFBEB);
+  padding: 2px 8px;
+  border-radius: 10px;
+  cursor: help;
+}
+
+.event-member-table {
+  margin-top: 10px;
+}
+
+.member-desc {
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+/* 弹窗内的分页去掉外层 32px 大内边距，否则会把表格挤窄 */
+.pagination-container.in-dialog {
+  padding: 14px 0 0 0;
 }
 
 .count-badge {

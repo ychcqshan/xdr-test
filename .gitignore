@@ -87,6 +87,8 @@ test/*.zip
 # 两种命名都要挡：脚本里既有 .tmp_chrome_<port> 也有直接 .tmp_chrome
 .tmp_chrome_*/
 .tmp_chrome/
+# CDP 自检用的独立浏览器 profile（--user-data-dir），不是项目内容
+.tmp_cdp_profile/
 
 # slidep 渲染缓存（重复图片，不入库）
 docs/ppt/**/.cache/

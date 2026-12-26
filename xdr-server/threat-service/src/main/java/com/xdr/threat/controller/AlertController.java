@@ -35,6 +35,29 @@ public class AlertController {
     }
 
     /**
+     * S-THR-015 配套：某个事件下的全部明细告警。
+     *
+     * <h3>为什么参数是三个平铺字段而不是一个 groupId</h3>
+     * 归并键是 {@code agent_id + threat_type + title} 三列的组合，数据库里没有
+     * 现成的"事件 id"。给组合键造一个合成 id（哈希/编码）会引入一个新的一致性面：
+     * 前端拼的 id 与后端解出来的必须完全一致，且标题里的特殊字符（逗号、竖线、中文标点）
+     * 会让所有自制分隔符方案都有歧义。直接用三个参数最直白，也天然免疫分隔符问题。
+     *
+     * <h3>为什么还要收 AlertQuery</h3>
+     * 用户在页面上带了筛选条件（级别 / 时间窗 / 终端等）看归并视图，
+     * 那么事件详情也必须落在同一条件内，否则"列表写 193 次、详情点开 40 条"。
+     * 筛选条件与归并键是 AND 关系。
+     */
+    @GetMapping("/groups/members")
+    public ApiResponse<PageResponse<Alert>> listGroupMembers(
+            AlertQuery query,
+            @RequestParam String agentId,
+            @RequestParam String threatType,
+            @RequestParam String title) {
+        return ApiResponse.ok(alertService.listGroupMembers(query, agentId, threatType, title));
+    }
+
+    /**
      * S-THR-013: 导出告警 CSV。
      *
      * 条件参数与列表完全一致（同一 AlertQuery 对象），且服务层复用同一套

@@ -669,6 +669,48 @@ public class AlertService {
 
 
     /**
+     * 某个「事件」下的全部明细告警（S-THR-015 配套）。
+     *
+     * <h3>为什么必须有这个接口</h3>
+     * 归并视图告诉用户"这条事件出现了 193 次"，但点进去只能看到 1 条代表告警。
+     * 界面上写 193、详情里 1 条，用户对不上账，自然判定归并是假的。
+     * 「一个事件 → 它的全部明细」是归并视图成立的前提：没有明细，归并只是一张统计表。
+     *
+     * <h3>归并键必须与 buildGroupQuery 完全一致</h3>
+     * 三个条件（agent_id / threat_type / title）全部用 {@code eq}，不是 {@code like}：
+     * 归并是 SQL {@code GROUP BY} 的等值语义，这里用 like 会把
+     * 「标题 A」和「标题 A-变体」一并返回，条数就超过了组的 occurrences。
+     *
+     * <h3>为什么还要带上原筛选条件</h3>
+     * 用户在页面上筛了「高危 + 近 7 天」再看归并视图，那么事件详情里也必须只包含
+     * 这个范围内的明细。否则详情条数会大于列表上写的次数——又是同一个"对不上账"。
+     * 所以这里复用 buildQuery + applyDataScope，与列表/归并同一口径。
+     * 归并键的 eq 条件加在 buildQuery 之后，两者是 AND 关系。
+     */
+    public PageResponse<Alert> listGroupMembers(AlertQuery q, String agentId, String threatType, String title) {
+        QueryWrapper<Alert> query = buildQuery(q, resolveUnitAgents(q));
+        applyDataScope(query);
+
+        // 归并键：三者齐备才构成一个确定的"事件"。缺任何一项都拒绝，
+        // 否则会把整台终端或整个类型的所有告警当成一个事件返回。
+        if (!StringUtils.hasText(agentId) || !StringUtils.hasText(threatType) || !StringUtils.hasText(title)) {
+            throw new BusinessException("缺少事件标识，无法定位事件明细");
+        }
+        query.eq("agent_id", agentId).eq("threat_type", threatType).eq("title", title);
+
+        // 与列表同样按时间倒序：运维点进事件是想看"最近这次什么时候发生的"，
+        // id 作次级排序避免同秒记录在翻页时重复或遗漏（MySQL 不保证等值行顺序）。
+        query.orderByDesc("created_at").orderByDesc("id");
+
+        int page = Math.max(q.getPage(), 1);
+        int size = Math.min(Math.max(q.getSize(), 1), MAX_PAGE_SIZE);
+
+        Page<Alert> p = alertMapper.selectPage(new Page<>(page, size), query);
+        backfillOwners(p.getRecords());
+        return PageResponse.of(p.getRecords(), p.getTotal(), p.getCurrent(), p.getSize());
+    }
+
+    /**
      * 导出告警为 CSV（S-THR-013）。
      *
      * <h3>为什么复用 buildQuery + applyDataScope 而不是另写一条 SQL</h3>
