@@ -118,16 +118,20 @@ const downloadAgent = async (os: 'windows' | 'win7' | 'linux') => {
 }
 
 /** 命令里的地址取当前访问域名，避免写死 IP 后换环境就失效 */
-const AGENT_FILE: Record<string, string> = {
+type AgentPlatform = 'windows' | 'win7' | 'linux'
+
+const AGENT_FILE: Record<AgentPlatform, string> = {
   windows: 'xdr-agent-win.zip',
   win7: 'xdr-agent-win7.zip',
   linux: 'xdr-agent-linux.zip'
 }
 
-const copyCommand = (os: string) => {
+// 参数直接用平台联合类型，不在运行时做「不认识的平台就当 windows」的兜底。
+// 那个兜底看着安全，实际更危险：以后加了新平台按钮却忘了登记 AGENT_FILE，
+// 用户会静默下载到 Windows 包，而页面毫无提示。类型约束会在编译期就报错。
+const copyCommand = (platform: AgentPlatform) => {
   const base = window.location.origin
   const token = localStorage.getItem('accessToken') || '<登录后的Token>'
-  const platform = AGENT_FILE[os] ? os : 'windows'
   const fileName = AGENT_FILE[platform]
 
   const cmd = `curl -L -o ${fileName} "${base}/api/v1/upgrades/agent/${platform}" -H "Authorization: Bearer ${token}"`
