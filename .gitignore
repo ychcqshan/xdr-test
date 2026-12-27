@@ -111,3 +111,8 @@ deploy/frontend/certs/
 
 # 本地测试凭据（含口令，绝不入库）
 artifacts/creds/
+.tmp_creds/
+
+# 迁移脚本临时副本（去掉 USE 后用于干净库验证）
+.tmp_mig/
+

@@ -413,6 +413,22 @@ def main():
     # 汇总条上的「累计发生」必须等于表格里实际渲染的明细条数关系：
     # 首屏只显示一页，所以断言的是 total 徽标而不是行数
     #
+    # 必须先等明细表真的渲染出行，否则测的是"弹窗刚挂载"那一刻：
+    # showEventDetail() 打开弹窗后是异步 loadEventMembers()，
+    # 弹窗 DOM 先出现（汇总条来自归并行、立刻就有），表格要等接口回包。
+    # 不等就会读到 rowCount=0、tags=[]，而紧接着点「证据」时数据已到、反而 PASS
+    # —— 同一份 DOM 两次测量互相矛盾，说明是取样时机错，不是页面缺陷。
+    ready = wait_for(cdp, """
+    (() => {
+      const dlg = [...document.querySelectorAll('.el-dialog__body')]
+        .find(d => (d.innerText || '').includes('事件明细'));
+      if (!dlg) return false;
+      return dlg.querySelectorAll('.event-member-table .el-table__body tr').length > 0
+          && !!dlg.querySelector('.evidence-title .el-tag');
+    })()
+    """)
+    check(ready, '事件明细加载完成（表格有行 + 条数徽标）')
+
     # 选择器要用 .el-dialog__body 而不是 .el-dialog：
     # el-dialog 的 DOM 是 .el-dialog > .el-dialog__body，而 Element 会在
     # 外层再包一层带 .el-dialog 类名的容器，于是 [].find() 可能拿到外壳，

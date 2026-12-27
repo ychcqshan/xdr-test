@@ -50,6 +50,29 @@ def rows_of(resp):
     return d.get("records") or d.get("list") or []
 
 
+ASSET_BASE = "http://localhost:8002"
+
+
+def agents_of_ip(ip):
+    """去资产服务查「此刻持有该 IP 的终端」。用于核实 IP 筛选的第二条命中路径。
+
+    为什么要真去查：alert.ip_address 是入库那一刻的快照，终端的**当前** IP 只在
+    资产库。把「有 agentId 就算命中」当成通过条件等于恒真，测不出任何错误。
+    """
+    try:
+        url = ASSET_BASE + "/api/v1/assets/internal/agents/by-ip?" + urllib.parse.urlencode({"ip": ip})
+        with urllib.request.urlopen(urllib.request.Request(url), timeout=20) as r:
+            resp = json.load(r)
+        data = resp.get("data") or []
+        # 注意返回结构是 List<String>（纯 agentId），不是对象数组。
+        # 按 x.get("agentId") 解析会拿到 None 集合，反查永远"没找到"，
+        # 于是每个走②的行都被判成"对不上"——看起来像缺陷，其实是解析错。
+        return {x for x in data if isinstance(x, str) and x}
+    except Exception as e:
+        print(f"  [!] 反查 {ip} 所属终端失败：{e}")
+        return set()
+
+
 def main():
     print("=" * 70)
     print("1. 收集界面上真实可见的 IP 取值")
@@ -83,10 +106,31 @@ def main():
         # 核心断言：界面上看得到，筛就必须筛得到
         check(t > 0, f"按 ipAddress={ip} 能筛到（界面可见 {seen} 条）", f"total={t}")
         if t > 0:
-            # 结果行必须真的含这个 IP，不能是"筛出全部"这种假通过
-            bad = [r for r in rs if ip not in (r.get("ipAddress") or "")]
-            check(len(bad) == 0, f"ipAddress={ip} 的结果每一行都真的含该 IP",
-                  f"{len(bad)} 行不含")
+            # 结果行必须真的与这个 IP 相关，不能是"筛出全部"这种假通过。
+            #
+            # 判定口径是「或」，不是「必须字面含」：IP 筛选有两条命中路径，
+            #   ① alert.ip_address LIKE 该值（告警入库那一刻记的 IP）
+            #   ② agent_id IN 该 IP 当前所属终端（走资产库反查 resolveAgentsByIp）
+            # ② 是刻意设计的：终端换过 IP（DHCP/换网段）后，按新 IP 搜必须能
+            # 翻出这台机器的历史告警，否则运维查"这台机器现在这个 IP"会一条没有。
+            # 所以"每行字面含该 IP"会把②判成错——本机 AGENT-C5A18802691D425F
+            # 资产库当前 IP 就是 192.168.0.107、告警表里只有 1 条该 IP，
+            # 按字面判定报 49 行"不含"，而它们恰恰是②该返回的。
+            #
+            # 但不能简单放宽成"有 agentId 就算"，那等于永远为真（假通过）。
+            # 必须逐行确认它走的是②且②成立：去资产库查该终端此刻的 IP 是不是这个值。
+            owners = agents_of_ip(ip)
+            bad = []
+            for r in rs:
+                if ip in (r.get("ipAddress") or ""):
+                    continue          # ① 成立
+                if (r.get("agentId") or "") in owners:
+                    continue          # ② 成立
+                bad.append(r)
+            check(len(bad) == 0,
+                  f"ipAddress={ip} 的结果每一行都能对上（字面命中或该终端当前持有该 IP）",
+                  f"{len(bad)} 行对不上，涉及终端 "
+                  f"{sorted({x.get('agentId') for x in bad})[:3]}")
             check(t <= total_all, f"ipAddress={ip} 的条数不超过全量")
 
     print()
