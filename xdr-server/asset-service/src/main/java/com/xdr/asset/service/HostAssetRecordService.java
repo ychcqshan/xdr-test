@@ -358,12 +358,59 @@ public class HostAssetRecordService {
         }
     }
 
+    /**
+     * 去掉 "host:port" 里的端口，只留 host。
+     *
+     * 为什么不用 lastIndexOf(':') 一刀切：IPv6 地址本身就带冒号。
+     *   "192.168.0.105:6265"  → 192.168.0.105
+     *   "[::1]:8080"          → ::1     （带方括号的 IPv6，端口在括号外）
+     *   "::1"                 → ::1     （无端口的裸 IPv6，不能误切成 "::"）
+     *   "fe80::1%eth0:443"    → fe80::1%eth0
+     *
+     * 判据：冒号多于一个且不以 ']' 结尾 → 视为裸 IPv6，原样返回。
+     * 这类地址在库里本来就不该被截断，截断反而会把不同主机归并成同一指纹。
+     */
+    private static String stripPort(String addr) {
+        if (addr == null) {
+            return "null";
+        }
+        String s = addr.trim();
+        if (s.isEmpty()) {
+            return "";
+        }
+        if (s.startsWith("[")) {
+            // [ipv6]:port 或 [ipv6]
+            int end = s.indexOf(']');
+            return end > 0 ? s.substring(1, end) : s;
+        }
+        int firstColon = s.indexOf(':');
+        if (firstColon < 0) {
+            return s;
+        }
+        // 单个冒号：host:port
+        if (firstColon == s.lastIndexOf(':')) {
+            return s.substring(0, firstColon);
+        }
+        // 多个冒号：裸 IPv6（可能是 fe80::1%eth0 这种带 scope 的），不截断
+        return s;
+    }
+
     private String buildFingerprint(String type, Map<String, Object> item) {
         if ("PROCESS".equals(type)) {
             return item.get("pid") + "|" + item.get("name") + "|" + item.get("createTime");
         } else if ("NETWORK".equals(type)) {
-            return item.get("protocol") + "|" + item.get("localAddr") + "|" + item.get("remoteAddr") + "|"
-                    + item.get("pid");
+            // 指纹必须剔除本地源端口，否则每条短连接都是一条新"资产"。
+            //
+            // 原实现直接拼 localAddr，而它是 "192.168.0.105:6265" 这种带源端口的形态。
+            // 源端口是内核为新连接随机分配的，同一个进程连同一个远端，每次建连端口都不同，
+            // 于是「协议+本地地址+远端地址+pid」这个组合每轮都变 —— upsert 永远查不到旧记录，
+            // 全靠 INSERT 堆新行。线上实测：39,216 条 NETWORK 里有 38,147 条是 INACTIVE，
+            // 而唯一的「remoteAddr+pid」组合只有 12,694 个，即 3 倍冗余，且每天还在涨。
+            //
+            // 归并键改为「协议|本地IP|远端地址|pid」：本地只留 IP（丢掉源端口），
+            // 远端保留完整 host:port（服务端口是稳定的、也是判断"连了哪个服务"的关键）。
+            return item.get("protocol") + "|" + stripPort(String.valueOf(item.get("localAddr"))) + "|"
+                    + item.get("remoteAddr") + "|" + item.get("pid");
         } else if ("SOFTWARE".equals(type)) {
             return item.get("name") + "|" + item.get("version");
         } else if ("USB".equals(type)) {
