@@ -17,8 +17,8 @@
               <h3 class="agent-title">Windows 探针 (x64)</h3>
               <p class="agent-desc">支持 Windows 10/11, Windows Server 2016 及以上版本。压缩包内含配置文件、开机自启与故障重启安装脚本，双击 install-service.bat 即可完成部署。Windows 7 SP1 请下载右侧“Windows 7 专用版”（内嵌 Python 3.8，安装前需 KB2999226，命令审计与 4104 检测降级）。</p>
               <div class="meta">
-                <el-tag size="small" type="info">{{ agentVersion }}</el-tag>
-                <span class="size">约 23 MB</span>
+                <el-tag size="small" type="info">{{ winVersion }}</el-tag>
+                <span class="size">约 25 MB</span>
               </div>
             </div>
           </div>
@@ -47,11 +47,11 @@
               <el-icon><Platform /></el-icon>
             </div>
             <div class="info">
-              <h3 class="agent-title">Linux 探针 (x64)</h3>
-              <p class="agent-desc">支持 Ubuntu 20.04+, CentOS 7+, Debian 11+。包含 eBPF 高级检测特性。</p>
+              <h3 class="agent-title">Linux / 麒麟探针</h3>
+              <p class="agent-desc">支持 Ubuntu 20.04+、CentOS 7+、Debian 11+、银河麒麟 V10、统信 UOS、openEuler。静态 ELF（CGO_ENABLED=0），不依赖 glibc 版本。含 x86_64 / arm64 / loongarch64 三架构，按需选用。进程链检测走 /proc 轮询，命令审计走 auditd（无 auditd 时降级为仅进程名），流量经 AF_PACKET 抓包。</p>
               <div class="meta">
-                <el-tag size="small" type="info">{{ agentVersion }}</el-tag>
-                <span class="size">需单独打包</span>
+                <el-tag size="small" type="info">{{ linuxVersion }}</el-tag>
+                <span class="size">约 8 MB（含三架构）</span>
               </div>
             </div>
           </div>
@@ -80,8 +80,13 @@ import { getAgentDownloadTicket } from '@/api/upgrade'
 
 const downloading = ref('')
 
-// 探针版本号：与 xdr-agent/agent/comm/comm_manager.py 的 AGENT_VERSION 保持一致
-const agentVersion = 'v2.3.0'
+// 探针版本号：两个平台各自独立演进，不能共用一个值。
+//   Windows (Python): xdr-agent/agent/comm/comm_manager.py 的 AGENT_VERSION
+//   Linux/麒麟 (Go):  xdr-agent-go/config.go 的 AgentVersion
+// 曾经这里写死 'v2.3.0'，而实际 Windows 已是 2.5.2、Linux 已是 3.2.4，
+// 页面上标的版本与下载到的包完全对不上，运维据此判断"装的是新版"会被误导。
+const winVersion = 'v2.5.2'
+const linuxVersion = 'v3.2.4'
 
 /**
  * 先换一次性票据，再把 URL 交给浏览器做原生下载。
@@ -128,7 +133,10 @@ const copyCommand = (os: string) => {
   const cmd = `curl -L -o ${fileName} "${base}/api/v1/upgrades/agent/${platform}" -H "Authorization: Bearer ${token}"`
 
   navigator.clipboard.writeText(cmd).then(() => {
-    notify.success('下载命令已复制', '已带上当前登录凭证', 'copy-cmd')
+    // 必须提示有效期：命令里内嵌的是当前登录令牌，JWT 只有 2 小时。
+    // 不说明的话，运维复制完过半天贴到终端机上执行就是 401，
+    // 而 401 的表现是"下载了个 0 字节文件"或直接失败，很难联想到令牌过期。
+    notify.success('下载命令已复制', '命令内含登录令牌，2 小时内有效，过期请重新复制', 'copy-cmd')
   }).catch(() => {
     notify.error('复制失败', '请手动选中命令复制', 'copy-cmd')
   })
