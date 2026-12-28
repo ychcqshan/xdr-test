@@ -75,6 +75,18 @@ type Config struct {
 	// 它是 Linux 上唯一能看出"谁起了谁"的能力，关掉等于放弃主场景。
 	// 误报靠三层白名单压，而不是靠关功能。
 	DetectChainEnabled bool
+	// 端口扫描检测（只检测不告警，走 DETECT 事件）。
+	// 默认关闭：阈值必须用真实流量分布校准后再开，
+	// 拍脑袋开阈值只会让人对检测能力失去信任。
+	ScanDetectEnabled  bool
+	ScanMinDistinctIPs int
+	ScanMaxAvgPackets  int
+	ScanMaxPorts       int
+	ScanSampleSize     int
+	// 豁免端口用逗号分隔的字符串表达。
+	// 配置文件解析器只支持标量与两级缩进，不支持 YAML 列表，
+	// 所以这里刻意用 "53,123,161,1900" 这种形式而不是 [53, 123]。
+	ScanExemptPorts string
 }
 
 func defaultConfig(base string) Config {
@@ -102,6 +114,12 @@ func defaultConfig(base string) Config {
 		LogMaxBytes:        defaultLogMaxBytes,
 		LogBackupCount:     defaultLogBackupCount,
 		DetectChainEnabled: true,
+		ScanDetectEnabled:  false,
+		ScanMinDistinctIPs: 50,
+		ScanMaxAvgPackets:  10,
+		ScanMaxPorts:       3,
+		ScanSampleSize:     20,
+		ScanExemptPorts:    "53,123,161,1900",
 	}
 }
 
@@ -246,6 +264,31 @@ func loadConfig(path string) (Config, error) {
 	// 进程链检测：只检测不告警，默认开启。
 	cfg.DetectChainEnabled = getBool("detect.chain_enabled", cfg.DetectChainEnabled)
 
+	// 端口扫描检测：只检测不告警，默认关闭（阈值待实盘校准）。
+	cfg.ScanDetectEnabled = getBool("detect.scan_enabled", cfg.ScanDetectEnabled)
+	cfg.ScanMinDistinctIPs = getInt("detect.scan_min_distinct_ips", cfg.ScanMinDistinctIPs)
+	cfg.ScanMaxAvgPackets = getInt("detect.scan_max_avg_packets", cfg.ScanMaxAvgPackets)
+	cfg.ScanMaxPorts = getInt("detect.scan_max_ports", cfg.ScanMaxPorts)
+	cfg.ScanSampleSize = getInt("detect.scan_sample_size", cfg.ScanSampleSize)
+	cfg.ScanExemptPorts = get("detect.scan_exempt_ports")
+	// 阈值下限保护：0 会让"不同 IP 数 >= 0"恒成立，等于每轮都报，
+	// 那不是"敏感"而是"坏了"。宁可拒绝非法值回退默认。
+	if cfg.ScanMinDistinctIPs < 2 {
+		cfg.ScanMinDistinctIPs = 50
+	}
+	if cfg.ScanMaxAvgPackets < 1 {
+		cfg.ScanMaxAvgPackets = 10
+	}
+	if cfg.ScanMaxPorts < 1 {
+		cfg.ScanMaxPorts = 3
+	}
+	if cfg.ScanSampleSize < 1 {
+		cfg.ScanSampleSize = 20
+	}
+	if cfg.ScanSampleSize > 200 {
+		cfg.ScanSampleSize = 200
+	}
+
 	cfg.AgentBind = get("user_info.unit_level1")
 	cfg.UnitLevel1 = get("user_info.unit_level1")
 	cfg.UnitLevel2 = get("user_info.unit_level2")
@@ -281,6 +324,41 @@ func loadConfig(path string) (Config, error) {
 
 func tokenPath(cfg Config) string {
 	return filepath.Join(cfg.BaseDir, ".agent_token")
+}
+
+// scanThresholdsFrom 把配置转成检测器用的阈值结构。
+//
+// 单独抽出来是为了让"配置解析"和"检测逻辑"解耦：
+// 检测器不认 yaml 也不认 Config，只认阈值，测试时可以随手构造。
+func scanThresholdsFrom(cfg Config) scanThresholds {
+	th := defaultScanThresholds()
+	th.Enabled = cfg.ScanDetectEnabled
+	th.MinDistinctIPs = cfg.ScanMinDistinctIPs
+	th.MaxAvgPackets = cfg.ScanMaxAvgPackets
+	th.MaxPorts = cfg.ScanMaxPorts
+	th.SampleSize = cfg.ScanSampleSize
+	// 用逗号分隔而不是 YAML 列表，原因见 Config.ScanExemptPorts 的注释。
+	// 解析时逐项 Atoi，非法项静默跳过：一个写错的端口号不该让整个检测停摆。
+	if strings.TrimSpace(cfg.ScanExemptPorts) != "" {
+		exempt := map[uint16]struct{}{}
+		for _, part := range strings.Split(cfg.ScanExemptPorts, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			n, err := strconv.Atoi(part)
+			if err != nil || n < 0 || n > 65535 {
+				continue
+			}
+			exempt[uint16(n)] = struct{}{}
+		}
+		// 解析结果为空说明配置项全是垃圾值，此时保留默认豁免表，
+		// 而不是"没有豁免"——后者会让 DNS/NTP 立刻触发误报。
+		if len(exempt) > 0 {
+			th.ExemptPorts = exempt
+		}
+	}
+	return th
 }
 
 func readToken(cfg Config) string {

@@ -28,6 +28,7 @@ type Agent struct {
 	traffic  *TrafficCollector
 	audit    *AuditMonitor
 	chain    *ChainDetector
+	scan     *scanDetector
 	extra    *ExtraCollector
 	forensic *ForensicCollector
 	policy   *PolicyManager
@@ -151,7 +152,11 @@ func newAgent(cfg Config, logger *log.Logger) *Agent {
 		proc: proc, traffic: newTrafficCollector(), audit: audit, extra: extra,
 		// 链检测必须显式判空处理：cfg.DetectChainEnabled 关闭时为 nil，
 		// 调度处用它决定是否挂 PROC_SCAN 循环（见 startLoops）。
-		chain:       chainOrNil(cfg, comm, logger),
+		chain: chainOrNil(cfg, comm, logger),
+		// 扫描检测器常驻构造（即使当前关闭）：它只是持有空 map，
+		// 开销可忽略，而"关闭时构造为 nil"会让 runTraffic 里每轮都要判空两遍。
+		// 是否真的判定由 scanThresholdsFrom(cfg).Enabled 决定。
+		scan:        newScanDetector(localIPv4s()),
 		forensic:    newForensicCollector(proc, extra),
 		inc:         newIncrementalTracker(cfg.BaseDir),
 		startAt:     time.Now(),
@@ -386,9 +391,66 @@ func (a *Agent) runHost(ctx context.Context) {
 	a.health.Record("HOST", "ok", count, "")
 }
 
+// observeScanTraffic 把本周期流量喂给扫描检测器，并在周期末做一次判定。
+//
+// 为什么不放在 TrafficCollector 内部：采集器的职责是"把包变成行"，
+// 检测是"从行里看出行为"。混在一起会让采集器同时承担选型与判定，
+// 且检测开关会侵入抓包路径。分开后，关掉检测只是不调用这个函数，
+// 抓包与上报完全不受影响。
+func (a *Agent) observeScanTraffic(ctx context.Context, rows []map[string]any) {
+	if a.scan == nil {
+		return
+	}
+	th := scanThresholdsFrom(a.cfg)
+	if !th.Enabled {
+		// 关闭时不仅不判定，也不累积：留着 map 只会在内存里攒一堆没人看的数据。
+		a.scan.Reset()
+		return
+	}
+	a.scan.Observe(rows)
+	found := a.scan.Take(th)
+	if len(found) == 0 {
+		return
+	}
+	// 走 DETECT 事件：只落 detection 表，不进 alert 表。
+	// 与进程链检测同一策略——扫描在内网是常态（漏扫平台、资产测绘），
+	// 直接告警会淹没研判人。先让人在列表里看到，确认有价值后再逐条升级。
+	//
+	// **每条单独发一个事件，不要包成 {"items":[...]}**：
+	// 服务端 ingestDetection 是按"扁平单条"解析的（读 data["rule_id"]、
+	// data["extra"]），与 detect_chain.go 的上报格式一致。
+	// 包一层 items 会让所有字段取到 null，生成一堆 UNKNOWN 规则的空记录——
+	// 而且不会报错，正是那种"看着上报成功、实际全是垃圾"的故障。
+	for _, d := range found {
+		payload := map[string]any{
+			"type":      d.Type,
+			"severity":  d.Severity,
+			"rule_id":   d.RuleID,
+			"rule_name": d.RuleName,
+			"mitre":     d.Mitre,
+			"summary":   d.Summary,
+			"pid":       d.PID,
+			"timestamp": d.At,
+		}
+		if d.Extra != nil {
+			payload["extra"] = d.Extra
+		}
+		a.comm.SendEvent(ctx, "DETECT", payload, "LOW")
+	}
+	a.logger.Printf("扫描检测: 命中 %d 条", len(found))
+}
+
 func (a *Agent) runTraffic(ctx context.Context) {
 	rows, dns := a.traffic.Collect()
 	count := len(rows) + len(dns)
+
+	// 扫描检测：吃同一批流量行，不额外抓包。
+	//
+	// 顺序很重要——先 Observe 再上报。Observe 只累加计数，
+	// 不影响 rows 本身，所以放在上报前是安全的；
+	// 而判定（Take）必须在"本窗口数据已喂完"之后，否则最后一批会漏。
+	a.observeScanTraffic(ctx, rows)
+
 	if len(rows) > 0 {
 		a.reportEvent(ctx, "TRAFFIC", map[string]any{"items": rows, "reportType": "FULL"}, "LOW")
 	}

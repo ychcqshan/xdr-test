@@ -8,7 +8,12 @@ baseline:
   min_report_interval: 300
   refresh_interval: 1800
 collector:
-  asset_interval: 300
+  # 资产采集周期（秒）。同时控制网络/进程/流量等采集器：
+  # 它们共用同一个 collect_and_report 调度，改这里就是一起变。
+  #
+  # 2026-12-28 由 300 改为 180（与 Go 探针 config.yaml 保持一致）：
+  # 两端同名同义，运维只需记一个值。
+  asset_interval: 180
   forensic_interval: 3600
   login_interval: 60
   network_interval: 60

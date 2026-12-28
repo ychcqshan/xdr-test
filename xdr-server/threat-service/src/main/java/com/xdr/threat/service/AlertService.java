@@ -374,15 +374,26 @@ public class AlertService {
         String ruleId = text(data.get("rule_id"), null);
         Integer parentPid = null;
         Integer childPid = asInt(data.get("pid"));
+        String windowStart = null;
         if (data.get("extra") instanceof Map<?, ?> extra) {
             parentPid = asInt(extra.get("parentPid"));
             if (childPid == null) {
                 childPid = asInt(extra.get("childPid"));
             }
+            // 扫描类检测没有 pid，靠窗口标识区分不同批次（见 isDuplicateInWindow）
+            windowStart = text(extra.get("windowStart"), null);
         }
         if (ruleId != null && detectionService.isDuplicate(event.getAgentId(), ruleId, parentPid, childPid)) {
             log.debug("跳重复检测发现: agent={} rule={} parent={} child={}",
                     event.getAgentId(), ruleId, parentPid, childPid);
+            return;
+        }
+        // 第二条去重：按采集窗口。只对带 windowStart 的规则（端口扫描）生效，
+        // 进程链检测的 windowStart 恒为 null，不会走到这里，
+        // 所以它的去重行为与改动前完全一致。
+        if (ruleId != null && detectionService.isDuplicateInWindow(event.getAgentId(), ruleId, windowStart)) {
+            log.debug("跳同窗口检测发现: agent={} rule={} window={}",
+                    event.getAgentId(), ruleId, windowStart);
             return;
         }
         detectionService.ingest(event.getAgentId(), event.getEventData(), data);

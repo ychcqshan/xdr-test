@@ -158,6 +158,34 @@ public class DetectionService {
         return n != null && n > 0;
     }
 
+    /**
+     * 按采集窗口去重：同一终端、同一规则、同一 windowStart 只留一条。
+     *
+     * <p>为什么需要单独一条规则：端口扫描检测没有 pid 概念（pid 恒为 0 或缺失），
+     * 走上面那个方法时 parentPid/childPid 为 null 会直接返回 false，
+     * 于是每个采集周期都会 insert 一行——3 分钟一次就是 480 行/天/端口，
+     * 断网补发还会把同一批事件重放一遍。
+     *
+     * <p>用 windowStart 而不是 created_at 做键，是因为补发的 created_at 是
+     * 服务端落库时间（晚于事件发生时间），同一窗口的数据补发两次会得到
+     * 两个不同的 created_at，按它去重等于没去重。
+     *
+     * <p>windowStart 从 raw_event 里取：Detection 实体没有这个字段，
+     * 而为一个规则族单独加一列不划算——扫描事件只占检测总量的一小部分。
+     */
+    public boolean isDuplicateInWindow(String agentId, String ruleId, String windowStart) {
+        if (windowStart == null || windowStart.isBlank()) {
+            // 没有窗口标识就无法去重，放行。
+            // 放行的代价是多一行记录；错判为重复的代价是丢掉真实事件，后者更严重。
+            return false;
+        }
+        Long n = detectionMapper.selectCount(new QueryWrapper<Detection>()
+                .eq("agent_id", agentId)
+                .eq("rule_id", ruleId)
+                .apply("JSON_UNQUOTE(JSON_EXTRACT(raw_event, '$.extra.windowStart')) = {0}", windowStart));
+        return n != null && n > 0;
+    }
+
     // ---------------------------------------------------------------- 查询
 
     public PageResponse<Detection> list(DetectionQuery q) {

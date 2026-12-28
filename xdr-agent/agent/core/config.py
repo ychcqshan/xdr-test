@@ -204,7 +204,7 @@ def clear_agent_token():
 # ====== 带默认值的配置读取 ======
 # config.yaml 里的可调项在这里统一兜底，避免各模块写死数字后又和配置文件对不上。
 DEFAULTS = {
-    'collector.asset_interval': 60,
+    'collector.asset_interval': 180,
     'collector.extra_interval': 600,
     'collector.forensic_interval': 3600,
     'heartbeat.interval': 300,
