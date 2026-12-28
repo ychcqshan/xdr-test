@@ -1,5 +1,21 @@
 # 🧠 Project Memories & Lessons Learned
 
+> ## ⚠️ 本文档已废弃（2026-12-28 停止维护）
+>
+> **不要读它做决策，也不要往里写新内容。** 权威版本是 **`.workbuddy/memory/MEMORY.md`**。
+>
+> 原因：本文件停留在 2026-12-02，此后所有新经验都记在 `.workbuddy/memory/`
+> （按日归档 + 主索引），两边已经分叉。继续维护两份必然互相矛盾。
+>
+> 本文件里**独有、且未被覆盖**的 12 条已迁入 `MEMORY.md` 的
+> 「从 .context/memories.md 迁入的独有经验」一节：
+> BCrypt 的 `$` 展开、SB3 的 RestTemplate 手动注册、Entity 不可直接收参、
+> `isAgentOnlyPath` 登记、Element Plus 命令式组件显式 import、MySQL 保留字反引号、
+> 子模块 `repackage` 绑定、FULL 覆盖语义的 null 保护、IDE 全局爆红是幻影、
+> `@TableLogic` 与唯一索引冲突、数据源切换重置 UI 状态、服务间职责边界。
+>
+> 下面内容仅作历史追溯保留，**遇到与 `MEMORY.md` 冲突一律以 MEMORY.md 为准**。
+
 本文档记录了项目开发过程中沉淀的经验、教训及避坑指南。AI Agent 在开始任务前应检索此文档。
 
 ---
