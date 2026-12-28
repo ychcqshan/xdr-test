@@ -203,7 +203,14 @@ def alert_mapper_path():
         'com', 'xdr', 'threat', 'mapper', 'AlertMapper.java')
 
 
-SCOPED_METHODS = ['countByLevelScoped', 'countByDayScoped', 'rankByUnit']
+# 只列「必须按 level 逐级裁剪」的统计方法。
+#
+# 原来的第三项是 'rankByUnit'，但 AlertMapper 里早已没有这个方法——现名
+# rankByAgentUnit()，且它是按 agent_id/unit 分组的普通聚合，SQL 里根本没有
+# level 条件，本来就不该要求 level 逐级 <if>。名字过期 + 语义不符，
+# 导致守卫长期红着一条（实测 FAIL 1）。红灯挂久了就没人看，等于没守卫，
+# 所以要么改对、要么移出——这里是移出。
+SCOPED_METHODS = ['countByLevelScoped', 'countByDayScoped']
 
 
 def _iter_annotations(src, anno):
