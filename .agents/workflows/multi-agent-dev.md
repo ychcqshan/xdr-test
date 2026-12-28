@@ -11,8 +11,10 @@ description: 多智能体协作开发全流程（需求→架构→开发→测�
 ---
 
 ## Stage 0: 上下文加载
-1. 读取 `gemini.md` 获取项目架构约定
-2. 读取 `.context/memories.md` 获取避坑指南
+1. 读取 `AGENTS.md` 获取项目架构约定（端口表、验证命令、不可逆操作清单）
+2. 读取 `.workbuddy/memory/MEMORY.md` 获取避坑指南（**最新、唯一权威**）
+   - ⚠️ `.context/memories.md` 是 2026-12-02 的旧副本，已停止维护。仅作历史参考，
+     **遇到冲突一律以 `.workbuddy/memory/` 为准。**
 3. 读取 `artifacts/error_journal.md` 获取历史 Bug 记录
 
 ## Stage 1: 需求分析与设计 (Architect Agent)
@@ -57,12 +59,12 @@ description: 多智能体协作开发全流程（需求→架构→开发→测�
 2. 触发 `migration-architect` 管理数据库迁移（如需）
 3. 执行 `scripts/build-backend.ps1` 构建
 4. 执行 `scripts/start-backend.ps1` 部署
-5. 使用 `netstat -ano | findstr ":808"` 验证端口
+5. 使用 `netstat -ano | findstr ":800"` 验证端口（实际端口是 8000–8008，**不是 808x**）
 
 ## Stage 8: 文档与自我进化 (Documentation Agent)
-1. 更新 `docs/api_design.md`、`docs/roadmap.md`、`gemini.md` 等文档
+1. 更新 `docs/api_design.md`、`docs/roadmap.md`、`AGENTS.md` 等文档（`gemini.md` 已删除，勿用）
 2. 如遇 Bug，按 `rules.md` 的自我进化流程执行：
-   - 根因分析 → 写 `error_journal.md` → 提纯至 `memories.md` → 反标已提纯
+   - 根因分析 → 写 `error_journal.md` → 提纯至 `.workbuddy/memory/MEMORY.md` → 反标已提纯
 3. 触发 `tech-debt-tracker` 记录技术债务
 4. 创建 `walkthrough.md` 记录本次开发成果
 

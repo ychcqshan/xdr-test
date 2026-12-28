@@ -13,7 +13,13 @@ trigger: always_on
 ---
 
 > [!IMPORTANT]
-> **项目架构指引**：任何开发行为前，必须默认读取项目根目录的 `gemini.md` 作为最高优上下文，获取端口、组件和脚本约定。
+> **项目架构指引**：任何开发行为前，先读项目根目录的 `AGENTS.md`（端口表、验证命令、不可逆操作清单）。
+> 需要更细的历史踩坑再查 `.workbuddy/memory/MEMORY.md`。
+>
+> 原 `gemini.md` 已废弃删除：它描述的是旧副本 `e:\project\xdr-test`，端口写成 8080-8087
+> （实际 8000-8008）、容器名写成 `terminal-monitor-mysql`（实际 `xdr-mysql`）、
+> 服务数写成 8 个（实际 9 个，漏 insight-service）、网关白名单 5 条与线上 4 条完全不同。
+> 照着它做事必然踩空，不要再引用。
 
 ---
 
@@ -48,15 +54,17 @@ trigger: always_on
    - **Root cause**: [Technical reason]
    - **Fix applied**: [Solution]
    - **Lesson learned**: [Key takeaway]
-   - **Prevention rule**: ⬜ 待提纯 / ✅ 已提纯至 memories.md
+   - **Prevention rule**: ⬜ 待提纯 / ✅ 已提纯至 MEMORY.md
    ```
 3. **记忆提纯 (Memory Purification)**: 
-   - 任务完成后，若 `error_journal.md` 中记录的教训具有普遍意义，**必须**将其提炼为通用规则并追加至 `.context/memories.md` 对应分类下。
+   - 任务完成后，若 `error_journal.md` 中记录的教训具有普遍意义，**必须**将其提炼为通用规则并追加至 **`.workbuddy/memory/MEMORY.md`** 对应分类下（或当日 `YYYY-MM-DD.md`）。
+   - ⚠️ **不要**再写入 `.context/memories.md`：那是 2026-12-02 的旧副本，已停止维护，继续往里写只会造成两份互相矛盾的经验库。
    - 提纯后将 error_journal 中的 `Prevention rule` 标记从 ⬜ 改为 ✅。
    - 注意：此流程与 Antigravity 的 `walkthrough.md` 并行，walkthrough 记录"做了什么"，error_journal 记录"踩了什么坑"。
 
 4. **提取规则 (Rule Extraction)**: 
-   - 若某条教训涉及项目架构约定（如端口、路径白名单），应同步更新 `gemini.md` 的对应段落，确保跨会话可读。
+   - 若某条教训涉及项目架构约定（如端口、路径白名单），应同步更新 `AGENTS.md` 的对应段落，确保跨会话可读。
+   - **不要**再往 `gemini.md` 写东西——该文件已删除。端口表的唯一权威来源是 `AGENTS.md`。
 
 ---
 
@@ -68,7 +76,7 @@ trigger: always_on
 - **自我审查 (Self-Correction)**: 在输出任何代码前，内心自问：
   1. 有 SQL 注入、XSS 或其他安全风险吗？
   2. 有性能瓶颈 (如 N+1 查询、内存泄漏) 吗？
-  3. **关键**: 是否符合 `.context/memories.md` 中记录的预防规则？
+  3. **关键**: 是否符合 `.workbuddy/memory/MEMORY.md` 中记录的预防规则？
 
 ---
 
