@@ -126,11 +126,12 @@ compose 标签。** 执行 `docker-compose up -d --remove-orphans` 会把 8008 �
 
 ## 文档位置
 
-- 长期知识 / 踩坑记录：`.workbuddy/memory/MEMORY.md` 与各日 `YYYY-MM-DD.md`
+- **架构路标**：`AGENTS.md`（本文件）——端口、验证命令、不可逆操作
+- **避坑记录**：`.workbuddy/memory/MEMORY.md` 与各日 `YYYY-MM-DD.md`（**最新**，251 行）
 - 版本与发布：`CHANGELOG.md`（184KB，**别整篇读**，用 grep 查版本号）
 - 部署说明：`docs/部署说明_物理隔离环境_v2.20.md`
 - 代码规范细则：`.agents/rules/`
 
-> **原 `gemini.md` 已删除，不要恢复。** 它描述的是旧副本 `e:\project\xdr-test`，
-> 端口写成 8080-8087（实际 8000-8008）、容器名写成 `terminal-monitor-mysql`（实际 `xdr-mysql`）、
-> 服务数写 8 个（实际 9 个）、网关白名单 5 条与线上 4 条完全不同。照它做事必然踩空。
+**两份已废弃文档，别读也别往里写**：`gemini.md`（已删，描述旧副本 `e:\project\xdr-test`，
+端口/容器名/服务数/白名单全错）、`.context/memories.md`（停在 2026-12-02，与 MEMORY.md 分叉）。
+判断标准：**一个月没更新的文档不能当事实用**，用之前先看 `ls -la` 的修改时间。
