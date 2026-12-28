@@ -1,7 +1,7 @@
 # AGENTS.md — XDR 平台开发路标
 
 > 本文件是 AI 协作的**唯一入口**。只写"去哪查"和"不许做什么"，不写教程。
-> 详细知识在 `.workbuddy/memory/MEMORY.md`（251 行，90+ 条真坑），本文不复制。
+> 详细知识在 `.workbuddy/memory/MEMORY.md`（90+ 条真坑，按日归档 + 主索引），本文不复制。
 >
 > **行数上限 140 行。** 博主那套是 21 行，但他的项目单一技术栈；这里有 Java/Vue/Python/Go
 > 四套栈 + 线上运维，压到 21 行只能靠省略事实，反而更危险。上限的作用是逼自己删冗余，
@@ -127,11 +127,12 @@ compose 标签。** 执行 `docker-compose up -d --remove-orphans` 会把 8008 �
 ## 文档位置
 
 - **架构路标**：`AGENTS.md`（本文件）——端口、验证命令、不可逆操作
-- **避坑记录**：`.workbuddy/memory/MEMORY.md` 与各日 `YYYY-MM-DD.md`（**最新**，251 行）
+- **避坑记录**：`.workbuddy/memory/MEMORY.md` 与各日 `YYYY-MM-DD.md`（**最新**，权威来源）
 - 版本与发布：`CHANGELOG.md`（184KB，**别整篇读**，用 grep 查版本号）
 - 部署说明：`docs/部署说明_物理隔离环境_v2.20.md`
 - 代码规范细则：`.agents/rules/`
 
 **两份已废弃文档，别读也别往里写**：`gemini.md`（已删，描述旧副本 `e:\project\xdr-test`，
-端口/容器名/服务数/白名单全错）、`.context/memories.md`（停在 2026-12-02，与 MEMORY.md 分叉）。
+端口/容器名/服务数/白名单全错）、`.context/memories.md`（停在 2026-12-02；其独有的 9 条经验
+已于 2026-12-28 迁入 `MEMORY.md`，原文保留仅作追溯）。
 判断标准：**一个月没更新的文档不能当事实用**，用之前先看 `ls -la` 的修改时间。
