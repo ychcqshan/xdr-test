@@ -374,13 +374,20 @@ start_all() {
     echo "    （这是出厂默认口令，本仓库为公开仓库，等同公开；不修改等于没有认证）"
     echo
     echo "  ---- 探针包地址必须改，否则终端注册不上 ----"
-    echo "  下载页下发的 zip 内 config.yaml 里 server_url 是占位值"
-    echo "  http://change-me.invalid:${XDR_GATEWAY_PORT:-8000}，终端装上去只会连这个不存在的域名。"
-    echo "  每台下发的终端都要改成：http://<本机IP>:${XDR_GATEWAY_PORT:-8000}"
-    echo "  详见 docs/内网部署手册.md 第 4 节。"
+    echo "  下载页下发的 zip 内 config.yaml 里 server_url 是占位值："
+    printf '    %shttp://change-me.invalid:%s%s\n' "$YELLOW" "${XDR_GATEWAY_PORT:-8000}" "$NC"
+    echo "  终端装上去只会连这个不存在的域名，日志里只有“连接失败”。"
+    echo "  正确的地址是：http://<本机IP>:${XDR_GATEWAY_PORT:-8000}"
+    echo "  （<本机IP> 指终端能访问到的那个网卡地址，不是 127.0.0.1）"
+    echo
+    echo "  三种终端各自的改法（不一样，别混用）："
+    echo "    Linux/麒麟：sudo ./install.sh http://<本机IP>:${XDR_GATEWAY_PORT:-8000}"
+    echo "    Win10/11  ：改 config.yaml 的 agent.server_url 后再装服务"
+    echo "    Win7      ：同上，但另存为必须选 UTF-8（记事本默认 ANSI 会启动失败）"
+    echo "  详见 docs/内网部署手册.md 第 5 节。"
     echo
     echo "  后续排查："
-    echo "    $COMPOSE ps                          # 9 个服务应全部 Up"
+    echo "    $COMPOSE ps                          # 9 个后端应全部 Up (healthy)"
     echo "    $COMPOSE logs -f api-gateway         # 看网关日志"
     echo "    $COMPOSE restart auth-service        # 单服务重启"
 }
