@@ -7,6 +7,9 @@
     只是注册时被服务端 401 拒绝，终端侧表现为「装上了但平台看不到」。
     靠肉眼比对前缀也不可靠：密钥长 48 位，前 8 位相同完全可能。
 
+    同一个道理也适用于 server_url：包内写 127.0.0.1 时，终端装上去只连自己，
+    现象与密钥错误完全一样（装上了但平台看不到），所以两项都要比。
+
 输出只打印前 8 位与长度，不输出完整密钥 —— 这个脚本会被贴进对话/日志。
 """
 import argparse
@@ -28,6 +31,7 @@ ZIPS = [
 CLEARED_FIELDS = ('agent_id',)
 
 PATTERN = re.compile(r'^\s*enroll_secret:\s*(.*?)\s*$', re.M)
+URL_PATTERN = re.compile(r'^\s*server_url:\s*(.*?)\s*$', re.M)
 
 
 def read_env(path=None):
@@ -66,7 +70,12 @@ def main():
     if not secret:
         print('[-] .env 里 XDR_ENROLL_SECRET 为空 —— 服务端 fail-closed，所有终端都会注册失败')
         return 2
+    expect_url = read_env(env_path).get('XDR_SERVER_URL', '')
+    if not expect_url:
+        print('[!] .env 里没有 XDR_SERVER_URL，跳过地址比对（只比密钥）')
     print('服务端 XDR_ENROLL_SECRET: 长度 %d，前 8 位 %s…' % (len(secret), secret[:8]))
+    if expect_url:
+        print('服务端 XDR_SERVER_URL  : %s' % expect_url)
     print()
 
     ok_all = True
@@ -77,6 +86,7 @@ def main():
             ok_all = False
             continue
         text = zipfile.ZipFile(path).read('config.yaml').decode('utf-8')
+
         m = PATTERN.search(text)
         if not m:
             print('  FAIL  %-24s config.yaml 里没有 enroll_secret 字段' % name)
@@ -84,13 +94,29 @@ def main():
             continue
         val = unquote(m.group(1))
         same = (val == secret)
+
+        # 地址同样必须一致：写 127.0.0.1 的包装到终端上连的是它自己
+        url = ''
+        mu = URL_PATTERN.search(text)
+        if mu:
+            url = unquote(mu.group(1))
+        url_ok = True
+        if expect_url:
+            url_ok = (url == expect_url)
+        same = same and url_ok
+
         ok_all = ok_all and same
         show = (val[:8] + '…') if val else '(空)'
-        print('  %-5s %-24s 长度=%-3d %s' % ('OK' if same else 'FAIL', name, len(val), show))
+        print('  %-5s %-24s 密钥长度=%-3d %s  地址=%s'
+              % ('OK' if same else 'FAIL', name, len(val), show, url or '(未配置)'))
 
     print()
-    print('结论:', '一致，可以直接分发' if ok_all else '不一致，包内密钥与服务端不同，终端会注册失败')
-    return 0 if ok_all else 1
+    if ok_all:
+        print('结论: 密钥与地址均一致，可以直接分发')
+        return 0
+    print('结论: 包内配置与服务端 .env 不一致 —— 装上去的终端会「装上了但平台看不到」。')
+    print('      请执行 python scripts/build_agents.py 重打，别手工改包内 config.yaml。')
+    return 1
 
 
 if __name__ == '__main__':
