@@ -36,10 +36,14 @@ baseline:
   min_report_interval: 300
 
 collector:
-  process_interval: 60
-  network_interval: 60
-  login_interval: 60
-  asset_interval: 300
+  # 资产采集周期（秒）。同时控制网络/进程/流量等采集器：
+  # 它们共用同一个 collect_and_report 调度，改这里就是一起变。
+  #
+  # 2026-12-28 由 300 改为 180，与 Go 探针（Linux/麒麟）config.yaml 保持一致，
+  # 运维只需记一个值。此前的 process_interval / network_interval / login_interval
+  # 三个字段已删除：代码里没有任何读取点，留着只会让人以为能单独调频，
+  # 改了不生效还容易误判成"配置没被加载"。
+  asset_interval: 180
   # 软件/USB/登录等重采集项周期（秒），默认 600，避免 60s 一次起 PowerShell/wevtutil
   extra_interval: 600
   forensic_interval: 3600

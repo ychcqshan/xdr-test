@@ -41,6 +41,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -95,7 +96,49 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def build():
+# ---------- 配置模板注入 ----------
+
+# 只替换这三项，其余保持 config.yaml 原样（注释是给运维看的，不能丢）。
+# 特别注意不能用 yaml.safe_load + yaml.dump：那会把所有注释、字段顺序、空行全冲掉，
+# 而这份 config.yaml 的价值有一半在注释里（asset_interval 为什么是 180、
+# scan_enabled 为什么默认关，都写在注释里）。
+CONFIG_FIELDS = ('server_url', 'enroll_secret', 'agent_id')
+
+
+def render_config_text(src, server_url='', enroll_secret='', reset_agent_id=True):
+    """把身份与服务端地址写入 config.yaml 文本。
+
+    用行级正则逐项替换，不用 yaml 库往返，理由见上。
+
+    :param src: 源 config.yaml 路径
+    :param server_url: 非空则写入；空则保留原值
+    :param enroll_secret: 非空则写入；空则**清空**（分发不带密钥是默认行为）
+    :param reset_agent_id: 分发模板必须清空 agent_id，防止把本机标识带出去
+    """
+    with open(src, encoding='utf-8') as f:
+        text = f.read()
+
+    def sub(key, value):
+        nonlocal text
+        pattern = r'^(\s*%s:\s*).*$' % key
+        if re.search(pattern, text, flags=re.M):
+            text = re.sub(pattern, lambda m: m.group(1) + value, text, flags=re.M)
+        else:
+            # 字段不存在时补在 agent: 段下第一行
+            text = re.sub(r'^(agent:\s*)$', r'\1\n  %s: %s' % (key, value),
+                          text, count=1, flags=re.M)
+        return text
+
+    if reset_agent_id:
+        sub('agent_id', "''")
+    if server_url:
+        sub('server_url', server_url)
+    # 密钥始终显式写入（可能是空串 = 清空），避免源码树里调试用的密钥随包扩散
+    sub('enroll_secret', "'%s'" % enroll_secret if enroll_secret else "''")
+    return text
+
+
+def build(server_url='', enroll_secret=''):
     os.makedirs(DIST, exist_ok=True)
     version = read_agent_version()
     print(f'[1/3] 源码版本 AgentVersion = {version}')
@@ -148,7 +191,10 @@ def build():
     cfg = os.path.join(ROOT, 'config.yaml')
     if not os.path.exists(cfg):
         raise SystemExit(f'缺少打包文件: {cfg}')
-    entries.append((cfg, 'config.yaml', MODES['config.yaml']))
+    # config.yaml 要走文本注入，所以不进 entries（entries 是"按路径原样打包"的清单），
+    # 单独构造 ZipInfo 写入。这里最容易犯的错是"删掉 entries 里那一项却忘了单独写"，
+    # 结果包里静默少一个文件——verify 的条目齐全性检查就是为这种漏写兜底的。
+    cfg_text = render_config_text(cfg, server_url, enroll_secret).encode('utf-8')
 
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as z:
         for src, arcname, mode in entries:
@@ -165,6 +211,14 @@ def build():
             zi.compress_type = zipfile.ZIP_DEFLATED
             with open(src, 'rb') as f:
                 z.writestr(zi, f.read())
+
+        # config.yaml：字符串内容 + 同样的权限位规格（0600，内容含密钥）
+        zi = zipfile.ZipInfo('config.yaml')
+        zi.external_attr = (0o100000 | MODES['config.yaml']) << 16
+        zi.create_system = 3
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        zi.date_time = time.localtime()[:6]
+        z.writestr(zi, cfg_text)
 
     size = os.path.getsize(zip_path)
     print(f'      完成 {zip_path}  {size:,} bytes')
@@ -380,12 +434,37 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--verify', action='store_true', help='只校验现有 zip，不重建')
     ap.add_argument('--zip', help='指定要校验的 zip 路径')
+    ap.add_argument('--server-url', default='http://127.0.0.1:8000',
+                    help='写入包内 config.yaml 的 agent.server_url')
+    ap.add_argument('--enroll-secret', default='',
+                    help='写入包内 config.yaml 的 agent.enroll_secret；'
+                         '不传则写空（探针将无法注册，服务端默认 fail-closed）')
+    ap.add_argument('--secret-file', default='',
+                    help='从文件读密钥（末尾换行会被去掉）。'
+                         '优先级高于 --enroll-secret；建议用它避免密钥进 shell 历史')
     args = ap.parse_args()
     if args.verify:
         return verify(args.zip)
-    zip_path, _, expect = build()
+
+    secret = args.enroll_secret
+    if args.secret_file:
+        with open(args.secret_file, encoding='utf-8') as f:
+            secret = f.read().strip()
+
+    # 密钥为空的后果必须当场说清：服务端默认 XDR_ALLOW_UNAUTH_REGISTER=false，
+    # 空密钥会让所有终端注册失败，而终端侧只表现为"装上了但平台看不到"。
+    if not secret:
+        print('[!] 未提供注册密钥，包内 enroll_secret 为空。')
+        print('    install.sh 里用 --secret=<密钥> 安装可补上，'
+              '或运行时用环境变量 XDR_ENROLL_SECRET 注入。')
+    elif len(secret) < 16:
+        print('[!] 警告：密钥只有 %d 字符，服务端会打 ERROR 日志'
+              '（短密钥可被字典枚举）' % len(secret))
+
+    zip_path, _, expect = build(args.server_url, secret)
     print()
     return verify(zip_path, expect)
+
 
 
 

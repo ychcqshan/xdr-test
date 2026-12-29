@@ -81,13 +81,20 @@ EXTRA_FILES = [
 ]
 
 
-def build_config_text(server_url):
+def build_config_text(server_url, enroll_secret=''):
     """生成分发包内的 config.yaml
 
     优先用 packaging/config.template.yaml（带逐项注释的下发模板），而不是源码树里的
     config.yaml：后者是运行态文件，会被 Agent 回写、也容易被 yaml.dump 冲掉注释，
     直接拿来分发会让终端使用者看不懂 comm.proxy / trust_env 这些关键开关。
     无论用哪份模板，都会清空身份、写入服务端地址，防止把本机 agent_id 带出去。
+
+    这里用行级正则逐项替换，**不用** yaml.safe_load + yaml.dump 往返：
+    那会把注释、字段顺序、空行全冲掉，而这份配置的价值有一半在注释里。
+
+    :param enroll_secret: 非空则写入 agent.enroll_secret；空则显式清空。
+        服务端默认 XDR_ALLOW_UNAUTH_REGISTER=false，空密钥 = 所有终端注册失败，
+        终端侧只表现为"装上了但平台看不到"，所以是否为空必须在打包时打印出来。
     """
     path = os.path.join(PKG_DIR, 'config.template.yaml')
     if not os.path.exists(path):
@@ -98,6 +105,15 @@ def build_config_text(server_url):
     text = re.sub(r'^(\s*agent_id:\s*).*$', r'\1""', text, flags=re.M)
     text = re.sub(r'^(\s*server_url:\s*).*$', r'\1' + server_url, text, flags=re.M)
     text = re.sub(r'^(\s*re_register:\s*).*$', r'\1false', text, flags=re.M)
+
+    secret_value = "'%s'" % enroll_secret if enroll_secret else '""'
+    if re.search(r'^\s*enroll_secret:', text, flags=re.M):
+        text = re.sub(r'^(\s*enroll_secret:\s*).*$', r'\1' + secret_value, text, flags=re.M)
+    else:
+        # 模板没这个字段时补在 agent: 段第一行——install-service.bat 的
+        # 替换逻辑要求该行存在，字段missing会让密钥注入静默失效
+        text = re.sub(r'^(agent:\s*)$', r'\1\n  enroll_secret: ' + secret_value,
+                      text, count=1, flags=re.M)
     return text
 
 
@@ -114,13 +130,34 @@ def main():
     parser = argparse.ArgumentParser(description='打包 Windows 探针 zip')
     parser.add_argument('--variant', choices=sorted(VARIANTS), default='win10',
                         help='产线：win10（Python 3.12）/ win7（Python 3.8，不含 scapy）')
-    parser.add_argument('--server-url', default='http://111.229.201.185:8000',
+    parser.add_argument('--server-url', default='http://127.0.0.1:8000',
                         help='写入 config.yaml 的服务端地址')
+    parser.add_argument('--enroll-secret', default='',
+                        help='写入 config.yaml 的 agent.enroll_secret；'
+                             '不传则写空（终端将无法注册，服务端默认 fail-closed）')
+    parser.add_argument('--secret-file', default='',
+                        help='从文件读密钥（末尾换行会被去掉）。'
+                             '优先级高于 --enroll-secret；建议用它避免密钥进 shell 历史')
     parser.add_argument('--out', default='',
                         help='zip 输出路径，默认按产线放在对应 dist 目录')
     parser.add_argument('--copy-to', action='append', default=[],
                         help='额外复制一份到指定目录（可重复）')
     args = parser.parse_args()
+
+    secret = args.enroll_secret
+    if args.secret_file:
+        with open(args.secret_file, 'r', encoding='utf-8') as f:
+            secret = f.read().strip()
+
+    # 密钥为空的后果必须当场说清：服务端默认 XDR_ALLOW_UNAUTH_REGISTER=false，
+    # 空密钥会让所有终端注册失败，而终端侧只表现为"装上了但平台看不到"。
+    if not secret:
+        print('[!] 未提供注册密钥，包内 enroll_secret 为空。')
+        print('    终端装完后需手工在 config.yaml 填 enroll_secret，'
+              '否则注册会被服务端拒绝（401 注册凭证无效）。')
+    elif len(secret) < 16:
+        print('[!] 警告：密钥只有 %d 字符，服务端会打 ERROR 日志'
+              '（短密钥可被字典枚举）' % len(secret))
 
     variant = VARIANTS[args.variant]
     dist_dir = variant['dist']
@@ -165,7 +202,7 @@ def main():
         # zip 内 exe 一律叫 xdr-agent-win.exe：安装脚本、计划任务、升级替换都按这个名字走，
         # 两个产线只在分发包名与 README 上区分。
         z.write(exe_path, 'xdr-agent-win.exe')
-        z.writestr('config.yaml', build_config_text(args.server_url))
+        z.writestr('config.yaml', build_config_text(args.server_url, secret))
         for name, src, enc in extra_files:
             z.writestr(name, read_script(os.path.join(PKG_DIR, src), enc))
 
