@@ -17,6 +17,20 @@ services:
       # remediation_init.sql 是非幂等 ALTER，重复执行会让容器初始化失败
       - ./init-sql/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
       - ./data/mysql:/var/lib/mysql
+    # binlog 保留期必须写进 compose，不能用 SET GLOBAL 临时改。
+    #
+    # 线上实测：binlog 增速约 356MB/天，默认 30 天保留会累积到 10GB 量级，
+    # 而 /var/lib/mysql 整盘才 3.5G —— 磁盘打满后 MySQL 直接写失败，
+    # 表现为整个平台数据不再落库，但容器状态仍是 Up，极难第一时间想到是 binlog。
+    #
+    # 本项目无从库（server_id=1、SHOW SLAVE HOSTS 为空），binlog 唯一用途是 PITR，
+    # 保留 3 天对"误删后回滚"足够，同时把磁盘占用压到 1GB 以内。
+    # 注意：SET GLOBAL 改的只是运行时变量，容器重启即回到默认 30 天，
+    # 所以只能写在这里。
+    command:
+      - --binlog-expire-logs-seconds=259200
+      # 单文件上限：超过即轮转，避免单个大事务把 binlog 撑到几百 MB
+      - --max-binlog-size=268435456
 
   # 基础设施：Redis
   xdr-redis:
@@ -42,6 +56,9 @@ services:
       - XDR_POLICY_URI=http://policy-service:8005
       - XDR_UPGRADE_URI=http://upgrade-service:8006
       - XDR_COMPLIANCE_URI=http://compliance-service:8007
+      # insight-service 必须在网关里有路由：智能问答 / 主动研判 / LLM 配置全在 8008，
+      # 漏配这一行表现为这些页面全部 502，而其它页面完全正常，排查时很容易只怀疑数据库。
+      - XDR_INSIGHT_URI=http://insight-service:8008
       - JWT_SECRET=${JWT_SECRET:-Y3lYZHJQbGF0Zm9ybVNlY3JldEtleUZvckpXVFRva2VuR2VuZXJhdGlvbjIwMjY=}
     volumes:
       - ../../xdr-server/api-gateway/target/api-gateway-1.0.0-SNAPSHOT.jar:/app/app.jar
@@ -145,8 +162,22 @@ services:
     environment:
       - XDR_DB_HOST=xdr-mysql
       - XDR_DB_PORT=3306
+      # 容器内 WORKDIR 是 /app，配置里的 ../../xdr-agent/dist 会解析成 /xdr-agent/dist，
+      # 那里什么都没有 —— 表现为下载页三个按钮全报"探针文件不存在"。
+      # 所以必须把宿主机上的两个产物目录挂进来并显式指路（逗号分隔，按序查找）。
+      #
+      # 部署前确认宿主机上这两个目录存在且已有 zip：
+      #   xdr-agent/dist/xdr-agent-win.zip   xdr-agent/dist/xdr-agent-win7.zip
+      #   xdr-agent-go/dist/xdr-agent-linux.zip
+      - XDR_AGENT_DIR=/agent-dist/win,/agent-dist/linux
     volumes:
       - ../../xdr-server/upgrade-service/target/upgrade-service-1.0.0-SNAPSHOT.jar:/app/app.jar
+      # Windows 包（PyInstaller 产物）
+      - ../../xdr-agent/dist:/agent-dist/win:ro
+      # Linux 包（build_release.py 产物）
+      - ../../xdr-agent-go/dist:/agent-dist/linux:ro
+      # 升级包落盘目录：不挂出来则容器重建即丢失已上传的升级包
+      - ./data/upgrades:/app/upgrades
     depends_on:
       - xdr-mysql
 
@@ -164,6 +195,47 @@ services:
       - ../../xdr-server/compliance-service/target/compliance-service-1.0.0-SNAPSHOT.jar:/app/app.jar
     depends_on:
       - xdr-mysql
+
+  # 智能问诊服务 (8008)
+  #
+  # 之前 compose 里没有这个服务，但网关 application.yml 早已配了 8008 路由，
+  # 结果是「智能问答 / 主动研判 / LLM 配置」三个页面全部 502，
+  # 而登录、资产、告警一切正常——这种"部分页面坏了"最难定位。
+  #
+  # 依赖 xdr_insight 库：早期版本的 deploy/init-sql/init.sql 根本没建这个库，
+  # 补了服务却没补库，容器会起不来并刷 connection refused。
+  insight-service:
+    build: .
+    container_name: insight-service
+    restart: always
+    environment:
+      - XDR_DB_HOST=xdr-mysql
+      - XDR_DB_PORT=3306
+      # 注意键名：本服务 application.yml 读的是 XDR_REDIS_HOST，
+      # 而网关读的是 SPRING_DATA_REDIS_HOST —— 两个都写在这里不吃亏，
+      # 只写其中一个会导致另一边连 localhost:6379 失败（容器内无 redis）。
+      - XDR_REDIS_HOST=xdr-redis
+      - XDR_REDIS_PORT=6379
+      - SPRING_DATA_REDIS_HOST=xdr-redis
+      - XDR_ASSET_URL=http://asset-service:8002
+      - XDR_BASELINE_URL=http://baseline-service:8003
+      - XDR_THREAT_URL=http://threat-service:8004
+      - XDR_POLICY_URL=http://policy-service:8005
+      - XDR_COMPLIANCE_URL=http://compliance-service:8007
+      # LLM 走「页面配置优先，环境变量兜底」：库里的 llm_config 有值时忽略这些。
+      # 内网通常无外网出口，所以默认全部关闭——保持 false 时智能问答会明确提示
+      # "未启用大模型"，而不是转圈到超时。
+      - XDR_LLM_ENABLED=${XDR_LLM_ENABLED:-false}
+      - XDR_LLM_BASE_URL=${XDR_LLM_BASE_URL:-}
+      - XDR_LLM_API_KEY=${XDR_LLM_API_KEY:-}
+      - XDR_LLM_MODEL=${XDR_LLM_MODEL:-}
+      # 主动研判默认关：开机即自动调 LLM 会在没配 key 时刷满错误日志
+      - XDR_TRIAGE_ENABLED=${XDR_TRIAGE_ENABLED:-false}
+    volumes:
+      - ../../xdr-server/insight-service/target/insight-service-1.0.0-SNAPSHOT.jar:/app/app.jar
+    depends_on:
+      - xdr-mysql
+      - xdr-redis
 
 networks:
   default:

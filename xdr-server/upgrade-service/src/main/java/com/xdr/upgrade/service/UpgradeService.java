@@ -63,8 +63,16 @@ public class UpgradeService {
     /**
      * 探针构建产物目录，容器内用 XDR_AGENT_DIR 覆盖。
      * 服务的工作目录是 xdr-server/upgrade-service，因此要回退两级才到项目根。
+     *
+     * <p>支持逗号分隔多个目录，按顺序查找第一个命中的。这不是过度设计：
+     * Windows 包由 Python 版脚本打进 {@code xdr-agent/dist}，
+     * Linux 包由 {@code build_release.py} 打进 {@code xdr-agent-go/dist}，
+     * 两个包天然不在同一个目录。只配一个目录时，
+     * 下载页必然有一半平台报"探针文件不存在"——
+     * 而且报错文案指向的是"请先打包"，会把人往"包没构建"上带，
+     * 实际包是好的，只是找错了地方。
      */
-    @Value("${upgrade.agent-dir:../../xdr-agent/dist}")
+    @Value("${upgrade.agent-dir:../../xdr-agent/dist,../../xdr-agent-go/dist}")
     private String agentDir;
 
     /**
@@ -77,12 +85,24 @@ public class UpgradeService {
     public Resource loadAgentPackage(String platform) {
         String name = agentFileName(platform);
 
-        Path file = Paths.get(agentDir).toAbsolutePath().normalize().resolve(name);
-        if (!Files.exists(file)) {
-            throw new BusinessException("探针文件不存在: " + file
-                    + "，请先执行 build_release.py 打包，或用 XDR_AGENT_DIR 指定产物目录");
+        // 按配置顺序逐个目录找：找到一个就用，全都没找到再报错，
+        // 并把所有找过的路径列出来——排查时"到底找了哪些目录"比"没找到"有用得多。
+        List<Path> tried = new ArrayList<>();
+        for (String dir : agentDir.split(",")) {
+            if (dir == null || dir.isBlank()) {
+                continue;
+            }
+            Path base = Paths.get(dir.trim()).toAbsolutePath().normalize();
+            Path file = base.resolve(name);
+            if (Files.exists(file)) {
+                return new FileSystemResource(file);
+            }
+            tried.add(file);
         }
-        return new FileSystemResource(file);
+        throw new BusinessException("探针文件不存在: " + name
+                + "，已在以下位置查找: " + tried
+                + "。请先执行 build_release.py 打包，或用 XDR_AGENT_DIR 指定产物目录"
+                + "（多个目录用逗号分隔）");
     }
 
     /**

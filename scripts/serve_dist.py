@@ -53,7 +53,23 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
         except Exception as e:
-            self.send_error(502, "proxy failed: %s" % e)
+            # 这里的 message 绝对不能进状态行。
+            #
+            # send_error(code, message) 会把 message 拼进 "HTTP/1.1 502 <message>"，
+            # 而状态行按规范只能是 latin-1。Windows 中文环境下后端没起来时，
+            # ConnectionRefusedError 的消息本身就是中文
+            # （"由于目标计算机积极拒绝，无法连接。"），拼进去直接抛
+            # UnicodeEncodeError —— 这个二次异常把原始错误彻底吃掉，
+            # 浏览器侧只看到"连接被重置"，完全看不到"后端没起来"这个真正原因。
+            # 而"验证编译产物时后端没起"恰恰是最常见的失败场景。
+            #
+            # 所以：状态行写死的英文，真实原因进 body（UTF-8 + 显式 charset）。
+            body = ("proxy failed: %s" % e).encode("utf-8", "replace")
+            self.send_response(502, "Bad Gateway")
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
     def end_headers(self):
         # 静态文件一律不缓存：重构建后 index.html 若被浏览器复用旧副本，

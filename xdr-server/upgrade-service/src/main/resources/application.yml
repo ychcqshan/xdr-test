@@ -25,5 +25,12 @@ logging:
 upgrade:
   # 升级包落盘目录，可用 XDR_UPGRADE_PATH 指定到数据盘
   upload-path: ${XDR_UPGRADE_PATH:./upgrades}
-  # 探针构建产物目录（PyInstaller 输出），服务工作目录为 xdr-server/upgrade-service
-  agent-dir: ${XDR_AGENT_DIR:../../xdr-agent/dist}
+  # 探针构建产物目录，多个用逗号分隔，按顺序查找第一个命中的。
+  #
+  # 必须是两个目录：Windows 包（PyInstaller）在 xdr-agent/dist，
+  # Linux 包（build_release.py）在 xdr-agent-go/dist，天然不在一处。
+  # 只配一个时下载页必有一半平台报"探针文件不存在"。
+  #
+  # 容器部署时务必用 XDR_AGENT_DIR 指到挂载进来的目录：
+  # 容器 WORKDIR 是 /app，这条相对路径在容器内解析成 /xdr-agent/dist，必然不存在。
+  agent-dir: ${XDR_AGENT_DIR:../../xdr-agent/dist,../../xdr-agent-go/dist}
