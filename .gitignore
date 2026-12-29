@@ -113,6 +113,16 @@ deploy/frontend/certs/
 artifacts/creds/
 .tmp_creds/
 
+# 部署环境变量（含 JWT_SECRET / XDR_ENROLL_SECRET / DB 口令，绝不入库）
+#
+# 这不是预防性规则：本仓库是公开的，一个提交上去就等于把探针注册密钥
+# 和数据库口令交给全世界。.env.example 要提交（字段说明用），.env 必须挡住。
+.env
+.env.*
+!.env.example
+# 上面 .env.* 会连带忽略这些模板，逐个放行
+!deploy/**/.env.example
+
 # 迁移脚本临时副本（去掉 USE 后用于干净库验证）
 .tmp_mig/
 
