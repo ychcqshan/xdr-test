@@ -27,6 +27,29 @@ sudo ./install.sh http://<服务端地址>
 3. 安装并启动 `xdr-agent.service`（systemd，`Restart=always`）；
 4. 最后执行 `--doctor` 输出自检 JSON。
 
+> 包内 `config.yaml` 预填的 `http://change-me.invalid:8000` 是**占位值**
+> （`.invalid` 是 RFC 2606 保留域名，永远解析不了）。装到终端上时把真实地址
+> 作为第一个参数传给 `install.sh` 即可，不传就沿用占位值、终端会注册失败。
+
+## 修改服务器地址（装好之后）
+
+内网现场通常没有 Python，不能重打包，只能改终端上的配置文件。
+
+```bash
+# 方式一：重跑 install.sh 带上新地址，最省事，也最不会出错
+sudo ./install.sh http://192.168.1.20:8000
+
+# 方式二：直接编辑配置（三件事必须都做到）
+sudo vi /opt/xdr-agent/config.yaml     # 改 agent.server_url，必须是 http:// 或 https:// 开头
+sudo systemctl restart xdr-agent       # 不重启不生效：配置只在进程启动时读一次
+sudo /opt/xdr-agent/xdr-agent --doctor # 确认 serverUrl 已是新值
+```
+
+用 `systemctl show xdr-agent -p Environment` 可确认是否有环境变量覆盖了配置文件
+（`XDR_SERVER_URL`、`XDR_ENROLL_SECRET` 的优先级高于 `config.yaml`；
+但注意 **Go 探针只读取 `XDR_ENROLL_SECRET`，不读 `XDR_SERVER_URL`**，
+所以地址只能改文件或重跑 `install.sh`）。
+
 ## 运行与排障
 
 ```bash

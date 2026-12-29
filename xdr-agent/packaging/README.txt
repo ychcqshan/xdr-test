@@ -54,19 +54,63 @@ Agent 以 SYSTEM 身份运行在会话 0，界面无法弹到用户桌面，所�
 常见问题
 --------
 1. 页面看不到这台终端
-   检查 config.yaml 里的 server_url 是否是管理端可达的地址（默认
-   http://111.229.201.185:8000），以及终端能否访问该地址的 8000 端口。
+   检查 config.yaml 里的 server_url 是否是管理端可达的地址，以及终端能否访问该地址的
+   8000 端口。包内预填的 http://change-me.invalid:8000 是**占位值**，必须改掉 ——
+   .invalid 是保留域名，永远解析不了，见下面第 3 条。
 
-2. 日志里出现 “网络不可达 / Read timed out”
+2. 日志里出现 "网络不可达 / Read timed out"
    终端上如果装了 Clash 之类的代理软件，可能把探针上报流量劫持到本地代理。
    本程序默认不读取系统代理（comm.trust_env: false）。确需走代理时在 config.yaml
    里填 comm.proxy，例如 http://127.0.0.1:7897。
 
-3. 需要换服务端地址
-   改安装目录下的 config.yaml，然后重启任务：
+3. 修改服务器地址（现场最常用）
+   改安装目录下的 config.yaml（默认 C:\Program Files\XDR-Agent\config.yaml）。
+   这一步有三个坑，每一个都会让"明明改了却没反应"：
 
-       schtasks /End /TN XDR-Agent
-       schtasks /Run /TN XDR-Agent
+   (1) 必须用管理员权限编辑。
+       C:\Program Files 下普通用户只有读权限，记事本保存会提示"拒绝访问"，
+       或者被系统静默重定向到虚拟存储 —— 文件看着改了，实际那台机器上的
+       真实配置没动。
+
+   (2) 保存时编码必须是 UTF-8，不能是 ANSI。
+       探针按 UTF-8 严格读取配置，存成 ANSI(GBK) 后探针启动即报错退出，
+       表现为"服务装了但不干活"，而日志里只有一行解码错误，很容易被忽略。
+       - 记事本：另存为 -> 编码选 "UTF-8"（Win10 1703 之前默认是 ANSI，必须手动选）
+       - 推荐用 VS Code / Notepad++ / 写字板，不要用老记事本
+       带不带 BOM 都可以，探针能正确读取。
+
+   (3) 改完必须重启探针，否则不生效。
+       探针只在启动时读一次配置（模块级缓存），运行中改文件不会热加载。
+       Ctrl+S 保存后以为就生效了，是这一步最常见的误解。
+
+           schtasks /End /TN XDR-Agent
+           schtasks /Run /TN XDR-Agent
+
+   地址写法：必须带 http:// 或 https://，不要带末尾斜杠，端口要与平台一致。
+       正确  http://192.168.1.20:8000
+       错误  192.168.1.20:8000         （缺协议头，探针拒绝启动）
+       末尾斜杠会被自动去掉，不影响使用。
+
+   改完怎么验证（不需要装 Python，用探针自带自检）：
+
+       cd "C:\Program Files\XDR-Agent"
+       .\xdr-agent-win.exe --doctor
+
+   输出是一段 JSON，看两个字段：
+
+       "serverUrl": "http://192.168.1.20:8000"      <- 应等于你刚写的地址
+       "configWarnings": []                          <- 应为空
+
+   出现下面两种输出说明没改对，按提示修：
+
+       配置加载失败: agent.server_url 必须以 http:// 或 https:// 开头，当前为: ...
+           -> 漏了 http://
+
+       配置加载失败: 'utf-8' codec can't decode byte 0xd7 in position 228: ...
+           -> 存成 ANSI 了，按上面 (2) 另存为 UTF-8
+
+   注意 --doctor 只读取配置、不发网络请求，所以它显示 serverUrl 正确
+   不等于已经连上平台；最终以页面上能否看到这台终端为准。
 
 4. 想重新登记（换使用人）
    先删除安装目录下的 cache.db 中的 user_info 表记录，或直接双击登记快捷方式覆盖提交。

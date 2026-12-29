@@ -112,7 +112,7 @@ def _acquire_single_instance() -> bool:
 from apscheduler.schedulers.blocking import BlockingScheduler
 from datetime import datetime, timedelta
 
-from agent.core.config import load_config, get_config, get_agent_id, set_agent_id, save_config, get_int, get_bool, get_value, validate_config, get_base_path
+from agent.core.config import load_config, get_config, get_agent_id, set_agent_id, save_config, get_int, get_bool, get_value, validate_config, get_base_path, get_server_url
 from agent.core.logger import setup_logger
 from agent.core.platform_info import (
     capabilities as detect_capabilities, capability_summary,
@@ -571,6 +571,13 @@ def run_doctor():
     try:
         load_config()
         report['configWarnings'] = validate_config()
+        # 输出实际生效的 server_url：内网现场没有 Python，只能手工改 config.yaml，
+        # 改完有没有生效全靠这个字段判断。没有它时，改错了地址只会表现为
+        # 「装上了但平台看不到」，现场无法区分是地址问题、网络问题还是密钥问题。
+        try:
+            report['serverUrl'] = get_server_url()
+        except Exception as e:
+            report['serverUrl'] = f'(无效: {e})'
     except Exception as e:
         report['configWarnings'] = [f'配置加载失败: {e}']
     try:

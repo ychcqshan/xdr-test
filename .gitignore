@@ -65,6 +65,9 @@ bin/
 *.sql
 # 例外：探针分发包里的终端说明是打包必需素材，必须入库（init.sql 已被跟踪，不受 *.sql 影响）
 !xdr-agent/packaging/README.txt
+# Win7 专用说明同理。漏这一条时它只在本地存在，别人拉代码后打出的 win7 包
+# 会静默缺说明书（B 端交付直接缺文档），而打包脚本只校验素材存在、不校验入库。
+!xdr-agent/packaging/README-win7.txt
 BcryptTest.java
 generate_pw.py
 test_hash.py
