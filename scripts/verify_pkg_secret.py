@@ -33,6 +33,13 @@ CLEARED_FIELDS = ('agent_id',)
 PATTERN = re.compile(r'^\s*enroll_secret:\s*(.*?)\s*$', re.M)
 URL_PATTERN = re.compile(r'^\s*server_url:\s*(.*?)\s*$', re.M)
 
+# 占位地址：打包时用来占位、交付前必须替换成真实服务器地址。
+# .invalid 是 RFC 2606 保留的顶级域，保证永不解析 —— 占位包即使被误装到
+# 终端上也不会连到某台真实主机，只会连接失败，比 127.0.0.1 更安全
+# （127.0.0.1 会连终端自己，若终端上恰好也跑了平台，就会静默连错）。
+PLACEHOLDER_HOSTS = ('change-me.invalid', 'xdr-server', 'example.invalid')
+
+
 
 def read_env(path=None):
     values = {}
@@ -50,6 +57,11 @@ def unquote(raw):
     if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
         return raw[1:-1]
     return raw
+
+
+def is_placeholder(url):
+    low = (url or '').lower()
+    return any(h in low for h in PLACEHOLDER_HOSTS)
 
 
 def main():
@@ -112,6 +124,23 @@ def main():
 
     print()
     if ok_all:
+        # 密钥一致但地址是占位符：不能报"可以直接分发"，否则等于默认放过一个
+        # 装上去必然连不上的包。这里给"通过但需替换"的中间态。
+        urls = set()
+        for path in zips:
+            if not os.path.exists(path):
+                continue
+            text = zipfile.ZipFile(path).read('config.yaml').decode('utf-8')
+            mu = URL_PATTERN.search(text)
+            if mu:
+                urls.add(unquote(mu.group(1)))
+        if any(is_placeholder(u) for u in urls):
+            print('结论: 密钥一致，但地址是占位值 %s' % ', '.join(sorted(urls)))
+            print('      包内密钥正确、可以直接装；但这个地址解析不了，终端会注册失败。')
+            print('      交付前必须用真实地址重打：')
+            print('        python scripts/prepare_deploy_secrets.py --server-url http://<服务器IP>:8000')
+            print('        python scripts/build_agents.py')
+            return 0
         print('结论: 密钥与地址均一致，可以直接分发')
         return 0
     print('结论: 包内配置与服务端 .env 不一致 —— 装上去的终端会「装上了但平台看不到」。')

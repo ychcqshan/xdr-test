@@ -26,6 +26,9 @@ VERIFIER = os.path.join(ROOT, 'scripts', 'verify_pkg_secret.py')
 
 WIN_VARIANTS = ['win10', 'win7']
 
+# 与 verify_pkg_secret.py 保持一致：这些域名是占位符，不是真实服务器地址
+PLACEHOLDER_HOSTS = ('change-me.invalid', 'xdr-server', 'example.invalid')
+
 
 def read_env(path):
     out = {}
@@ -67,13 +70,21 @@ def main():
         problems.append('XDR_ENROLL_SECRET 为空 —— 服务端 fail-closed，所有终端注册都会被拒')
     if not server_url:
         problems.append('XDR_SERVER_URL 为空 —— 探针不知道连哪台服务器')
-    if server_url and ('127.0.0.1' in server_url or 'localhost' in server_url):
-        problems.append('XDR_SERVER_URL 是 %s —— 终端装上去只会连自己，'
-                        '改成终端能访问到的服务器地址' % server_url)
     if problems:
         print('[-] .env 尚未准备好，先修这些：')
         for p in problems:
             print('    - ' + p)
+        return 2
+
+    # 占位地址与 127.0.0.1 区别对待：
+    #   127.0.0.1 会连终端自己 —— 若终端上恰好也跑了平台，就是静默连错环境，必须拦。
+    #   .invalid 域名保证不解析 —— 只会连接失败，适合"先按占位打包、交付前替换"。
+    placeholder = any(h in server_url.lower() for h in PLACEHOLDER_HOSTS)
+    if placeholder:
+        print('[!] 地址是占位值 %s —— 打出的包能装但不注册，交付前必须用真实地址重打' % server_url)
+    elif '127.0.0.1' in server_url or 'localhost' in server_url:
+        print('[-] XDR_SERVER_URL 是 %s —— 终端装上去只会连自己，' % server_url)
+        print('    改成终端能访问到的服务器地址，或先用占位值 http://change-me.invalid:8000 打包')
         return 2
     if len(secret) < 16:
         print('[!] 警告：密钥只有 %d 位，服务端会告警（短密钥可被字典枚举）' % len(secret))
