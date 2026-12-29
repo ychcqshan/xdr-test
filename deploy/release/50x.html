@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>服务暂时不可用</title>
+<style>
+  body { font-family: -apple-system, "Microsoft YaHei", sans-serif;
+         background:#f5f7fa; color:#333; display:flex; align-items:center;
+         justify-content:center; height:100vh; margin:0; }
+  .box { background:#fff; padding:40px 48px; border-radius:8px;
+         box-shadow:0 2px 12px rgba(0,0,0,.08); max-width:560px; }
+  h1 { font-size:20px; margin:0 0 12px; color:#d93026; }
+  p { line-height:1.8; margin:8px 0; font-size:14px; }
+  code { background:#f0f2f5; padding:1px 5px; border-radius:3px; font-size:13px; }
+  ol { line-height:2; font-size:14px; padding-left:22px; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>服务暂时不可用</h1>
+  <p>前端页面正常，但后端接口没有响应。平台数据不会因此丢失，通常是服务还在启动中。</p>
+  <ol>
+    <li>等 1 到 2 分钟后刷新本页（后端 9 个服务依次启动，首次约需 1 分钟）。</li>
+    <li>仍在报错时，在服务器上执行 <code>docker compose ps</code> 查看是否有服务不是 <code>Up</code>。</li>
+    <li>查看具体原因：<code>docker compose logs -f api-gateway</code>。</li>
+    <li>常见原因：数据库未就绪、<code>.env</code> 中密码被改过、磁盘写满。</li>
+  </ol>
+  <p style="color:#888;font-size:13px;margin-top:20px">
+    若刚执行过 <code>docker compose up -d</code>，属于正常现象，请稍候重试。
+  </p>
+</div>
+</body>
+</html>

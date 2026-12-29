@@ -1,0 +1,364 @@
+
+# ==========================================================
+# XDR 平台 - 物理隔离环境部署编排
+# ----------------------------------------------------------
+# 与源码树里的 deploy/backend/docker-compose.yml 的区别：
+#   那份是开发用，9 个服务全部 build: . 且用 volume 把宿主机上
+#   xdr-server/*/target/*.jar 挂进容器。物理隔离环境没有源码、没有
+#   Maven、没有 target 目录 —— 照那份跑，容器能起来但 /app/app.jar
+#   是空文件，九个服务全报 "no main manifest attribute"。
+#   这份用 image: 直接拉本地已导入的镜像，不依赖任何宿主机文件。
+#
+# 使用前提（部署包里已全部备好）：
+#   1. docker load -i images/xdr-images-2.20.0.tar   （10 个业务镜像）
+#   2. docker load -i images/base-images-2.20.0.tar  （mysql / redis / nginx）
+#   3. 按需改 .env（密码、端口、探针注册凭证）
+#   4. docker compose up -d
+# ==========================================================
+
+services:
+  # 基础设施：MySQL
+  xdr-mysql:
+    image: mysql:8.0
+    container_name: xdr-mysql
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-password}
+      MYSQL_DATABASE: xdr_auth
+      TZ: Asia/Shanghai
+    ports:
+      - "${XDR_DB_PORT:-3306}:3306"
+    volumes:
+      # 只挂 init.sql（已包含全部库表与修复字段）：
+      # remediation_init.sql 是非幂等 ALTER，重复执行会让容器初始化失败
+      - ./init-sql/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./data/mysql:/var/lib/mysql
+    # binlog 保留期必须写进 compose，不能用 SET GLOBAL 临时改。
+    #
+    # 线上实测：binlog 增速约 356MB/天，默认 30 天保留会累积到 10GB 量级，
+    # 而 /var/lib/mysql 整盘才 3.5G —— 磁盘打满后 MySQL 直接写失败，
+    # 表现为整个平台数据不再落库，但容器状态仍是 Up，极难第一时间想到是 binlog。
+    #
+    # 本项目无从库（server_id=1、SHOW SLAVE HOSTS 为空），binlog 唯一用途是 PITR，
+    # 保留 3 天对"误删后回滚"足够，同时把磁盘占用压到 1GB 以内。
+    command:
+      - --binlog-expire-logs-seconds=259200
+      - --max-binlog-size=268435456
+    healthcheck:
+      # 后端服务靠 depends_on 只是等容器启动，不等于 MySQL 可接受连接。
+      # 首启动初始化 22 张表要十几秒，期间 auth-service 会连不上并退出，
+      # 靠 restart: always 反复重试最终能起来，但日志里全是连接错误，
+      # 现场容易误判成配置错。用健康检查把启动顺序钉死。
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD:-password}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  # 基础设施：Redis
+  xdr-redis:
+    image: redis:7.0-alpine
+    container_name: xdr-redis
+    restart: always
+    ports:
+      - "${XDR_REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  # 前端（nginx + 静态资源，反代 /api 到网关）
+  #
+  # 原来部署方式里前端是另外找地方放的（源码树里的 xdr-release 目录），
+  # 内网没有那个目录就白屏。这里打成镜像，一条 up 就带上。
+  frontend:
+    image: xdr/frontend:2.20.0
+    container_name: xdr-frontend
+    restart: always
+    ports:
+      - "${XDR_WEB_PORT:-80}:80"
+    depends_on:
+      - api-gateway
+
+  # API 网关 (8000)
+  api-gateway:
+    image: xdr/api-gateway:2.20.0
+    container_name: api-gateway
+    restart: always
+    ports:
+      # 注意：这里必须用变量。env.example 里给了 XDR_GATEWAY_PORT，
+      # deploy.sh 也按它检查端口占用 —— 若这里写死 "8000:8000"，
+      # 用户改了 .env 却毫无效果，只会白折腾一轮。
+      - "${XDR_GATEWAY_PORT:-8000}:8000"
+    environment:
+      # 健康检查探活端口。九个服务的端口写死在各自 application.yml
+      # （8000-8008），不逐服务指定的话会全去探 8000，
+      # 结果只有网关正常、其余八个永远显示 unhealthy。
+      - XDR_HEALTH_PORT=8000
+      - TZ=Asia/Shanghai
+      # 容器内使用服务名寻址；覆盖 application.yml 中的 localhost 默认值
+      - XDR_AUTH_URI=http://auth-service:8001
+      - XDR_ASSET_URI=http://asset-service:8002
+      - XDR_BASELINE_URI=http://baseline-service:8003
+      - XDR_THREAT_URI=http://threat-service:8004
+      - XDR_POLICY_URI=http://policy-service:8005
+      - XDR_UPGRADE_URI=http://upgrade-service:8006
+      - XDR_COMPLIANCE_URI=http://compliance-service:8007
+      # insight-service 必须在网关里有路由：智能问答 / 主动研判 / LLM 配置全在 8008，
+      # 漏配这一行表现为这些页面全部 502，而其它页面完全正常，排查时很容易只怀疑数据库。
+      - XDR_INSIGHT_URI=http://insight-service:8008
+      # 默认值写在代码库里且本仓库公开，等同公开密钥。
+      # .env 里必须给出随机值，这里不放默认值兜底 —— 宁可启动失败也不要用可伪造的密钥。
+      - JWT_SECRET=${JWT_SECRET:?必须在 .env 中设置 JWT_SECRET（64 位随机串），不要使用代码库默认值}
+    depends_on:
+      - auth-service
+      - asset-service
+
+  # 认证服务 (8001)
+  auth-service:
+    image: xdr/auth-service:2.20.0
+    container_name: auth-service
+    restart: always
+    environment:
+      # 健康检查探活端口。九个服务的端口写死在各自 application.yml
+      # （8000-8008），不逐服务指定的话会全去探 8000，
+      # 结果只有网关正常、其余八个永远显示 unhealthy。
+      - XDR_HEALTH_PORT=8001
+      - TZ=Asia/Shanghai
+      - XDR_DB_HOST=xdr-mysql
+      - XDR_DB_PORT=3306
+      # 服务端读的是 SPRING_DATASOURCE_PASSWORD（application.yml 里的变量名），
+      # 默认值是 password。只用 MYSQL_ROOT_PASSWORD 配 MySQL 容器而不传这一项，
+      # 结果就是 MySQL 用强口令初始化、业务服务却拿 password 去连，
+      # 报 Access denied for user 'root'@'172.x.x.x' —— 而容器状态一直是 Up，
+      # 只有打开页面才发现登录 500。这里让它跟 MySQL 用同一个值。
+      - SPRING_DATASOURCE_PASSWORD=${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD 未设置}
+      - SPRING_DATA_REDIS_HOST=xdr-redis
+      # 探针注册凭证。
+      # 用 `:-` 而不是 `:?`：`:?` 在变量「未定义」和「值为空字符串」两种情况下都会报错，
+      # 而启用 fail-closed 时恰恰要求明确的空值语义。
+      # 留空时行为由 XDR_ALLOW_UNAUTH_REGISTER 决定：
+      #   true  → 放行并打 WARN
+      #   false → 拒绝注册（fail-closed，推荐）
+      - XDR_ENROLL_SECRET=${XDR_ENROLL_SECRET:-}
+      - XDR_ALLOW_UNAUTH_REGISTER=${XDR_ALLOW_UNAUTH_REGISTER:-false}
+    depends_on:
+      xdr-mysql:
+        condition: service_healthy
+      xdr-redis:
+        condition: service_healthy
+
+  # 资产服务 (8002)
+  asset-service:
+    image: xdr/asset-service:2.20.0
+    container_name: asset-service
+    restart: always
+    environment:
+      # 健康检查探活端口。九个服务的端口写死在各自 application.yml
+      # （8000-8008），不逐服务指定的话会全去探 8000，
+      # 结果只有网关正常、其余八个永远显示 unhealthy。
+      - XDR_HEALTH_PORT=8002
+      - TZ=Asia/Shanghai
+      - XDR_DB_HOST=xdr-mysql
+      - XDR_DB_PORT=3306
+      # 服务端读的是 SPRING_DATASOURCE_PASSWORD（application.yml 里的变量名），
+      # 默认值是 password。只用 MYSQL_ROOT_PASSWORD 配 MySQL 容器而不传这一项，
+      # 结果就是 MySQL 用强口令初始化、业务服务却拿 password 去连，
+      # 报 Access denied for user 'root'@'172.x.x.x' —— 而容器状态一直是 Up，
+      # 只有打开页面才发现登录 500。这里让它跟 MySQL 用同一个值。
+      - SPRING_DATASOURCE_PASSWORD=${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD 未设置}
+      - SPRING_DATA_REDIS_HOST=xdr-redis
+      - XDR_BASELINE_URL=http://baseline-service:8003
+      - XDR_THREAT_URL=http://threat-service:8004
+      - XDR_POLICY_URL=http://policy-service:8005
+    depends_on:
+      xdr-mysql:
+        condition: service_healthy
+
+  # 基线服务 (8003)
+  baseline-service:
+    image: xdr/baseline-service:2.20.0
+    container_name: baseline-service
+    restart: always
+    environment:
+      # 健康检查探活端口。九个服务的端口写死在各自 application.yml
+      # （8000-8008），不逐服务指定的话会全去探 8000，
+      # 结果只有网关正常、其余八个永远显示 unhealthy。
+      - XDR_HEALTH_PORT=8003
+      - TZ=Asia/Shanghai
+      - XDR_DB_HOST=xdr-mysql
+      - XDR_DB_PORT=3306
+      # 服务端读的是 SPRING_DATASOURCE_PASSWORD（application.yml 里的变量名），
+      # 默认值是 password。只用 MYSQL_ROOT_PASSWORD 配 MySQL 容器而不传这一项，
+      # 结果就是 MySQL 用强口令初始化、业务服务却拿 password 去连，
+      # 报 Access denied for user 'root'@'172.x.x.x' —— 而容器状态一直是 Up，
+      # 只有打开页面才发现登录 500。这里让它跟 MySQL 用同一个值。
+      - SPRING_DATASOURCE_PASSWORD=${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD 未设置}
+      - XDR_ASSET_URL=http://asset-service:8002
+    depends_on:
+      xdr-mysql:
+        condition: service_healthy
+
+  # 威胁服务 (8004)
+  threat-service:
+    image: xdr/threat-service:2.20.0
+    container_name: threat-service
+    restart: always
+    environment:
+      # 健康检查探活端口。九个服务的端口写死在各自 application.yml
+      # （8000-8008），不逐服务指定的话会全去探 8000，
+      # 结果只有网关正常、其余八个永远显示 unhealthy。
+      - XDR_HEALTH_PORT=8004
+      - TZ=Asia/Shanghai
+      - XDR_DB_HOST=xdr-mysql
+      - XDR_DB_PORT=3306
+      # 服务端读的是 SPRING_DATASOURCE_PASSWORD（application.yml 里的变量名），
+      # 默认值是 password。只用 MYSQL_ROOT_PASSWORD 配 MySQL 容器而不传这一项，
+      # 结果就是 MySQL 用强口令初始化、业务服务却拿 password 去连，
+      # 报 Access denied for user 'root'@'172.x.x.x' —— 而容器状态一直是 Up，
+      # 只有打开页面才发现登录 500。这里让它跟 MySQL 用同一个值。
+      - SPRING_DATASOURCE_PASSWORD=${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD 未设置}
+      - SPRING_DATA_REDIS_HOST=xdr-redis
+      - XDR_ASSET_URL=http://asset-service:8002
+      - XDR_POLICY_URL=http://policy-service:8005
+    depends_on:
+      xdr-mysql:
+        condition: service_healthy
+
+  # 策略服务 (8005)
+  policy-service:
+    image: xdr/policy-service:2.20.0
+    container_name: policy-service
+    restart: always
+    environment:
+      # 健康检查探活端口。九个服务的端口写死在各自 application.yml
+      # （8000-8008），不逐服务指定的话会全去探 8000，
+      # 结果只有网关正常、其余八个永远显示 unhealthy。
+      - XDR_HEALTH_PORT=8005
+      - TZ=Asia/Shanghai
+      - XDR_DB_HOST=xdr-mysql
+      - XDR_DB_PORT=3306
+      # 服务端读的是 SPRING_DATASOURCE_PASSWORD（application.yml 里的变量名），
+      # 默认值是 password。只用 MYSQL_ROOT_PASSWORD 配 MySQL 容器而不传这一项，
+      # 结果就是 MySQL 用强口令初始化、业务服务却拿 password 去连，
+      # 报 Access denied for user 'root'@'172.x.x.x' —— 而容器状态一直是 Up，
+      # 只有打开页面才发现登录 500。这里让它跟 MySQL 用同一个值。
+      - SPRING_DATASOURCE_PASSWORD=${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD 未设置}
+    depends_on:
+      xdr-mysql:
+        condition: service_healthy
+
+  # 升级服务 (8006)
+  upgrade-service:
+    image: xdr/upgrade-service:2.20.0
+    container_name: upgrade-service
+    restart: always
+    environment:
+      # 健康检查探活端口。九个服务的端口写死在各自 application.yml
+      # （8000-8008），不逐服务指定的话会全去探 8000，
+      # 结果只有网关正常、其余八个永远显示 unhealthy。
+      - XDR_HEALTH_PORT=8006
+      - TZ=Asia/Shanghai
+      - XDR_DB_HOST=xdr-mysql
+      - XDR_DB_PORT=3306
+      # 服务端读的是 SPRING_DATASOURCE_PASSWORD（application.yml 里的变量名），
+      # 默认值是 password。只用 MYSQL_ROOT_PASSWORD 配 MySQL 容器而不传这一项，
+      # 结果就是 MySQL 用强口令初始化、业务服务却拿 password 去连，
+      # 报 Access denied for user 'root'@'172.x.x.x' —— 而容器状态一直是 Up，
+      # 只有打开页面才发现登录 500。这里让它跟 MySQL 用同一个值。
+      - SPRING_DATASOURCE_PASSWORD=${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD 未设置}
+      # 容器内 WORKDIR 是 /app，配置里的 ../../xdr-agent/dist 会解析成 /xdr-agent/dist，
+      # 那里什么都没有 —— 表现为下载页三个按钮全报"探针文件不存在"。
+      # 部署包里把三个探针 zip 收敛到 ./agent-packages 一个目录，按序查找即可。
+      - XDR_AGENT_DIR=/agent-dist
+    volumes:
+      # 探针包目录：内网升级/下载页的三个按钮依赖它，缺了就是"探针文件不存在"。
+      # 只挂目录不挂文件，新增平台包时不用改 compose。
+      - ./agent-packages:/agent-dist:ro
+      # 升级包落盘目录：不挂出来则容器重建即丢失已上传的升级包
+      - ./data/upgrades:/app/upgrades
+    depends_on:
+      xdr-mysql:
+        condition: service_healthy
+
+  # 合规服务 (8007)
+  compliance-service:
+    image: xdr/compliance-service:2.20.0
+    container_name: compliance-service
+    restart: always
+    environment:
+      # 健康检查探活端口。九个服务的端口写死在各自 application.yml
+      # （8000-8008），不逐服务指定的话会全去探 8000，
+      # 结果只有网关正常、其余八个永远显示 unhealthy。
+      - XDR_HEALTH_PORT=8007
+      - TZ=Asia/Shanghai
+      - XDR_DB_HOST=xdr-mysql
+      - XDR_DB_PORT=3306
+      # 服务端读的是 SPRING_DATASOURCE_PASSWORD（application.yml 里的变量名），
+      # 默认值是 password。只用 MYSQL_ROOT_PASSWORD 配 MySQL 容器而不传这一项，
+      # 结果就是 MySQL 用强口令初始化、业务服务却拿 password 去连，
+      # 报 Access denied for user 'root'@'172.x.x.x' —— 而容器状态一直是 Up，
+      # 只有打开页面才发现登录 500。这里让它跟 MySQL 用同一个值。
+      - SPRING_DATASOURCE_PASSWORD=${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD 未设置}
+      # 归属校验需要回查终端属于哪个单位（本服务库内没有单位列）
+      - XDR_ASSET_URL=http://asset-service:8002
+    depends_on:
+      xdr-mysql:
+        condition: service_healthy
+
+  # 智能问诊服务 (8008)
+  #
+  # 之前 compose 里没有这个服务，但网关 application.yml 早已配了 8008 路由，
+  # 结果是「智能问答 / 主动研判 / LLM 配置」三个页面全部 502，
+  # 而登录、资产、告警一切正常——这种"部分页面坏了"最难定位。
+  #
+  # 依赖 xdr_insight 库：早期版本的 init.sql 根本没建这个库，
+  # 补了服务却没补库，容器会起不来并刷 connection refused。
+  insight-service:
+    image: xdr/insight-service:2.20.0
+    container_name: insight-service
+    restart: always
+    environment:
+      # 健康检查探活端口。九个服务的端口写死在各自 application.yml
+      # （8000-8008），不逐服务指定的话会全去探 8000，
+      # 结果只有网关正常、其余八个永远显示 unhealthy。
+      - XDR_HEALTH_PORT=8008
+      - TZ=Asia/Shanghai
+      - XDR_DB_HOST=xdr-mysql
+      - XDR_DB_PORT=3306
+      # 服务端读的是 SPRING_DATASOURCE_PASSWORD（application.yml 里的变量名），
+      # 默认值是 password。只用 MYSQL_ROOT_PASSWORD 配 MySQL 容器而不传这一项，
+      # 结果就是 MySQL 用强口令初始化、业务服务却拿 password 去连，
+      # 报 Access denied for user 'root'@'172.x.x.x' —— 而容器状态一直是 Up，
+      # 只有打开页面才发现登录 500。这里让它跟 MySQL 用同一个值。
+      - SPRING_DATASOURCE_PASSWORD=${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD 未设置}
+      # 注意键名：本服务 application.yml 读的是 XDR_REDIS_HOST，
+      # 而网关读的是 SPRING_DATA_REDIS_HOST —— 两个都写在这里不吃亏，
+      # 只写其中一个会导致另一边连 localhost:6379 失败（容器内无 redis）。
+      - XDR_REDIS_HOST=xdr-redis
+      - XDR_REDIS_PORT=6379
+      - SPRING_DATA_REDIS_HOST=xdr-redis
+      - XDR_ASSET_URL=http://asset-service:8002
+      - XDR_BASELINE_URL=http://baseline-service:8003
+      - XDR_THREAT_URL=http://threat-service:8004
+      - XDR_POLICY_URL=http://policy-service:8005
+      - XDR_COMPLIANCE_URL=http://compliance-service:8007
+      # LLM 走「页面配置优先，环境变量兜底」：库里的 llm_config 有值时忽略这些。
+      # 内网通常无外网出口，所以默认全部关闭——保持 false 时智能问答会明确提示
+      # "未启用大模型"，而不是转圈到超时。
+      - XDR_LLM_ENABLED=${XDR_LLM_ENABLED:-false}
+      - XDR_LLM_BASE_URL=${XDR_LLM_BASE_URL:-}
+      - XDR_LLM_API_KEY=${XDR_LLM_API_KEY:-}
+      - XDR_LLM_MODEL=${XDR_LLM_MODEL:-}
+      # 主动研判默认关：开机即自动调 LLM 会在没配 key 时刷满错误日志
+      - XDR_TRIAGE_ENABLED=${XDR_TRIAGE_ENABLED:-false}
+    depends_on:
+      xdr-mysql:
+        condition: service_healthy
+      xdr-redis:
+        condition: service_healthy
+
+networks:
+  default:
+    name: xdr-network

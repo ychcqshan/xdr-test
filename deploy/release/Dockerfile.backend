@@ -1,0 +1,42 @@
+# XDR 后端服务镜像（9 个服务共用，靠构建上下文里的 app.jar 区分）
+#
+# 为什么把 JAR 打进镜像而不是像原来那样用 volume 挂载：
+#   物理隔离环境里没有源码、没有 Maven，只有这一份 tar。挂载要求宿主机上
+#   存在 xdr-server/*/target/*.jar 的相对路径，内网根本没有那个目录结构，
+#   一挂就是空文件覆盖 —— 容器起来但 /app/app.jar 是 0 字节，报
+#   "no main manifest attribute"，而且九个服务全中，很难看出根因。
+#   打进镜像后 tar 导入即可运行，与宿主机文件系统彻底解耦。
+FROM eclipse-temurin:17-jre-alpine
+
+WORKDIR /app
+
+# 时区：容器默认 UTC，日志时间与页面显示会差 8 小时，
+# 排查问题时对不上告警时间，所以显式设成东八区。
+RUN apk add --no-cache tzdata \
+    && cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
+    && echo "Asia/Shanghai" > /etc/timezone \
+    && apk del tzdata
+
+COPY app.jar /app/app.jar
+
+# 与 deploy/backend/Dockerfile 保持一致的堆设置；
+# 内网机器内存普遍不大，256m 固定堆可避免容器被 OOM kill。
+ENV JAVA_OPTS="-Xmx256m -Xms256m"
+
+# 健康检查：**不要**用 /actuator/health。
+# 本项目所有 pom 都没有引入 spring-boot-starter-actuator（已 grep 确认），
+# 该端点不存在，探它永远 404 → 容器被永久标记 unhealthy。虽然不影响
+# 服务本身（docker 不会因 unhealthy 重启容器），但 `compose ps` 的状态列
+# 会一路显示 unhealthy，现场必然当成故障上报，更糟的是运维会因此学会
+# 忽略 STATUS 列，等真出事时也没人看。
+#
+# 改用「端口是否在监听」判断：Spring Boot 打完 "Started XxxApplication"
+# 才开始 listen，所以监听状态等价于「启动完成」。
+#
+# 端口不能用 ${SERVER_PORT:-8000} —— 各服务端口写死在 application.yml
+# （8000-8008），env 默认值会让 8 个服务全去探 8000，结果是只有网关正确、
+# 其余 8 个永远 unhealthy。这里用 XDR_HEALTH_PORT 由 compose 逐服务指定。
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
+    CMD netstat -ltn 2>/dev/null | grep -q ":${XDR_HEALTH_PORT:-8000} " || exit 1
+
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]

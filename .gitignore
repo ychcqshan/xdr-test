@@ -129,3 +129,6 @@ artifacts/creds/
 # 迁移脚本临时副本（去掉 USE 后用于干净库验证）
 .tmp_mig/
 
+# IDE 会话状态文件（*.miora 内含会话 UUID，属本地状态不是项目内容）
+*.miora
+

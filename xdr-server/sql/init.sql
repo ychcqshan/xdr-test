@@ -467,6 +467,154 @@ CREATE TABLE IF NOT EXISTS llm_config (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
+-- ------------------------------------------------------------
+-- 主动研判队列（triage_item / triage_feedback）
+--
+-- 为什么必须并进 init.sql：这两张表原本只在 insight-triage.sql 里，
+-- 而 docker-entrypoint-initdb.d 只挂载 init.sql —— 结果是全新部署后
+-- insight-service 能正常启动、页面也能打开，但一进「主动研判」就报
+-- 表不存在。启动验证发现不了这个问题，因为服务压根没在启动时建表。
+-- 表定义与 insight-triage.sql 完全一致，两份并存不冲突（IF NOT EXISTS）。
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS triage_item (
+    id                VARCHAR(36)  NOT NULL PRIMARY KEY COMMENT '主键',
+    agent_id          VARCHAR(50)  NOT NULL COMMENT '终端 agentId',
+    host_name         VARCHAR(120)          DEFAULT NULL COMMENT '主机名快照，避免每次回查资产库',
+    unit_level1       VARCHAR(120)          DEFAULT NULL COMMENT '一级单位快照，用于组织范围裁剪',
+    unit_level2       VARCHAR(120)          DEFAULT NULL,
+    unit_level3       VARCHAR(120)          DEFAULT NULL,
+    unit_level4       VARCHAR(120)          DEFAULT NULL,
+
+    -- ---------- 研判对象 ----------
+    subject_type      VARCHAR(30)  NOT NULL COMMENT '研判对象类型：ALERT / HOST / FORENSIC',
+    subject_ref       VARCHAR(64)           DEFAULT NULL COMMENT '对象标识（alertId 或采集批次号）',
+    subject_title     VARCHAR(255) NOT NULL COMMENT '一句话描述，如"每小时重复报 24 项异常"',
+
+    -- ---------- 排序（这是本表存在的首要理由） ----------
+    priority_score    INT          NOT NULL DEFAULT 0 COMMENT '优先级分 0-100，越高越该先看',
+    priority_basis    VARCHAR(500)          DEFAULT NULL COMMENT '优先级依据，逐条列出加分原因',
+    risk_level        VARCHAR(16)  NOT NULL DEFAULT 'MEDIUM' COMMENT 'CRITICAL/HIGH/MEDIUM/LOW',
+
+    -- ---------- 研判结论 ----------
+    verdict           VARCHAR(20)           DEFAULT NULL COMMENT 'TRUE_POSITIVE/FALSE_POSITIVE/NEED_INFO，NULL=未研判',
+    verdict_label     VARCHAR(20)           DEFAULT NULL COMMENT '中文短标签，前端直接展示',
+    confidence        INT                    DEFAULT NULL COMMENT '置信度 0-100，由证据质量算出',
+    confidence_basis  VARCHAR(1000)         DEFAULT NULL COMMENT '置信度依据，逐条列出',
+    conclusion        VARCHAR(500)          DEFAULT NULL COMMENT '一句话结论',
+    evidence_chain    MEDIUMTEXT            DEFAULT NULL COMMENT '证据链正文（markdown）',
+    hypotheses        MEDIUMTEXT            DEFAULT NULL COMMENT '假设检验链 JSON',
+    actions           MEDIUMTEXT            DEFAULT NULL COMMENT '建议动作 JSON',
+
+    -- ---------- 处置状态 ----------
+    triage_status     VARCHAR(20)  NOT NULL DEFAULT 'PENDING'
+                      COMMENT 'PENDING待研判/RUNNING研判中/DONE已研判/FAILED研判失败/SKIPPED无需研判',
+    disposition       VARCHAR(20)  NOT NULL DEFAULT 'UNREVIEWED'
+                      COMMENT 'UNREVIEWED待复核/ACCEPTED已采纳/REJECTED误报驳回/ESCALATED已升级处置/AUTO_CLOSED自动关闭',
+    disposition_by    VARCHAR(64)           DEFAULT NULL COMMENT '处置人',
+    disposition_note  VARCHAR(500)          DEFAULT NULL COMMENT '处置备注（驳回时必须说明理由，用于调优）',
+    disposition_at    DATETIME(3)           DEFAULT NULL,
+
+    -- ---------- 执行信息 ----------
+    triage_rule       VARCHAR(64)           DEFAULT NULL COMMENT '命中的分诊规则名，用于解释"为什么排在这"',
+    llm_model         VARCHAR(120)          DEFAULT NULL,
+    duration_ms       BIGINT                DEFAULT NULL,
+    error_msg         VARCHAR(500)          DEFAULT NULL COMMENT '研判失败原因',
+    triaged_at        DATETIME(3)           DEFAULT NULL COMMENT '研判完成时间',
+
+    deleted           INT          NOT NULL DEFAULT 0,
+    created_at        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+
+    -- 同一对象不重复入队（重复研判只会烧钱，不会得到新答案）
+    UNIQUE KEY uk_subject (subject_type, subject_ref, deleted),
+    -- 队列查询：按状态过滤、按优先级排序，这是最高频的访问路径
+    KEY idx_queue (triage_status, disposition, priority_score DESC),
+    KEY idx_agent (agent_id, created_at),
+    KEY idx_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci
+  COMMENT='主动研判队列：机器先看一遍，人只看该看的';
+
+-- ============================================================
+-- 研判反馈：人对机器结论的采纳/驳回，用于后续调优与效果度量
+-- 对应 Google SecOps 的 "verdict alignment" 与 CrowdStrike 的
+-- "Falcon Complete 分析师结论反哺模型"。
+-- 没有这张表，就永远无法回答"这个功能到底准不准"。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS triage_feedback (
+    id             VARCHAR(36) NOT NULL PRIMARY KEY,
+    item_id        VARCHAR(36) NOT NULL COMMENT 'triage_item.id',
+    agent_verdict  VARCHAR(20)          DEFAULT NULL COMMENT '机器当时的结论',
+    human_verdict  VARCHAR(20) NOT NULL COMMENT '人的结论（ACCEPTED/REJECTED 折算）',
+    agreed         INT         NOT NULL DEFAULT 0 COMMENT '1=人与机器一致，0=不一致',
+    note           VARCHAR(500)         DEFAULT NULL,
+    operator       VARCHAR(64)          DEFAULT NULL,
+    created_at     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_item (item_id),
+    KEY idx_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci
+  COMMENT='研判采纳反馈，用于计算一致率与调优';
+
+
+-- ------------------------------------------------------------
+-- 检出结果表（detection）。同样原先只在 v2.19.0_detection.sql 里，
+-- 全新部署缺这张表时，「威胁检测」页面的检出列表一直是空的，
+-- 而告警页正常 —— 用户会以为是确实没检出，而不是库表缺失。
+-- ------------------------------------------------------------
+USE xdr_threat;
+
+CREATE TABLE IF NOT EXISTS detection (
+    id VARCHAR(36) PRIMARY KEY,
+    agent_id VARCHAR(50) NOT NULL,
+    -- 检测类型：进程链 PROCESS_CHAIN / 后续可扩 memory、file、network
+    detect_type VARCHAR(40) NOT NULL DEFAULT 'PROCESS_CHAIN',
+    -- 规则标识与展示名
+    rule_id VARCHAR(64) NOT NULL,
+    rule_name VARCHAR(200) NOT NULL,
+    -- CRITICAL / HIGH / MEDIUM / LOW，沿用告警的等级口径，便于将来一键升级成告警
+    severity VARCHAR(20) NOT NULL DEFAULT 'MEDIUM',
+    -- MITRE ATT&CK 技术号，多个用逗号分隔
+    mitre VARCHAR(200) NULL,
+    -- 一句话结论（人读的），服务端生成，前端直接展示
+    summary VARCHAR(500) NULL,
+    -- 父进程与子进程（各自是「名字 + 命令行」的可读文本）
+    parent_text VARCHAR(500) NULL,
+    process_text VARCHAR(500) NULL,
+    -- 结构化字段，供列表筛选与详情展开
+    parent_pid INT NULL,
+    child_pid INT NULL,
+    child_cmd VARCHAR(1000) NULL,
+    exec_user VARCHAR(100) NULL,
+    -- 完整进程链（[根, ..., 父, 子] 顺序的 JSON 数组），详情页画图用
+    chain JSON NULL,
+    -- 原始事件体，保留全字段便于回查与日后补算
+    raw_event JSON NULL,
+    -- 归属冗余：查询时按这四列裁剪，与 alert 表同口径
+    unit_level1 VARCHAR(100) NULL,
+    unit_level2 VARCHAR(100) NULL,
+    unit_level3 VARCHAR(100) NULL,
+    unit_level4 VARCHAR(100) NULL,
+    ip_address VARCHAR(64) NULL,
+    responsible_person VARCHAR(50) NULL,
+    -- 处置状态：NEW 待研判 / CONFIRMED 确认是威胁（可升级为告警）/ DISMISSED 误报
+    status VARCHAR(20) NOT NULL DEFAULT 'NEW',
+    -- 研判备注
+    remark VARCHAR(1000) NULL,
+    handled_by VARCHAR(50) NULL,
+    handled_at DATETIME(3) NULL,
+    deleted INT NOT NULL DEFAULT 0,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    INDEX idx_agent_id (agent_id),
+    INDEX idx_rule_id (rule_id),
+    INDEX idx_severity (severity),
+    INDEX idx_status (status),
+    INDEX idx_created_at (created_at),
+    -- 数据权限裁剪走这两列
+    INDEX idx_unit1 (unit_level1),
+    -- 同一终端同一规则同一对进程只落一条（探针侧已去重，这里兜住重装/重放）
+    INDEX idx_dedup (agent_id, rule_id, parent_pid, child_pid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='检测发现（只检测不告警）';
+
 -- =============================================
 -- 内置种子数据（幂等，可重复执行）
 -- 没有这些数据，合规页与策略页打开是空白，用户无法判断是"没数据"还是"坏了"
